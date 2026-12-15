@@ -242,8 +242,8 @@ BuildAt: 2026-06-01T12:00:00Z
 ```json
 {
   "files": [
-    {"filename": "file1.txt", "checksum": "abc..."},
-    {"filename": "sub/file2.txt", "checksum": "def..."}
+    {"filename": "file1.txt", "checksum": "abc...", "volume": "default"},
+    {"filename": "sub/file2.txt", "checksum": "def...", "volume": "enc1"}
   ]
 }
 ```
@@ -251,7 +251,7 @@ BuildAt: 2026-06-01T12:00:00Z
 | 项 | 内容 |
 |---|---|
 | Content-Type | `application/json` |
-| 每个条目必须含 | `filename`（路径）、`checksum`（当前 SHA-256 hex） |
+| 每个条目必须含 | `filename`（路径）、`checksum`（当前 SHA-256 hex）；`volume`（可选，显式卷名）——多卷部署/跨卷同名时必须指定，缺省按服务端既有定位语义 |
 
 响应 `200`：
 ```json
@@ -271,8 +271,8 @@ BuildAt: 2026-06-01T12:00:00Z
 ```json
 {
   "operations": [
-    {"from": "old1.txt", "to": "new1.txt", "checksum": "abc..."},
-    {"from": "old2.txt", "to": "sub/new2.txt", "checksum": "def..."}
+    {"from": "old1.txt", "to": "new1.txt", "checksum": "abc...", "volume": "default"},
+    {"from": "old2.txt", "to": "sub/new2.txt", "checksum": "def...", "volume": "enc1"}
   ]
 }
 ```
@@ -280,7 +280,7 @@ BuildAt: 2026-06-01T12:00:00Z
 | 项 | 内容 |
 |---|---|
 | Content-Type | `application/json` |
-| 每个操作必须含 | `from`（源路径）、`to`（目标路径）、`checksum`（源文件当前 SHA-256 hex） |
+| 每个操作必须含 | `from`（源路径）、`to`（目标路径）、`checksum`（源文件当前 SHA-256 hex）；`volume`（可选，显式源卷名）——多卷部署必须指定 |
 
 响应 `200`：
 ```json
@@ -2130,10 +2130,10 @@ secretdata 卷的 `block_policy`（分块规则）、开启缓存池的远程卷
   "volume": {"name":"vault","type":"secretdata","mode":"","capacity":0,"usage":123,"state":"healthy"},
   "capabilities": ["settings"],
   "settings": [{
-    "key": "block_policy", "label": "分块规则", "read_only": false,
+    "key": "block_policy", "label": "分块规则", "label_en": "Block policy", "read_only": false,
     "fields": [
-      {"key":"rules","label":"规则（按 priority 降序，首命中生效）","type":"rules","required":false},
-      {"key":"max_size_limit","label":"单条规则块大小上限（字节）","type":"number","required":false}
+      {"key":"rules","label":"规则（按 priority 降序，首命中生效）","label_en":"Rules (priority descending, first match wins)","type":"rules","required":false},
+      {"key":"max_size_limit","label":"单条规则块大小上限（字节）","label_en":"Per-rule block size limit (bytes)","type":"number","required":false}
     ],
     "value": {
       "version": 3,
@@ -2213,16 +2213,21 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ### 缓存分区（`cache`）
 
-开启缓存池的远程卷多出一个 `cache` 分区（schema 为 `enabled` 单字段；`pool` / `persist_private` /
-`purge_on_disable` 属声明式基线，在 `value.baseline` 里**只读回显**）：
+开启缓存池的远程卷多出一个 `cache` 分区：`enabled` 与 `pool` 均可运行期修改（`pool` 为运行期覆盖，
+持久化到 `<storage_root>/meta/cache-bindings.ui.yaml`，优先级高于卷配置 `extra.cache.pool`）；
+`persist_private` / `purge_on_disable` 属声明式基线，在 `value.baseline` 里**只读回显**：
 
 ```json
 {
-  "key": "cache", "label": "本地缓存", "read_only": false,
-  "fields": [{"key": "enabled", "label": "启用本地缓存", "type": "bool", "required": false}],
+  "key": "cache", "label": "本地缓存", "label_en": "Local cache", "read_only": false,
+  "fields": [
+    {"key": "enabled", "label": "启用本地缓存", "label_en": "Enable local cache", "type": "bool", "required": false},
+    {"key": "pool", "label": "缓存池（运行期覆盖）", "label_en": "Cache pool (runtime override)", "type": "string", "required": false}
+  ],
   "value": {
     "enabled": true,
     "pool": "default",
+    "pool_source": "baseline",
     "effective_source": "baseline",
     "baseline": {"enabled": true, "pool": "default", "persist_private": false, "purge_on_disable": false},
     "version": 0
@@ -2230,13 +2235,18 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 }
 ```
 
-- 写入仅接受 `{"enabled": true|false}`：即时生效（停止/恢复命中、回填与写穿），默认**不删除**
-  已落盘条目；`awaiting_upload` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，
-  经本接口**显式 `enabled=false`**（不区分前值）时额外**同步**清理该卷 `clean`/`unverified`
-  条目（**保留 `awaiting_upload`**；条目多时本请求耗时更长）；启动绑定/重启收敛不触发；清理失败
-  不使本请求失败（审计 `detail` 带 `purge=error:<类别>`，成功带 `purge=clean:<n>`）。
-  同一个缓存池可被多个卷共用（物理路径含卷名段，互不干扰）；无「一池一卷」互斥。
-  `pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
+- 写入接受 `{"enabled": true|false}` 与/或 `{"pool": "<池名>"}`（至少提供一个）：
+  - `enabled` 即时生效（停止/恢复命中、回填与写穿），默认**不删除**已落盘条目；`awaiting_upload`
+    补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，经本接口**显式
+    `enabled=false`**（不区分前值）时额外**同步**清理该卷 `clean`/`unverified` 条目（**保留
+    `awaiting_upload`**）；启动绑定/重启收敛不触发；清理失败不使本请求失败（审计 `detail` 带
+    `purge=error:<类别>`，成功带 `purge=clean:<n>`）。
+  - `pool` 运行期切换缓存池：立即生效（不重建卷 FS 链；旧池已落盘条目保留由旧池淘汰/清空处理），
+    并写入 `meta/cache-bindings.ui.yaml`（跨重启恢复）；`pool: ""` 清除运行期覆盖、回到
+    `extra.cache.pool` 声明式基线。目标池必须存在且已启用；卷必须已被缓存装饰（未声明
+    `extra.cache` 的卷需改配置重启或新建卷时选择缓存池）。
+  - 同一个缓存池可被多个卷共用（物理路径含卷名段，互不干扰）；无「一池一卷」互斥。
+    `persist_private` / `cipher_prefixes` 仍属装配期配置（不在本分区可写）。
 - 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、池未声明/被禁用/未含本卷
   ⇒ **无该分区**（GET 不列出、PUT 返回 `405`）。私密卷（加密/非直链外部卷）**仍会装饰**
   （密文前缀在请求期实时判定，运行期新建 secretdata 立即生效）⇒ 有该分区；但未

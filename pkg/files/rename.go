@@ -40,6 +40,8 @@ type BatchRenameOp struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Checksum string `json:"checksum"`
+	// Volume 是显式卷名（可选；批量重命名在多卷部署下必须指定源卷，避免落到默认卷）。
+	Volume string `json:"volume,omitempty"`
 }
 
 // processBatchRenameItem 处理单条批量重命名操作：**在域方法之上**循环，只做「调用 → 文案映射
@@ -56,6 +58,7 @@ func (s *Service) processBatchRenameItem(ctx context.Context, owner string, op B
 		From:             op.From,
 		To:               op.To,
 		ExpectedChecksum: op.Checksum,
+		ExplicitVol:      op.Volume,
 		Origin:           auditOriginBatch,
 	})
 	if err != nil {

@@ -26,6 +26,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -66,6 +67,8 @@ type cacheSettingsView struct {
 	// Enabled 是**实际生效**的开关（运行期覆盖优先）。
 	Enabled bool   `json:"enabled"`
 	Pool    string `json:"pool"`
+	// PoolSource ∈ {runtime, baseline}：有效池的来源（运行期覆盖 > 声明式基线）。
+	PoolSource string `json:"pool_source"`
 	// EffectiveSource ∈ {runtime, baseline}：当前生效值的来源。
 	EffectiveSource string                `json:"effective_source"`
 	Baseline        cacheSettingsBaseline `json:"baseline"`
@@ -113,7 +116,7 @@ func (s *Service) CacheBaselineShape(name string) (config.VolumeCacheExtra, bool
 	if info.enclosure || isCacheWrapperType(info.typ) {
 		return config.VolumeCacheExtra{}, false
 	}
-	ex, configured, err := volumeCacheExtra(name, info.extra)
+	ex, configured, fromRuntime, err := s.effectiveCacheExtra(name, info)
 	if err != nil || !configured || ex.Pool == "" {
 		return config.VolumeCacheExtra{}, false
 	}
@@ -125,7 +128,8 @@ func (s *Service) CacheBaselineShape(name string) (config.VolumeCacheExtra, bool
 	if !ok {
 		return config.VolumeCacheExtra{}, false
 	}
-	if len(declared) > 0 {
+	// 运行期显式绑定覆盖不受静态声明卷集合守卫限制（与 decorateRemote 同口径）。
+	if !fromRuntime && len(declared) > 0 {
 		if _, in := declared[name]; !in {
 			return config.VolumeCacheExtra{}, false
 		}
@@ -182,6 +186,9 @@ func (s *Service) loadCacheOverride(ctx context.Context, name string) (cacheRunt
 }
 
 // cacheSettingsView 计算某卷 `cache` 分区的回显值。
+//
+// `Pool` 是**有效池**（运行期覆盖优先）；`Baseline` 始终回显声明式基线（不受运行期覆盖影响），
+// 供 UI 显示「配置默认」并支持恢复。
 func (s *Service) cacheSettingsView(ctx context.Context, name string) (cacheSettingsView, error) {
 	ex, ok := s.CacheBaseline(name)
 	if !ok {
@@ -195,17 +202,36 @@ func (s *Service) cacheSettingsView(ctx context.Context, name string) (cacheSett
 	if o.Enabled != nil {
 		enabled, source = *o.Enabled, "runtime"
 	}
+	base := cacheSettingsBaseline{
+		Enabled:        baselineEnabled(ex),
+		Pool:           ex.Pool,
+		PersistPrivate: ex.PersistPrivate,
+		PurgeOnDisable: ex.PurgeOnDisable,
+	}
+	if info, ok := s.VolumeInfo(name); ok {
+		if bex, bconf, berr := volumeCacheExtra(name, info.extra); berr == nil && bconf {
+			base = cacheSettingsBaseline{
+				Enabled:        baselineEnabled(bex),
+				Pool:           bex.Pool,
+				PersistPrivate: bex.PersistPrivate,
+				PurgeOnDisable: bex.PurgeOnDisable,
+			}
+		} else if berr == nil {
+			base = cacheSettingsBaseline{Enabled: true}
+		}
+	}
+	poolSource := "baseline"
+	if s.runtimeBinding(name) != "" {
+		source = "runtime"
+		poolSource = "runtime"
+	}
 	return cacheSettingsView{
 		Enabled:         enabled,
 		Pool:            ex.Pool,
+		PoolSource:      poolSource,
 		EffectiveSource: source,
-		Baseline: cacheSettingsBaseline{
-			Enabled:        baselineEnabled(ex),
-			Pool:           ex.Pool,
-			PersistPrivate: ex.PersistPrivate,
-			PurgeOnDisable: ex.PurgeOnDisable,
-		},
-		Version: version,
+		Baseline:        base,
+		Version:         version,
 	}, nil
 }
 
@@ -259,6 +285,20 @@ func (s *Service) SetCacheEnabled(name string, enabled bool) bool {
 // `purge` 是「关闭后的 clean/unverified 清理」审计摘要片段（`clean:<n>` / `error:<类别>`；
 // 未配置 `purge_on_disable` 或本次为开启 ⇒ 空串）。清理失败**不影响**本次写入结果——设置
 // 已经生效，条目残留只是缓存卫生问题（下一次重建/核对兜底）。
+// cacheUpdatePlan 是 PUT settings/cache 的预校验结果（写盘前完成全部校验）。
+type cacheUpdatePlan struct {
+	storePayload  []byte
+	curVer        int64
+	enabledVal    bool
+	effEx         config.VolumeCacheExtra
+	pool          *cache.Pool
+	policy        *cache.Policy
+	oldBinding    string
+	targetBinding string
+	poolChanged   bool
+	enabledGiven  bool
+}
+
 func (s *Service) updateCacheSettings(ctx context.Context, name string, payload []byte) (int64, string, error) {
 	ex, ok := s.CacheBaseline(name)
 	if !ok {
@@ -268,31 +308,153 @@ func (s *Service) updateCacheSettings(ctx context.Context, name string, payload 
 	if store == nil {
 		return 0, "", fmt.Errorf("%w: 本卷未装配设置持久化后端（需要 state_store）", registry.ErrSettingsPayloadInvalid)
 	}
-	// 没有装饰器就写开关会「保存成功但永不生效」⇒ 先按「该分区不适用」拒绝（405）。
-	if s.cachedFS(name) == nil {
+	cfs := s.cachedFS(name)
+	// 没有装饰器就写开关/绑定会「保存成功但永不生效」⇒ 按「该分区不适用」拒绝（405）。
+	if cfs == nil {
 		return 0, "", fmt.Errorf("%w: %q（本卷当前未装配缓存装饰器：池被禁用或装配失败）",
 			registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
-	o, err := decodeCacheRuntimeOverride(payload)
-	if err != nil {
-		return 0, "", err
+	plan, perr := s.planCacheUpdate(ctx, name, ex, store, payload)
+	if perr != nil {
+		return 0, "", perr
 	}
-	// 同池多卷受支持（布局 v1 物理路径含卷名段）⇒ 开启路径无需互斥校验。
-	_, curVer, lerr := store.Load(ctx, cacheSettingsStoreKey(name))
-	if lerr != nil {
-		return 0, "", fmt.Errorf("读取当前缓存开关版本: %w", lerr)
-	}
-	newVer, serr := store.Save(ctx, cacheSettingsStoreKey(name), payload, curVer)
+	newVer, serr := s.persistCacheUpdate(ctx, name, store, plan)
 	if serr != nil {
-		return 0, "", serr // ErrSettingsVersionConflict 由装配层映射 409
+		return 0, "", serr
 	}
-	s.SetCacheEnabled(name, *o.Enabled)
-	// 只在**本次 PUT 显式关闭**时清理：`applyRuntimeFor`/启动绑定走 `setCacheEnabled`
-	// 的等价路径，绝不调用这里（否则每次重启都会清掉已落盘条目）。
-	if !*o.Enabled {
-		return newVer, s.purgeOnDisableIfConfigured(ctx, name, ex), nil
+	// 应用绑定与开关（失败只可能来自并发关闭；此时设置已落盘，重启后一致生效）。
+	s.applyEffectiveCache(name, cfs, plan.effEx, plan.pool, plan.policy, plan.enabledVal)
+	purge := ""
+	if plan.enabledGiven && !plan.enabledVal {
+		purge = s.purgeOnDisableIfConfigured(ctx, name, plan.effEx)
 	}
-	return newVer, "", nil
+	return newVer, purge, nil
+}
+
+// planCacheUpdate 校验请求体/目标池/策略并计算归一化 store 载荷（不落盘）。
+func (s *Service) planCacheUpdate(ctx context.Context, name string, ex config.VolumeCacheExtra,
+	store registry.SettingsStore, payload []byte) (*cacheUpdatePlan, error) {
+	p, derr := decodeCacheSettingsPayload(payload)
+	if derr != nil {
+		return nil, derr
+	}
+	curRaw, curVer, lerr := store.Load(ctx, cacheSettingsStoreKey(name))
+	if lerr != nil {
+		return nil, fmt.Errorf("读取当前缓存开关版本: %w", lerr)
+	}
+	var cur cacheRuntimeOverride
+	if len(curRaw) > 0 {
+		if uerr := json.Unmarshal(curRaw, &cur); uerr != nil {
+			return nil, fmt.Errorf("%w: 既有缓存开关载荷损坏: %w", registry.ErrSettingsPayloadInvalid, uerr)
+		}
+	}
+	info, _ := s.VolumeInfo(name)
+	baseEx, baseConfigured, _ := volumeCacheExtra(name, info.extra)
+	plan := &cacheUpdatePlan{curVer: curVer, oldBinding: s.runtimeBinding(name), targetBinding: s.runtimeBinding(name)}
+	if p.Pool != nil {
+		want := strings.TrimSpace(*p.Pool)
+		if want != plan.targetBinding {
+			plan.targetBinding = want
+			plan.poolChanged = true
+		}
+	}
+	plan.effEx = s.planEffectiveExtra(ex, baseEx, baseConfigured, plan)
+	enabledVal := baselineEnabled(plan.effEx)
+	if cur.Enabled != nil {
+		enabledVal = *cur.Enabled
+	}
+	if p.Enabled != nil {
+		enabledVal = *p.Enabled
+		plan.enabledGiven = true
+	}
+	plan.enabledVal = enabledVal
+	effEx := plan.effEx
+	policy, err := s.validatePlannedPool(name, effEx)
+	if err != nil {
+		return nil, err
+	}
+	plan.policy = policy
+	plan.pool = s.PoolByName(effEx.Pool)
+	plan.storePayload, err = json.Marshal(cacheRuntimeOverride{Enabled: &enabledVal})
+	if err != nil {
+		return nil, fmt.Errorf("序列化缓存开关: %w", err)
+	}
+	return plan, nil
+}
+
+// planEffectiveExtra 按目标绑定计算有效缓存配置（pool 改变时在基线之上应用目标绑定）。
+func (s *Service) planEffectiveExtra(cur config.VolumeCacheExtra, baseEx config.VolumeCacheExtra,
+	baseConfigured bool, plan *cacheUpdatePlan) config.VolumeCacheExtra {
+	if !plan.poolChanged {
+		return cur
+	}
+	eff := baseEx
+	if !baseConfigured {
+		eff = config.VolumeCacheExtra{}
+	}
+	if plan.targetBinding != "" {
+		eff.Pool = plan.targetBinding
+	} else if !baseConfigured {
+		eff.Pool = ""
+	}
+	return eff
+}
+
+// validatePlannedPool 预校验目标池与策略（空池 = 合法解除绑定）。
+func (s *Service) validatePlannedPool(name string, ex config.VolumeCacheExtra) (*cache.Policy, error) {
+	if ex.Pool == "" {
+		return nil, nil
+	}
+	if s.PoolByName(ex.Pool) == nil {
+		return nil, fmt.Errorf("%w: 缓存池 %q 不存在或未启用", registry.ErrSettingsPayloadInvalid, ex.Pool)
+	}
+	pol, err := s.policyFor(ex.Pool, name, ex.PersistPrivate, s.cipherPrefixesProvider(name))
+	if err != nil {
+		return nil, fmt.Errorf("%w: 缓存策略不可用: %v", registry.ErrSettingsPayloadInvalid, err)
+	}
+	return pol, nil
+}
+
+// persistCacheUpdate 先写运行期绑定覆盖文件，再以 CAS 写 enabled 覆盖；后一步失败回滚绑定。
+func (s *Service) persistCacheUpdate(ctx context.Context, name string, store registry.SettingsStore, plan *cacheUpdatePlan) (int64, error) {
+	if plan.poolChanged {
+		s.setRuntimeBinding(name, plan.targetBinding)
+		if serr := s.saveRuntimeBindings(); serr != nil {
+			s.setRuntimeBinding(name, plan.oldBinding)
+			return 0, fmt.Errorf("保存运行期缓存绑定失败: %w", serr)
+		}
+	}
+	newVer, serr := store.Save(ctx, cacheSettingsStoreKey(name), plan.storePayload, plan.curVer)
+	if serr != nil {
+		if plan.poolChanged {
+			s.setRuntimeBinding(name, plan.oldBinding)
+			_ = s.saveRuntimeBindings()
+		}
+		return 0, serr // ErrSettingsVersionConflict 由装配层映射 409
+	}
+	return newVer, nil
+}
+
+// applyEffectiveCache 把目标池/策略/开关应用到已装配的 CachedFS（运行期热切换）。
+// 池为 nil 表示该卷当前无有效池（清除绑定且没有声明式基线）⇒ 退化为纯透传。
+func (s *Service) applyEffectiveCache(name string, cfs *cache.CachedFS, ex config.VolumeCacheExtra,
+	pool *cache.Pool, policy *cache.Policy, enabled bool) {
+	_ = ex
+	if cfs == nil {
+		return
+	}
+	if pool == nil {
+		cfs.Rebind(nil, nil)
+		cfs.SetEnabled(false)
+		s.applyRuntimeFor(name, cfs)
+		return
+	}
+	cfs.Rebind(pool, policy)
+	cfs.SetEnabled(enabled)
+	// staging 提供者随绑定重建：绑定到新池后把新提供者重新注入最内层后端（幂等）。
+	s.injectStagingProvider(name, cfs, s.attachedRawFor(name))
+	s.applyRuntimeFor(name, cfs)
+	s.tryStartVerifyVolume(name)
 }
 
 // cacheSectionUnsupportedErr 生成「本卷无 cache 分区」的 405 错误。
@@ -300,19 +462,26 @@ func (s *Service) cacheSectionUnsupportedErr(name string) error {
 	return fmt.Errorf("%w: %q（本卷未声明缓存池）", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 }
 
-// decodeCacheRuntimeOverride 严格解码缓存开关载荷（拒绝未知字段与尾部多余内容）。
-func decodeCacheRuntimeOverride(payload []byte) (cacheRuntimeOverride, error) {
-	var o cacheRuntimeOverride
+// cacheSettingsPayload 是 PUT `settings/cache` 的请求体（enabled / pool 至少提供一个；
+// `pool: ""` 表示清除运行期绑定、回到声明式基线）。
+type cacheSettingsPayload struct {
+	Enabled *bool   `json:"enabled,omitempty"`
+	Pool    *string `json:"pool,omitempty"`
+}
+
+// decodeCacheSettingsPayload 严格解码缓存设置载荷（拒绝未知字段与尾部多余内容）。
+func decodeCacheSettingsPayload(payload []byte) (cacheSettingsPayload, error) {
+	var o cacheSettingsPayload
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&o); err != nil {
-		return o, fmt.Errorf("%w: 缓存开关载荷非法: %w", registry.ErrSettingsPayloadInvalid, err)
+		return o, fmt.Errorf("%w: 缓存设置载荷非法: %w", registry.ErrSettingsPayloadInvalid, err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return o, fmt.Errorf("%w: 缓存开关载荷含多余内容", registry.ErrSettingsPayloadInvalid)
+		return o, fmt.Errorf("%w: 缓存设置载荷含多余内容", registry.ErrSettingsPayloadInvalid)
 	}
-	if o.Enabled == nil {
-		return o, fmt.Errorf("%w: 必须提供 enabled（布尔）", registry.ErrSettingsPayloadInvalid)
+	if o.Enabled == nil && o.Pool == nil {
+		return o, fmt.Errorf("%w: 必须提供 enabled（布尔）或 pool（字符串）", registry.ErrSettingsPayloadInvalid)
 	}
 	return o, nil
 }
@@ -399,13 +568,22 @@ func (s *Service) CacheVolumeSettingsSection(ctx context.Context, name string) (
 		return registry.VolumeSettings{}, true, fmt.Errorf("序列化缓存设置失败: %w", merr)
 	}
 	return registry.VolumeSettings{
-		Key:   cacheSettingsSection,
-		Label: "本地缓存",
-		Description: "远程卷内容的本地缓存开关。关闭后立即停止命中与回填（读写纯透传）；" +
+		Key:     cacheSettingsSection,
+		Label:   "本地缓存",
+		LabelEN: "Local cache",
+		Description: "远程卷内容的本地缓存开关与缓存池绑定。关闭后立即停止命中与回填（读写纯透传）；" +
 			"默认保留已缓存内容，重新开启即可复用（卷声明 extra.cache.purge_on_disable: true 时，" +
 			"关闭会清理 clean/unverified 条目，仅保留待补传的 awaiting_upload）。" +
-			"池与私密策略由卷配置 extra.cache 决定。",
-		Fields:   []registry.FieldSchema{{Key: "enabled", Label: "启用本地缓存", Type: "bool"}},
+			"缓存池可在运行期切换（立即生效并持久化，优先级高于卷配置 extra.cache.pool）；" +
+			"私密内容策略由卷配置 extra.cache 决定。",
+		DescriptionEN: "Local cache switch and pool binding for remote volume content. When disabled, reads/writes pass through immediately; " +
+			"cached entries are kept for reuse unless extra.cache.purge_on_disable is true (then clean/unverified entries are purged, awaiting_upload kept). " +
+			"The cache pool can be switched at runtime (effective immediately, persisted, overrides extra.cache.pool); " +
+			"private-content policy still comes from extra.cache in the volume config.",
+		Fields: []registry.FieldSchema{
+			{Key: "enabled", Label: "启用本地缓存", LabelEN: "Enable local cache", Type: "bool"},
+			{Key: "pool", Label: "缓存池（运行期覆盖）", LabelEN: "Cache pool (runtime override)", Type: "string"},
+		},
 		Value:    raw,
 		ReadOnly: s.SettingsStore() == nil,
 	}, true, nil
@@ -468,11 +646,18 @@ func (s *Service) HandleCacheSettingsPut(w http.ResponseWriter, r *http.Request,
 // `purge` 是关闭时的清理结果片段（空串 = 未配置/本次为开启）：附在摘要尾部，让审计能
 // 回答「这次关闭有没有清条目、清了几条、是不是失败了」。
 func cacheSettingsSummary(payload []byte, purge string) string {
-	var o cacheRuntimeOverride
-	if err := json.Unmarshal(payload, &o); err != nil || o.Enabled == nil {
+	var o cacheSettingsPayload
+	if err := json.Unmarshal(payload, &o); err != nil || (o.Enabled == nil && o.Pool == nil) {
 		return "载荷非法"
 	}
-	summary := fmt.Sprintf("enabled=%t", *o.Enabled)
+	parts := make([]string, 0, 3)
+	if o.Enabled != nil {
+		parts = append(parts, fmt.Sprintf("enabled=%t", *o.Enabled))
+	}
+	if o.Pool != nil {
+		parts = append(parts, fmt.Sprintf("pool=%q", strings.TrimSpace(*o.Pool)))
+	}
+	summary := strings.Join(parts, " ")
 	if purge != "" {
 		summary += " purge=" + purge
 	}

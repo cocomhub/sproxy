@@ -17,7 +17,11 @@ import (
 
 // storePart 把对齐窗口数据落为部分条目（fail-open：任何失败只放弃缓存）。
 func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
-	h, err := c.pool.BeginWrite(partRef, int64(len(data)))
+	pool := c.currentPool()
+	if pool == nil {
+		return
+	}
+	h, err := pool.BeginWrite(partRef, int64(len(data)))
 	if err != nil {
 		slog.Debug("cache: 窗口落盘分配失败（本次不缓存）", "volume", c.opts.Volume,
 			"path", partRef.Path, "bytes", len(data), "error", err)
@@ -35,7 +39,7 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 		slog.Debug("cache: 窗口落盘写失败（本次不缓存）", "volume", c.opts.Volume,
 			"path", partRef.Path, "bytes", len(data), "error", werr)
 		if isStorageUnavailableErr(werr) {
-			_ = c.pool.MarkStorageUnavailable(h.storage)
+			_ = pool.MarkStorageUnavailable(h.storage)
 		}
 		h.Abort()
 		return
@@ -128,14 +132,15 @@ func (c *CachedFS) Delete(ctx context.Context, p string) error {
 // 窗口部分条目），没有就直接返回。策略拒绝 / 首写等直传主流场景本就无条目。
 func (c *CachedFS) invalidateAfterPassthrough(p string) {
 	c.sizeCache.invalidatePrefix(p)
-	if c.pool == nil {
+	pool := c.currentPool()
+	if pool == nil {
 		return
 	}
 	trimmed := strings.Trim(p, "/")
-	if c.pool.keyCountForPath(c.opts.Volume, trimmed) == 0 {
+	if pool.keyCountForPath(c.opts.Volume, trimmed) == 0 {
 		return // 该对象在缓存里没有任何条目：无需失效
 	}
-	if _, err := c.pool.InvalidateObject(c.opts.Volume, trimmed); err != nil {
+	if _, err := pool.InvalidateObject(c.opts.Volume, trimmed); err != nil {
 		slog.Warn("缓存对象失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
 	}
 }
@@ -147,10 +152,11 @@ func (c *CachedFS) invalidateAfterPassthrough(p string) {
 // 移动的目标、RegisterMeta 前）：底层操作可能失败，失败时不得销毁目标路径上的唯一副本。
 func (c *CachedFS) invalidateClean(p string) {
 	c.sizeCache.invalidatePrefix(p)
-	if c.pool == nil {
+	pool := c.currentPool()
+	if pool == nil {
 		return
 	}
-	if _, err := c.pool.InvalidateCleanPrefix(c.opts.Volume, strings.Trim(p, "/")); err != nil {
+	if _, err := pool.InvalidateCleanPrefix(c.opts.Volume, strings.Trim(p, "/")); err != nil {
 		slog.Warn("缓存 clean 前缀失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
 	}
 }
@@ -162,10 +168,11 @@ func (c *CachedFS) invalidateClean(p string) {
 // **含 awaiting_upload**：这是用户显式清理入口，其在设计 §7 中优先于 awaiting_upload 保护。
 func (c *CachedFS) Invalidate(p string) error {
 	c.sizeCache.invalidatePrefix(p)
-	if c.pool == nil {
+	pool := c.currentPool()
+	if pool == nil {
 		return nil
 	}
-	return c.pool.InvalidatePrefix(c.opts.Volume, strings.Trim(p, "/"))
+	return pool.InvalidatePrefix(c.opts.Volume, strings.Trim(p, "/"))
 }
 
 // InvalidateObject 精确失效 p 这个**远端对象**的全部缓存条目（整文件 + 全部窗口部分条目，
@@ -176,10 +183,11 @@ func (c *CachedFS) Invalidate(p string) error {
 // 幂等读回会命中它而把真实冲突当成已交付。
 func (c *CachedFS) InvalidateObject(p string) error {
 	c.sizeCache.invalidatePath(p)
-	if c.pool == nil {
+	pool := c.currentPool()
+	if pool == nil {
 		return nil
 	}
-	_, err := c.pool.InvalidateObject(c.opts.Volume, strings.Trim(p, "/"))
+	_, err := pool.InvalidateObject(c.opts.Volume, strings.Trim(p, "/"))
 	return err
 }
 

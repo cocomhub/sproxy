@@ -66,7 +66,7 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 		}
 		return err
 	}
-	tee := &writethroughTee{src: r, h: h, pool: c.pool, localErr: func(err error) { c.markLocalFailure(h, err) }}
+	tee := &writethroughTee{src: r, h: h, pool: h.pool, localErr: func(err error) { c.markLocalFailure(h, err) }}
 	err := c.inner.WriteFile(ctx, key, p, tee, size, mtime)
 	c.settleTeeWriteSafe(ctx, h, tee, size, err, p)
 	return err
@@ -96,7 +96,7 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 		}
 		return written, err
 	}
-	tee := &writethroughTee{src: r, h: h, pool: c.pool, localErr: func(err error) { c.markLocalFailure(h, err) }}
+	tee := &writethroughTee{src: r, h: h, pool: h.pool, localErr: func(err error) { c.markLocalFailure(h, err) }}
 	written, err := w.WriteIfAbsent(ctx, p, tee, size, mtime)
 	if err == nil && !written {
 		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。该路径上的**任何**旧条目
@@ -198,7 +198,8 @@ func (c *CachedFS) abortWriteHandle(h *WriteHandle) {
 // 顺序：运行期开关/池可用 → 策略与路径安全 → 容量预检（Reserve）→ 选盘 + 预留 + 建中间
 // 文件（BeginWrite）→ 覆盖写的旧条目失效。所有失败都在消费前返回 false，不改变 inner 语义。
 func (c *CachedFS) beginTeeWrite(p string, size int64) (*WriteHandle, bool) {
-	if !c.cacheUsable() {
+	pool := c.currentPool()
+	if pool == nil || !c.enabled.Load() {
 		return nil, false
 	}
 	ref, _, ok := c.cacheableRef(p, size)
@@ -207,13 +208,13 @@ func (c *CachedFS) beginTeeWrite(p string, size int64) (*WriteHandle, bool) {
 	}
 	// 容量预检：不占位，只判断「值不值得进入缓存写路径」（单条目上限 / 水位 / 盘空间）。
 	// 负 size（未知）预检必然失败 ⇒ 直传，不在这里猜实际大小。
-	if err := c.pool.Reserve(size); err != nil {
+	if err := pool.Reserve(size); err != nil {
 		if size >= 0 {
 			c.recordDegraded()
 		}
 		return nil, false
 	}
-	h, err := c.pool.BeginWrite(ref, size)
+	h, err := pool.BeginWrite(ref, size)
 	if err != nil {
 		c.recordDegraded()
 		return nil, false
@@ -433,10 +434,10 @@ func isTransientRemoteWriteErr(err error) bool {
 // 只对磁盘级错误（ENOSPC/EDQUOT/EROFS/EIO，见 storage_errno_*.go）生效：超单条目上限
 // （ErrEntryTooLarge）之类是「本条目不可缓存」的局部信号，不代表整盘不可用。
 func (c *CachedFS) markLocalFailure(h *WriteHandle, err error) {
-	if c == nil || c.pool == nil || h == nil || err == nil || !isStorageUnavailableErr(err) {
+	if c == nil || h == nil || h.pool == nil || err == nil || !isStorageUnavailableErr(err) {
 		return
 	}
-	if merr := c.pool.MarkStorageUnavailable(h.storage); merr != nil {
+	if merr := h.pool.MarkStorageUnavailable(h.storage); merr != nil {
 		slog.Warn("缓存盘不可用标记失败（不阻断业务）", "volume", c.opts.Volume,
 			"storage", h.storage, "error", merr)
 		return

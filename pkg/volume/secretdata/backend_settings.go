@@ -56,12 +56,14 @@ func (b *backend) Settings(_ context.Context) ([]registry.VolumeSettings, error)
 		return nil, fmt.Errorf("secretdata: 序列化分块规则失败: %w", err)
 	}
 	return []registry.VolumeSettings{{
-		Key:         settingsSectionBlockPolicy,
-		Label:       "分块规则",
-		Description: "按「路径正则 + 体积区间」选择块级分块模式。single = 整文件单块（1 个底层 blob），random = 卷默认变长分块。规则只影响新写入的文件，不会重写已存在的文件。",
+		Key:           settingsSectionBlockPolicy,
+		Label:         "分块规则",
+		LabelEN:       "Block policy",
+		Description:   "按「路径正则 + 体积区间」选择块级分块模式。single = 整文件单块（1 个底层 blob），random = 卷默认变长分块。规则只影响新写入的文件，不会重写已存在的文件。",
+		DescriptionEN: "Choose block-level chunking by path regex + size range. single = one blob per file, random = default variable blocks. Rules only affect new writes and never rewrite existing files.",
 		Fields: []registry.FieldSchema{
-			{Key: "rules", Label: "规则（按 priority 降序，首命中生效）", Type: "rules"},
-			{Key: "max_size_limit", Label: "单条规则块大小上限（字节）", Type: "number"},
+			{Key: "rules", Label: "规则（按 priority 降序，首命中生效）", LabelEN: "Rules (priority descending, first match wins)", Type: "rules"},
+			{Key: "max_size_limit", Label: "单条规则块大小上限（字节）", LabelEN: "Per-rule block size limit (bytes)", Type: "number"},
 		},
 		Value:    raw,
 		ReadOnly: b.loadSettingsStore() == nil,

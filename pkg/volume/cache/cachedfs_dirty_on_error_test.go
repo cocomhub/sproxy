@@ -34,14 +34,16 @@ func newDirtyTestCache(t *testing.T) *CachedFS {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	return &CachedFS{pool: pool, opts: FSOptions{Volume: "v"}, sizeCache: newSizeCache(0)}
+	c := &CachedFS{opts: FSOptions{Volume: "v"}, sizeCache: newSizeCache(0)}
+	c.Rebind(pool, nil)
+	return c
 }
 
 // seedPart 在缓存里落一个窗口条目（测试夹具）。
 func seedPart(t *testing.T, c *CachedFS, p string, win Part, data []byte) {
 	t.Helper()
 	ref := refWithPart(c.wholeRef(p), win)
-	h, err := c.pool.BeginWrite(ref, int64(len(data)))
+	h, err := c.currentPool().BeginWrite(ref, int64(len(data)))
 	if err != nil {
 		t.Fatalf("BeginWrite(%q): %v", p, err)
 	}
@@ -62,7 +64,7 @@ func TestInvalidateObject_ClearsAllPartsOfObject(t *testing.T) {
 	for _, w := range wins {
 		seedPart(t, c, p, w, make([]byte, 1024))
 	}
-	if rc, ok := c.pool.OpenEntry(refWithPart(c.wholeRef(p), wins[0])); ok {
+	if rc, ok := c.currentPool().OpenEntry(refWithPart(c.wholeRef(p), wins[0])); ok {
 		_ = rc.Close()
 	} else {
 		t.Skip("夹具未落盘（池实现差异）")
@@ -71,7 +73,7 @@ func TestInvalidateObject_ClearsAllPartsOfObject(t *testing.T) {
 		t.Fatalf("InvalidateObject: %v", err)
 	}
 	for _, w := range wins {
-		if rc, ok := c.pool.OpenEntry(refWithPart(c.wholeRef(p), w)); ok {
+		if rc, ok := c.currentPool().OpenEntry(refWithPart(c.wholeRef(p), w)); ok {
 			_ = rc.Close()
 			t.Fatal("失效后窗口仍命中（脏数据会继续被读到）")
 		}
@@ -89,7 +91,7 @@ func TestInvalidateObject_KeepsOtherObjects(t *testing.T) {
 	if err := c.InvalidateObject(drop); err != nil {
 		t.Fatalf("InvalidateObject: %v", err)
 	}
-	rc, ok := c.pool.OpenEntry(refWithPart(c.wholeRef(keep), w))
+	rc, ok := c.currentPool().OpenEntry(refWithPart(c.wholeRef(keep), w))
 	if !ok {
 		t.Fatal("失效 drop 不应影响 keep（对象级语义）")
 	}

@@ -167,14 +167,22 @@ type Service struct {
 	// liveCFS 是「卷名 → 已装配的缓存装饰器」。运行期开关（settings 分区）只改这里的
 	// 实例（`SetEnabled`），不重建装饰链；卷删除/同名重建时随 forgetVolume 摘除。
 	liveCFS map[string]*cache.CachedFS
+	// attachedRaw 记录被缓存装饰的卷的原始 FS（运行期改绑定时重新注入 staging provider 用；
+	// 不直接下探装饰器内部，遵守 R22/InnerEscapeGate）。
+	attachedRaw map[string]syncpkg.FS
 	// decorateMu 串行化「装饰器构造 + 登记」（见 buildCachedFS）：构造后的 `rememberCachedFS`
 	// 必须与其它装饰/删除卷互斥，避免并发装饰同一卷时出现「后登记的旧实例覆盖新实例」或与
 	// forgetVolume 的摘除交错。装饰只发生在装配期/建卷期，代价可忽略。
 	// （历史用途：多卷共池运行期守卫「检查占用 → 占位」的原子性；布局 v1 起已不再需要守卫。）
 	decorateMu sync.Mutex
-	// settings 是卷设置持久化后端（`AttachVolumeSettingsStores` 装配完成后绑定；
+	// settings 是卷设置持久化后端（`AttachVolumeSettingsStores` 装配后绑定；
 	// nil = 未绑定/无持久化 ⇒ 设置分区只读）。
 	settings atomic.Pointer[registry.SettingsStore]
+	// bindingsPath/bindings 是运行期「卷 → 缓存池」覆盖（见 volume_cache_bindings.go）。
+	// bindingsMu 保护 bindingsPath/bindings 的读写。
+	bindingsMu   sync.Mutex
+	bindingsPath string
+	bindings     map[string]string
 	// verifyPools 是已启动核对 worker 的池（生命周期观测/停止；Close 时 StopVerify）。
 	verifyPools map[string]*cache.Pool
 	// verifyVolume 是「池名 → worker 绑定的卷」（重估时判断绑定是否失效）。
@@ -270,9 +278,13 @@ func BuildWith(ctx context.Context, cfg *config.Config, storageRoot string, log 
 		cipherSources:  map[string][]string{},
 		explicitCipher: map[string][]string{},
 		liveCFS:        map[string]*cache.CachedFS{},
+		attachedRaw:    map[string]syncpkg.FS{},
 		locker:         locker,
 		closeWait:      defaultCacheCloseWait,
+		bindings:       map[string]string{},
 	}
+	// 运行期绑定覆盖文件必须在卷装配（assembleVolumes → Decorate）之前读取。
+	s.loadRuntimeBindings(storageRoot)
 	if err := s.MarkExplicitCipherPrefixes(); err != nil {
 		return nil, err
 	}
@@ -293,17 +305,10 @@ func BuildWith(ctx context.Context, cfg *config.Config, storageRoot string, log 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.cancel = cancel
 	s.runCtx = runCtx
+	// 配置卷事实必须在任何池/绑定存在时都可解析（运行期绑定解释 extra 需要）。
+	s.rememberConfigVolumes(cfg)
 	if cfg == nil || len(cfg.CachePools) == 0 {
 		return s, nil
-	}
-	for i := range cfg.Volumes {
-		vc := &cfg.Volumes[i]
-		s.cfgVolumes[vc.Name] = volumeCacheInfo{
-			typ:        vc.Type,
-			directLink: vc.DirectLink,
-			extra:      vc.Extra,
-			enclosure:  isEnclosureDecl(vc.Type, vc.Extra),
-		}
 	}
 	// 密文目标卷（secretdata 的 target/targets、secret_url 引用的具名卷）：装配期一次
 	// 扫描登记 ⇒ 这些卷无需 persist_private 即允许缓存（内容只以密文存在）。
@@ -344,6 +349,22 @@ func BuildWith(ctx context.Context, cfg *config.Config, storageRoot string, log 
 	// 「用同名重建池会继承旧唯一副本清单」。
 	s.reportOrphanStateBases(storeDir)
 	return s, nil
+}
+
+// rememberConfigVolumes 缓存配置卷的缓存决策事实（nil cfg 为空操作）。
+func (s *Service) rememberConfigVolumes(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	for i := range cfg.Volumes {
+		vc := &cfg.Volumes[i]
+		s.cfgVolumes[vc.Name] = volumeCacheInfo{
+			typ:        vc.Type,
+			directLink: vc.DirectLink,
+			extra:      vc.Extra,
+			enclosure:  isEnclosureDecl(vc.Type, vc.Extra),
+		}
+	}
 }
 
 // openCachePool 构造并打开单个池；返回 (nil,nil) 表示该池被禁用（Rebuild 失败）。
@@ -686,6 +707,8 @@ func (s *Service) poolVolumeSet(name string) (map[string]struct{}, bool) {
 	if s == nil {
 		return nil, false
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	set, ok := s.declared[name]
 	return set, ok
 }
@@ -762,7 +785,7 @@ func (s *Service) isClosed() bool {
 
 // decorateRemote 对「已确认是远程非封装卷」执行 extra.cache 判定与装饰构造。
 func (s *Service) decorateRemote(name string, info volumeCacheInfo, raw syncpkg.FS) (syncpkg.FS, bool) {
-	ex, configured, err := volumeCacheExtra(name, info.extra)
+	ex, configured, fromRuntime, err := s.effectiveCacheExtra(name, info)
 	if err != nil {
 		s.log.Warn("卷 extra.cache 解析失败，跳过缓存", "volume", name, "error", err)
 		return nil, false
@@ -774,7 +797,9 @@ func (s *Service) decorateRemote(name string, info volumeCacheInfo, raw syncpkg.
 		s.warnCacheExtraInvisibleOnce(name, info)
 		return nil, false
 	}
-	if !s.poolDeclaresVolume(name, ex.Pool) {
+	// 运行期显式绑定覆盖是操作者的明确选择，不受 yaml 静态声明卷集合（volumes[].extra.cache.pool）
+	// 的归属守卫限制；基线声明仍走静态守卫。
+	if !fromRuntime && !s.poolDeclaresVolume(name, ex.Pool) {
 		return nil, false
 	}
 	return s.buildCachedFS(name, info, ex, raw)
@@ -857,7 +882,7 @@ func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.Vol
 	// 一份数据）；运行期关闭开关即停止分配/转正，与「关闭 = 纯透传」一致。
 	// 未开缓存的卷不注入 ⇒ 维持各自既有本地临时目录（零退化）。注入是幂等的装配期动作。
 	s.injectStagingProvider(name, cfs, raw)
-	s.rememberCachedFS(name, cfs)
+	s.rememberCachedFS(name, cfs, raw)
 	// 密文源（secretdata 目标卷）若策略判为 part=whole：一次性提示窗口缓存将退化为直读
 	// （正确性不受影响；登记可能早于本装饰，故在此再检查一次）。
 	s.warnWholePartForCipher(name)
@@ -875,13 +900,23 @@ func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.Vol
 	return cfs, true
 }
 
-// rememberCachedFS 登记某卷当前生效的装饰器实例（供运行期开关直接下发）。
-func (s *Service) rememberCachedFS(name string, cfs *cache.CachedFS) {
+// rememberCachedFS 登记某卷当前生效的装饰器实例（供运行期开关/改绑定直接下发）。
+func (s *Service) rememberCachedFS(name string, cfs *cache.CachedFS, raw syncpkg.FS) {
 	s.mu.Lock()
 	if !s.closed {
 		s.liveCFS[name] = cfs
+		if raw != nil {
+			s.attachedRaw[name] = raw
+		}
 	}
 	s.mu.Unlock()
+}
+
+// attachedRawFor 返回某卷装饰前的原始 FS（供运行期绑定重建 staging 注入；未记录 ⇒ nil）。
+func (s *Service) attachedRawFor(name string) syncpkg.FS {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attachedRaw[name]
 }
 
 // cachedFS 返回某卷当前登记的装饰器（未装配/已关闭 ⇒ nil）。
@@ -1466,6 +1501,7 @@ func (s *Service) ForgetVolume(name string) {
 	s.cipherMu.Unlock()
 	s.mu.Lock()
 	delete(s.liveCFS, name)
+	delete(s.attachedRaw, name)
 	views := s.verifyViews
 	s.mu.Unlock()
 	if poolName != "" && views != nil {
