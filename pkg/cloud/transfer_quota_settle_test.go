@@ -26,7 +26,7 @@ import (
 )
 
 // transferSettleVolumeFor 返回转存目标卷元信息（零值 ACL：测试用「任意 owner 可访问」）。
-func transferSettleVolumeFor(name string) (volume.Volume, bool) {
+func transferSettleVolumeFor(_ string, name string) (volume.Volume, bool) {
 	if name != "vault" {
 		return volume.Volume{}, false
 	}
@@ -44,7 +44,7 @@ func TestTransferDone_SettlesOwnerQuotaScope(t *testing.T) {
 	mgr, env := newCloudTestManager(t, t.TempDir(), nil, &CloudDownloadConfig{
 		MaxConcurrent: 1, TaskTTL: time.Hour,
 	})
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "vault" {
 			return fs, "secretdata"
 		}
@@ -100,7 +100,7 @@ func TestTransferDone_SettleIsDifferentialOnRetry(t *testing.T) {
 	mgr, env := newCloudTestManager(t, t.TempDir(), nil, &CloudDownloadConfig{
 		MaxConcurrent: 1, TaskTTL: time.Hour,
 	})
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "vault" {
 			return fs, "secretdata"
 		}
@@ -155,13 +155,13 @@ func TestTransferDone_SettlesVolumePoolForLocalVolume(t *testing.T) {
 	mgr, env := newCloudTestManager(t, t.TempDir(), nil, &CloudDownloadConfig{
 		MaxConcurrent: 1, TaskTTL: time.Hour,
 	})
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "local1" {
 			return fs, "local"
 		}
 		return nil, ""
 	}
-	mgr.volumeFor = func(name string) (volume.Volume, bool) {
+	mgr.volumeFor = func(_ string, name string) (volume.Volume, bool) {
 		if name != "local1" {
 			return volume.Volume{}, false
 		}
@@ -170,7 +170,7 @@ func TestTransferDone_SettlesVolumePoolForLocalVolume(t *testing.T) {
 	mgr.targetScopeFor = func(owner, _ string) *quota.Scope { return env.quotaBucketFor(owner, "user") }
 	mgr.targetPhysChargeFor = nil
 	// 本地卷的卷级容量池（装配层 h.volSet.Pool 同形）。
-	mgr.volumePoolChargeFor = func(vol string) *quota.Pool {
+	mgr.volumePoolChargeFor = func(_ string, vol string) *quota.Pool {
 		if vol == "local1" {
 			return pool
 		}
@@ -211,20 +211,20 @@ func TestTransferQuotaGate_VolumePoolProbeForLocal(t *testing.T) {
 	mgr, env := newCloudTestManager(t, t.TempDir(), nil, &CloudDownloadConfig{
 		MaxConcurrent: 1, TaskTTL: time.Hour,
 	})
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "local1" {
 			return fs, "local"
 		}
 		return nil, ""
 	}
-	mgr.volumeFor = func(name string) (volume.Volume, bool) {
+	mgr.volumeFor = func(_ string, name string) (volume.Volume, bool) {
 		if name != "local1" {
 			return volume.Volume{}, false
 		}
 		return volume.Volume{Name: "local1", Type: "local"}, true
 	}
 	mgr.targetScopeFor = func(owner, _ string) *quota.Scope { return env.quotaBucketFor(owner, "user") }
-	mgr.volumePoolChargeFor = func(vol string) *quota.Pool {
+	mgr.volumePoolChargeFor = func(_ string, vol string) *quota.Pool {
 		if vol == "local1" {
 			return pool
 		}

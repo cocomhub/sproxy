@@ -137,7 +137,7 @@ func (m *CloudDownloadManager) checkTransferVolumePreflight(transfer *TransferSp
 	if transfer == nil {
 		return nil
 	}
-	tfs, scheme := m.transferFS(transfer.Volume)
+	tfs, scheme := m.transferFS(owner, transfer.Volume)
 	if tfs == nil {
 		return fmt.Errorf("%w: %q（创建即拒，避免浪费下载）", ErrVolumeNotAssembled, transfer.Volume)
 	}
@@ -150,7 +150,7 @@ func (m *CloudDownloadManager) checkTransferVolumePreflight(transfer *TransferSp
 	// 路径穿越/绝对路径/非法段在创建时就应 400，避免用户等到下载完成后才发现目标非法（白跑）。
 	// volumeFor 未装配（极简测试装配）⇒ 跳过路径预检（转存阶段仍会 fail-closed 校验）。
 	if transfer.Path != "" && m.volumeFor != nil {
-		vol, vok := m.volumeFor(transfer.Volume)
+		vol, vok := m.volumeFor(owner, transfer.Volume)
 		if !vok {
 			return fmt.Errorf("cloud download: 转存目标卷 %q 元信息不可解析", transfer.Volume)
 		}

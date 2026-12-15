@@ -1121,7 +1121,7 @@ func TestCloudHandler_CreateGroup_TransferParam(t *testing.T) {
 		Logger:  testLogger(),
 		Config:  defaultCloudDownloadConfig(),
 		// transferFSFor 用 volSet 装配：public-vault 开放卷 → (FS, scheme, shared)
-		TransferFSFor: func(volumeName string) (syncpkg.FS, string) {
+		TransferFSFor: func(_ string, volumeName string) (syncpkg.FS, string) {
 			be := vs.External(volumeName)
 			if be == nil {
 				return nil, ""

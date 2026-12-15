@@ -40,7 +40,7 @@ func TestCleanupTaskCloud_FailurePersisted(t *testing.T) {
 	// （清理逻辑只依赖 Save/DownloadLocal，与 transfer 无关）。
 	lfs := syncpkg.NewLocalFS(root, testLogger())
 	mgr, _ := newCloudTestManager(t, root, sm, actionsTestConfig(),
-		CloudManagerOptions{TransferFSFor: func(string) (syncpkg.FS, string) { return lfs, "local" }})
+		CloudManagerOptions{TransferFSFor: func(string, string) (syncpkg.FS, string) { return lfs, "local" }})
 	task, err := mgr.CreateTask("url", "https://example.com/s/EXAMPLE-CLEANUP-1", "c.bin", 1024, "",
 		TaskParams{Save: false, Transfer: &TransferSpec{Volume: "v", Path: "c/out.bin"}})
 	if err != nil {

@@ -102,7 +102,7 @@ func (m *CloudDownloadManager) transferDone(ctx context.Context, task *CloudTask
 	if task.Transfer == nil {
 		return nil, result, nil // 无转存要求（仅下载）
 	}
-	targetFS, scheme := m.transferFS(task.Transfer.Volume)
+	targetFS, scheme := m.transferFS(task.Owner, task.Transfer.Volume)
 	if targetFS == nil {
 		return nil, result, fmt.Errorf("%w: %q", ErrVolumeNotAssembled, task.Transfer.Volume)
 	}
@@ -115,7 +115,7 @@ func (m *CloudDownloadManager) transferDone(ctx context.Context, task *CloudTask
 	// 目标路径派生：经 volume.ResolveLocation 唯一入口（权限门 + 路径安全 + 键空间
 	// 自动适配）——共享卷自动加 owner 前缀、独享卷无前缀；../ 逃逸/绝对路径/非法段
 	// 由 volume 包 fail-closed 拒绝（用户裁定 2026-10-05：转存层不自己拼键/校验）。
-	vol, vok := m.volumeFor(task.Transfer.Volume)
+	vol, vok := m.volumeFor(task.Owner, task.Transfer.Volume)
 	if !vok {
 		return nil, result, fmt.Errorf("transfer: 目标卷 %q 元信息不可解析", task.Transfer.Volume)
 	}
@@ -679,7 +679,7 @@ func (m *CloudDownloadManager) settleVolumePoolCharge(env *transferEnv, before, 
 	if after <= before || m.volumePoolChargeFor == nil {
 		return
 	}
-	if pool := m.volumePoolChargeFor(env.task.Transfer.Volume); pool != nil {
+	if pool := m.volumePoolChargeFor(env.task.Owner, env.task.Transfer.Volume); pool != nil {
 		pool.Adjust(before, after)
 	}
 }
@@ -697,11 +697,11 @@ func (m *CloudDownloadManager) transferTargetScope(env *transferEnv) *quota.Scop
 
 // transferFS 解析转存目标卷的 (FS 视图, 协议 scheme)。
 // 由装配层注入 resolver（pkg/server 不 import registry；经 CloudManagerOptions）。
-func (m *CloudDownloadManager) transferFS(volume string) (syncpkg.FS, string) {
+func (m *CloudDownloadManager) transferFS(owner, volume string) (syncpkg.FS, string) {
 	if m.transferFSFor == nil {
 		return nil, ""
 	}
-	fs, scheme := m.transferFSFor(volume)
+	fs, scheme := m.transferFSFor(owner, volume)
 	if fs != nil && scheme == "" {
 		// U3 统一卷模型：本地卷无后端协议 scheme，但已是合法转存目标 ⇒ 归一为 "local"
 		// （生成 `local://<卷>/<rel>`，与 Set.ResolveURL 的 local 分支同形）。
@@ -956,7 +956,7 @@ func (m *CloudDownloadManager) probeTransferVolumePool(env *transferEnv) error {
 	if env.result.Size <= 0 || m.volumePoolChargeFor == nil {
 		return nil
 	}
-	pool := m.volumePoolChargeFor(env.task.Transfer.Volume)
+	pool := m.volumePoolChargeFor(env.task.Owner, env.task.Transfer.Volume)
 	if pool == nil {
 		return nil
 	}

@@ -181,16 +181,16 @@ func (v stubVolumes) Allowed(owner, volume string) bool {
 	return v.allowed[owner+"\x00"+volume]
 }
 
-func (v stubVolumes) TransferFS(string) (syncpkg.FS, string, volume.Volume, bool) {
+func (v stubVolumes) TransferFS(string, string) (syncpkg.FS, string, volume.Volume, bool) {
 	if v.fs == nil {
 		return nil, "", volume.Volume{}, false
 	}
 	return v.fs, v.scheme, v.vol, true
 }
 
-func (v stubVolumes) IsLocal(string) bool { return v.local }
+func (v stubVolumes) IsLocal(string, string) bool { return v.local }
 
-func (v stubVolumes) LocalPool(string) *quota.Pool { return v.pool }
+func (v stubVolumes) LocalPool(string, string) *quota.Pool { return v.pool }
 
 func (v stubVolumes) PhysFootprint(volume, owner, userRel string) (int64, bool) {
 	if v.footprintHook != nil {

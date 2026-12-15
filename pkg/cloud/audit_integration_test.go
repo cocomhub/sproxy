@@ -49,8 +49,8 @@ func TestCloudTask_Audit_Collected(t *testing.T) {
 		TaskTTL:       time.Hour,
 	})
 	// 转存目标 = 内存 FS（shared=false + ModeAllow 空 owner，与非空 owner 无关）。
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) { return fs, "secretdata" }
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) { return fs, "secretdata" }
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		return volume.Volume{
 			Name: vol, Type: "secretdata",
 			ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"": {}}},
@@ -153,8 +153,8 @@ func TestCloudTask_Audit_EncryptRow_SecretVolume(t *testing.T) {
 		TaskTTL:       time.Hour,
 	})
 	// 转存目标 = 真实 secretdata 卷（独享 + ModeAllow 空 owner，与非空 owner 无关）。
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) { return secretFS, "secretdata" }
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) { return secretFS, "secretdata" }
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		return volume.Volume{
 			Name: vol, Type: "secretdata",
 			ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"": {}}},
