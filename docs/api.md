@@ -2258,6 +2258,27 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   可用于本卷。私有上下文下策略仍可能对明文路径 nocache（见上条），`enabled` 只表示开关。
 - 运营指标与池级视图见下节 `/api/cache` 与 [config.md](./config.md)「远程卷本地缓存池」。
 
+### GET /api/volumes/locate
+
+只读定位：返回指定相对路径（`filename`）在**当前请求者可见卷**中的命中列表（用于显式卷操作与冲突解释）。
+不创建任何目录、不修改任何状态。
+
+- 查询参数：`filename`（必填，用户可见相对路径，经 `ValidateFilePath` 校验）
+- 鉴权：`reader`（主 mux）/ `tunnel`（隧道内）
+- 探测：本地卷经卷根 `Stat`（可命中文件与目录）；外部卷经 `ExternalStat`（文件存在性，目录不保证命中）。
+  单个卷探测失败只记录日志并跳过，不阻断其它卷结果。
+- 响应 `200`：
+
+```json
+{"success": true, "filename": "docs/a.txt", "total": 1,
+ "matches": [{"volume": "default", "kind": "local"}]}
+```
+
+- 无命中返回 `{"success":true,"filename":"...","total":0,"matches":[]}`（200）；
+  缺 `filename` / 路径非法 ⇒ `400`；文件服务未装配 ⇒ `503`。
+- 当前实现保持 AD-4：正常情况下至多一个卷命中；多卷同名场景（后续 per-volume 命名空间）
+  可返回多个候选，调用方应要求显式 `volume`。
+
 ## 远程卷本地缓存池（`/api/cache`）
 
 远程卷开启 `extra.cache` 后，读写经本地缓存池加速（设计 `docs/designs/2026-11-27-remote-cache-volume.md`）。

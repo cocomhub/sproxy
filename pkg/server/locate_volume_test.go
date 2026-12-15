@@ -37,6 +37,7 @@ func volumeRWMux(h *Handlers, actor string) *http.ServeMux {
 	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
 	mux.HandleFunc("POST /rename", wrap(h.ensureFileopsService().Rename))
 	mux.HandleFunc("GET /api/files", wrap(h.ensureFileopsService().ListFiles))
+	mux.HandleFunc("GET /api/volumes/locate", wrap(h.ensureFileopsService().LocateVolumes))
 	return mux
 }
 
@@ -614,5 +615,56 @@ func TestUpload_OverwriteHomeNonDefault_VersioningOff_Conflict(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dirs[1], "alice", "user", "x.txt"))
 	if !bytes.Equal(data, bodyX) {
 		t.Fatalf("disk2 x.txt 内容=%q want 原内容 %q（409 不应改动文件）", data, bodyX)
+	}
+}
+
+// TestLocateVolumes_ReturnsOwningVolume 锁定显式卷定位接口：只读返回命中卷列表（不创建目录）。
+func TestLocateVolumes_ReturnsOwningVolume(t *testing.T) {
+	t.Parallel()
+	volumes, dirs := twoTinyVolumes(t)
+	baseURL, _, _ := volumeRWServer(t, "alice", volumes, nil)
+	assertUploadVolume(t, baseURL, "c.txt", []byte("CCCCCC"), "disk2", "disk2", http.StatusOK)
+	// 只有 disk2 命中；默认卷不命中（只读探测不得创建任何租户目录）。
+	req, err := http.NewRequest("GET", baseURL+"/api/volumes/locate?filename=c.txt", nil)
+	if err != nil {
+		t.Fatalf("new req: %v", err)
+	}
+	resp, err := testHTTPClient(t).Do(req)
+	if err != nil {
+		t.Fatalf("do locate: %v", err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Success bool `json:"success"`
+		Total   int  `json:"total"`
+		Matches []struct {
+			Volume string `json:"volume"`
+			Kind   string `json:"kind"`
+		} `json:"matches"`
+	}
+	if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
+		t.Fatalf("decode: %v", derr)
+	}
+	if resp.StatusCode != http.StatusOK || !out.Success || out.Total != 1 || len(out.Matches) != 1 {
+		t.Fatalf("locate 响应不符: status=%d out=%+v", resp.StatusCode, out)
+	}
+	if out.Matches[0].Volume != "disk2" || out.Matches[0].Kind != "local" {
+		t.Fatalf("命中卷不符: %+v", out.Matches[0])
+	}
+	// 非法路径 / 缺参数必须 400。
+	for _, q := range []string{"", "?filename=../etc/passwd"} {
+		req2, _ := http.NewRequest("GET", baseURL+"/api/volumes/locate"+q, nil)
+		resp2, err2 := testHTTPClient(t).Do(req2)
+		if err2 != nil {
+			t.Fatalf("do invalid locate: %v", err2)
+		}
+		_ = resp2.Body.Close()
+		if resp2.StatusCode != http.StatusBadRequest {
+			t.Fatalf("locate%q 应 400，got %d", q, resp2.StatusCode)
+		}
+	}
+	// 默认卷根未因只读定位创建 alice/user/sub 目录（只读探测）。
+	if _, serr := os.Stat(filepath.Join(dirs[0], "alice", "user", "c.txt")); !os.IsNotExist(serr) {
+		t.Fatalf("locate 不得在默认卷创建文件目录: %v", serr)
 	}
 }

@@ -29,6 +29,7 @@ func (s *Service) Routes() []router.Route[http.HandlerFunc] {
 		{Method: "POST", Path: "/delete", Server: router.ClassUser, Local: router.ClassTunnel, H: s.Delete},
 		{Method: "POST", Path: "/rename", Server: router.ClassUser, Local: router.ClassTunnel, H: s.Rename},
 		{Method: "GET", Path: "/api/files", Server: router.ClassReader, Local: router.ClassTunnel, H: s.ListFiles},
+		{Method: "GET", Path: "/api/volumes/locate", Server: router.ClassReader, Local: router.ClassTunnel, H: s.LocateVolumes},
 		{Method: "POST", Path: "/mkdir", Server: router.ClassUser, Local: router.ClassTunnel, H: s.Mkdir},
 		{Method: "POST", Path: "/rmdir", Server: router.ClassUser, Local: router.ClassTunnel, H: s.Rmdir},
 		{Method: "GET", Path: "/api/files/search", Server: router.ClassReader, Local: router.ClassTunnel, H: s.SearchFiles},

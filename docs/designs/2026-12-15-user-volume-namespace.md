@@ -1,0 +1,112 @@
+# 用户维度卷命名空间（User-scoped volume namespace）设计
+
+- 日期：2026-12-15
+- 状态：设计定稿 / 分阶段实施
+- 关联：AD-4（同一 owner 视图内同 rel 至多一卷）、显式卷契约、`GET /api/volumes/locate`
+
+## 1. 目标与约束
+
+1. **用户维度隔离**：每个用户拥有自己的卷命名空间；不同用户可各自创建同名**用户卷**，互不可见、互不干扰（本来也看不到其他用户的卷）。
+2. **同一用户内卷名唯一**：同 owner 的命名空间内卷名不得重复；配置声明的共享/系统卷继续使用全局名，并作为保留名（用户卷不得与之同名，避免同一 owner 视图内 `?volume=` 歧义）。
+3. **所有操作明确携带卷**：读/写/删/改名/移动/批量/元数据/版本/分享/回收站/缓存/配额等操作都必须以 `(owner, volume)` 定位；不再依赖「全局唯一 rel/卷名」的隐含推断。
+4. **安全 fail-closed**：owner 上下文的卷查询必须只落在本人可见卷（ACL 放行）内；无法唯一归属时返回不存在/明确错误，绝不回落到其他 owner 的卷。
+5. **零数据迁移**：用户卷磁盘布局已是 `<storage_root>/<owner>/meta/volume/<name>.json`（按 owner 天然隔离），文件布局也按 `<owner>/user`；本次只改运行期寻址与命名冲突规则。
+
+## 2. 现状与根因（代码事实）
+
+| 层 | 现状 | 影响 |
+| --- | --- | --- |
+| 持久化 `uservolume.Store` | 已按 `(owner, name)` 落盘；`ListByOwner` 按 owner 隔离 | 天然支持跨 owner 同名 |
+| `uservolume.Store.byName` 缓存索引 | 全局按卷名索引；不同 owner 同名 ⇒ 置 `nil` 哨兵，`IndexedVolume(name)` 查不到 | 缓存装饰对同名用户卷 fail-open（不缓存），需 owner 化 |
+| `volume.Volume` | 无 `Owner` 字段，卷名即身份 | 无法区分不同 owner 的同名卷 |
+| `registry.Set` | `volumes` 切片、`external`/`pools`/`storageVolumes`/`roots`/`caches` 全部按**显示卷名**作 key；`AddExternalVolume` 全局重名直接报错 | 第二个 owner 无法创建同名卷 |
+| `uservolume.CheckUserVolumeSlotFree` | 只要 `set.ByName(name)` 已占用（含其他 owner 私有用户卷）即 409 | 跨 owner 同名被误拒 |
+| `restoreUserVolumes` | 以 `set.ByName` 判「配置已定义」并 `AddExternalVolume`（全局唯一名） | 重启恢复多 owner 同名会冲突/跳过 |
+| 文件域 `files.Service` | 通过 `VolumeSet.ByName/Root/Pool/HasLocalRoot` 以卷名寻址（owner 在方法参数里但未参与卷解析） | 同名时无法 owner-scoped |
+| 服务端适配 `filesVolumeSet` / `externalops` / `volumes_api` / `volumes.go` | 多数经 `Set.ByName`/`Set.External`/`Set.Pool` 按名查 | 同名时可能取错 owner 卷（必须 getAll 前先 owner 化） |
+| 缓存 `volumecache` | `VolumeInfo(name)`、`liveCFS`、`EditRef.Volume`、cache 盘路径 `<卷名>/...` 都按卷名 | 同名用户卷会串缓存条目 |
+| 配额 | `volume-<owner>/meta/volume/<name>.limit` 已按 owner 落盘；内存 `Set.pools` 按卷名；`quota.Scope` 按 owner+path | 运行期 pool 表需 owner 化 |
+| `secretdata target` | `target: "<卷名>/<子路径>"` 解析无 owner | 用户卷作为 target 时需在 owner 上下文解析 |
+| 搜索/版本/标签/回收站/分享/云任务 | 多处 `VolumeSet.ByName`、`VolumeView(name)` 以卷名寻址 | 同名用户卷需补 owner 维度（否则 fail-closed 不支持） |
+
+结论：**不能只删掉冲突检查**——必须在运行期引入「卷实例键 = (owner, name)」，并把所有用户上下文寻址迁移到 owner-scoped 查询。
+
+## 3. 目标模型
+
+### 3.1 卷身份
+
+- `volume.Volume` 增加 `Owner string`（配置/系统卷为空串 = 全局卷；用户卷为创建者 owner）。
+- 新增内部键：
+
+```go
+type VolumeKey struct {
+    Owner string // "" = 全局配置卷
+    Name  string // 用户可见卷名
+}
+```
+
+- **对外名称始终是 `Name`**（API/CLI/UI 不变）；`Owner` 只作为命名空间维度，不从卷名里拼接（避免 `owner/name` 暴露/污染缓存路径与审计字段）。
+- `registry.Set` 内部所有 map（`external`/`pools`/`storageVolumes`/`roots`/`caches`）改以 `VolumeKey` 为键；提供：
+  - 现有非 owner 方法 `ByName/External/Pool/StorageVolume/Root/HasLocalRoot/VolumeView/Tenant`：**仅适用于全局卷或在全集中唯一可见**；若同 `Name` 存在多个 owner 卷 ⇒ 视为歧义，返回 `false`/`nil`（fail-closed，绝不任取其一）。
+  - owner-scoped 方法：`ByNameFor(owner, name)`、`ExternalFor(owner, name)`、`PoolFor(owner, name)`、`StorageVolumeFor(owner, name)`、`RootFor(owner, name)`、`HasLocalRootFor(owner, name)`、`VolumeViewFor(owner, name, use)`、`Tenant(volName, owner)`（已有 owner，改为按 `VolumeKey{owner,name}` 取本地租户缓存）。
+  - 解析顺序（`ByNameFor`）：同 owner 用户卷 >（若该 owner 被 ACL 放行的）全局卷；同名冲突在创建期就拒绝（见 3.2），运行期无歧义。
+  - `AddExternalVolume` 以 `v.Owner + v.Name` 判重：同 owner 重名仍报错；不同 owner 同名允许；与全局卷同名仍拒绝（保留名）。
+
+### 3.2 命名冲突规则
+
+- **全局卷（配置/系统）**：启动期全局唯一，名称登记为保留集合（任何 owner 的用户卷都不能与已存在的全局卷同名——包括该 owner 看不到的全局卷，避免管理员视角/卷名解析分叉）。
+- **用户卷**：
+  - 同 owner：`store.Get(owner, name)` 存在 ⇒ 409（沿用「用户卷已存在」）；
+  - 与全局卷同名 ⇒ 409（明确提示保留名）；
+  - 与其他 owner 的用户卷同名 ⇒ **允许**（对方卷不在本人视图内）。
+- 错误文案区分三类：`用户卷已存在: <name>` / `卷名与系统卷冲突: <name>` /（不再出现「卷名已被占用」的跨 owner 误报）。
+
+### 3.3 各子系统迁移要点
+
+1. **uservolume 生命周期**
+   - `CheckUserVolumeSlotFree`：删除 `set.ByName(name)` 的全局占用判据，改为上述规则（`store.Get(owner,name)` + 全局卷集合 `globalVolumeNames()`）。
+   - `Create*`/`HandleDelete`/`HandleList`/settings/detail：`Set` 查询带 owner；`NoteCache/Forget/Invalidate` 以 `VolumeKey` 为键（cache service 接口加 owner 或传 canonical key）。
+   - `restoreUserVolumes`：同 owner 冲突才跳过；不同 owner 同名都恢复；不再以 `set.ByName` 判断「配置已定义」，改用全局卷集合判断（只有全局配置卷才跳过持久化记录恢复）。
+   - `Store.byName` 索引改为 `map[VolumeKey]*IndexedVolume` 或 owner 参数化 `IndexedVolumeFor(owner, name)`；保留旧 `IndexedVolume(name)` 仅对唯一全局/唯一用户卷可用（兼容旧装配），同名时返回 not found（安全 fail-open 不缓存）。
+2. **文件域（pkg/files）**
+   - `VolumeSet` 增加可选能力接口 `OwnerVolumeSet`（`ByNameFor/ExternalFor/PoolFor/RootFor/HasLocalRootFor`），不破坏现有测试替身；`filesVolumeSet` 实现委托给 `registry.Set` 的 owner-scoped 方法。
+   - `runtime` 增加 `volByName(owner,name)`/`volPool(owner,name)`/`volRoot(owner,name)` 等 helper，替换 `s.rt.volSet().ByName/...` 调用（约 30 处；全部在带 owner 的域方法里）。
+   - `ExternalVolumeOps` 实现（`externalops` Deps）增加 owner 感知的 `ExternalFSFor(owner,name)` / 内部 `ByNameFor(owner,name)`；`VolumeKey` 计算不变（`ResolveUserLocation(owner, path)`）。
+   - 读定位 `volume.Router` 已用 `AllowedVolumes(All(), owner)`（ACL 过滤只留本人卷），无需改路由算法；只需确保 `Router.Tenant`/`existingVolumeTenant` 对 owner 卷取到正确租户（按 `VolumeKey`）。
+   - `GET /api/volumes/locate` 扩充为返回 owner 视图内的候选卷（同名用户卷仅本人可见，天然不跨 owner）。
+3. **缓存 `volumecache`**
+   - `VolumeInfo/NoteVolume/ForgetVolume/Decorate` 以 `(owner,name)` 为键：装配期配置卷 Owner=""；用户卷注记 owner；`CacheSettings` 的 store key 增加 owner 命名空间（`cache/<owner>/<name>` 对用户卷；配置卷沿用 `cache/<name>`，兼容旧数据）。
+   - `CachedFS`/`EntryRef.Volume` 需要**物理缓存卷段唯一**：使用内部规范段（例如 `u.<owner>.<name>`，满足 `ValidSegmentName`）作为缓存卷段；API/审计仍显示 `name`。旧用户卷缓存条目（按裸卷名）属可丢弃加速层：升级后旧条目不再命中，由启动重建/淘汰清理（不迁移用户数据）。
+   - 运行期所属权集合 `declared`/`PoolUsers`/`decoratedVolumesForPool` 用 VolumeKey 比较。
+4. **配额/账本**
+   - 容量账本文件路径已按 owner：`<storage_root>/<owner>/meta/volume/<name>.limit`（无需迁移）；内存 `Set.pools` 改 `map[VolumeKey]*quota.Pool`；`PoolFor(owner,name)`。
+   - `quota` 账本目录键在调用方已含 owner/rel；确认 `quota.ScopeFor(owner, rel)` 不依赖卷名（现状已按 owner）。
+5. **封装/secretdata**
+   - 用户卷作为 `extra.target` / `source` 时在 owner 上下文解析（建卷/恢复请求已有 owner）；持久化保持用户输入原名；`enclosure.Attach` 增加 owner 参数或使用 `ByNameFor(owner, name)`。
+   - 全局配置 wrapper 只能引用全局卷（保持现状），用户 wrapper 只能引用本人可见卷/全局卷（fail-closed）。
+6. **其它 service 面（后续补齐）**
+   - `volumes_api`（detail/settings/refresh/export/...）、S3/DAV/WebDAV、备份/镜像、云任务产物卷、分享、版本/标签/搜索/回收站：逐项改用 owner-scoped 查询；未迁移的路径在重名场景返回明确「需要 owner 上下文」错误（fail-closed），不得回落到错误卷。
+   - **AD-4**：仍保持「同一 owner 视图内同 rel 至多一卷」；显式卷操作在请求里必须带 `volume`，服务端在迁移完成后切换为「缺失 volume ⇒ 400/409 要求明确卷」（先保留现有默认回落兼容期，再统一收紧）。
+
+## 4. 分阶段实施计划
+
+| 阶段 | 内容 | 交付/测试 |
+| --- | --- | --- |
+| P0（基础原语） | `volume.Volume.Owner`；`registry.Set` 改为 `VolumeKey` 内部 map + owner-scoped 方法；非 owner 方法在歧义时 fail-closed；`VolumeFrom` 填 Owner；`Store` 索引 owner 化 | 单测：两个 owner 同名外部卷可同时注册/分别 owner-scoped 查到、非 owner `ByName` 返回 false；既有单测全绿（全局卷零回归） |
+| P1（用户卷生命周期） | 创建冲突规则改为 owner 命名空间 + 全局保留名；`restoreUserVolumes` 支持多 owner 同名并恢复；删除/列表/settings 用 owner 查询；cache/service 接口带 owner | 单测：两个 owner 各建 `foo` 成功、同 owner 再建 409、与全局卷同名 409；重启恢复两个 `foo`；删除只删本人 `foo`；跨 owner 不可见 |
+| P2（文件面显式 owner+volume） | `pkg/files`/`filesVolumeSet`/`externalops` 迁移 owner-scoped；`GET /api/volumes/locate` 返回本人视图；S3/DAV 等核心读写面 | e2e：alice/bob 各建 `foo` 并上传同名文件互不干扰；下载/删除/改名/批量/缓存开关均按 (owner,volume) 生效；`locate` 只返回本人卷 |
+| P3（其余面 + 收紧） | 版本/标签/搜索/回收站/分享/云任务/备份镜像等剩余按名查询迁移；明确卷错误统一；文档能力矩阵与 API 更新 | 全量回归 + archcheck（禁止新增非 owner-scoped 的 `ByName/External` 调用点，新增棘轮门禁） |
+
+> 每阶段独立 PR，前一阶段不改变对外行为（P0 内部能力 + 测试），P1 开始对外允许跨 owner 同名用户卷，P2 保证文件数据面全链路隔离，P3 收尾其它面与门禁。
+
+## 5. 兼容性与风险
+
+- **兼容**：全局卷、单 owner 部署、既有数据布局与 API 形态不变；单 owner 用户卷缓存/设置键保持旧形态（可选：用户卷统一新键时清空可丢弃缓存）。
+- **安全**：任何 owner 上下文查询必须先按 owner + ACL 过滤；非 owner 查询重名返回 not-found，不做「首个胜出」。跨 owner 同名卷的创建/恢复/删除有专门测试（不允许通过重名覆盖他人卷）。
+- **风险点**：缓存/配额 map 键迁移、`secretdata` 封装解析 owner 上下文、S3/DAV 等外部面遗漏导致重名卷 fail-closed —— 通过 P2 核心 e2e + P3 扫描门禁（新增调用非 owner `ByName/External` 即红）收敛。
+- **不做**：不引入路径前缀语法（如 `/@vol/`）；API 仍用 `?volume=<name>`（owner 由认证上下文给出），卷名不暴露 owner。
+
+## 6. 已落地的前置项（本仓库现态）
+
+- 文件行操作/批量 API 已显式携带 `volume`（Web UI）；`GET /api/volumes/locate` 已提供只读跨卷定位（当前 AD-4 下至多一卷命中），作为本设计 P2 冲突 UX 的基础。
+- 运行期缓存绑定（`pool` 热切换 + 持久化）已落地；cache 卷键 owner 化在 P1/P2 中一并完成。
