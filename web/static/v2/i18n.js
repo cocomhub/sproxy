@@ -608,7 +608,7 @@
     "还没有缓存池：点「新建缓存池」创建（立即生效，无需重启；也可在配置文件 cache_pools 里静态声明）。": "No cache pools yet: create one with “New cache pool” (effective immediately, no restart; or declare cache_pools statically in the config file).",
     "还没有密钥": "No keys yet",
     "点「创建随机密钥」生成（服务端随机生成，只显示一次，请立即备份）。": "Click “Generate random key” (generated on the server, shown only once — back it up now).",
-    "卷级开关与清空在对应卷的「详情」抽屉（本地缓存分区）；池与卷的绑定由卷配置 extra.cache.pool 决定（配置文件/建卷时声明，运行期只能建/删池）。": "Volume-level switch and purge live in the volume “Details” drawer (local cache section); the pool↔volume binding is decided by the volume's extra.cache.pool (config/creation time — at runtime you can only create/delete pools).",
+    "卷级开关、清空与切换缓存池在对应卷的「详情」抽屉（本地缓存分区，运行期切换立即生效并持久化）；建卷时也可声明 extra.cache.pool，运行期可建/删池。": "Volume-level switch, purge, and pool switching live in the volume “Details” drawer (local cache section; runtime switching takes effect immediately and persists); you can also declare extra.cache.pool when creating a volume, and create/delete pools at runtime.",
     "渠道自检会真实外发一条测试消息": "Channel self-test sends a real test message",
     "仅管理员可见 AK 摘要（不下发明文 SK）": "Admin only: AK summary (SK is never sent in plaintext)",
     "只读：面启用/监听地址/pin 数/角色": "Read-only: faces, listen addresses, pin count, role",
