@@ -137,3 +137,11 @@ test('withCachePoolExtra：写成嵌套 extra.cache.pool 并保留其它 extra',
   m.withCachePoolExtra(src, 'p1');
   assert.strictEqual(src.cache, undefined, '不得修改调用方对象');
 });
+
+test('resolvePresetTarget：前缀形态随卷名补全，普通目标原样返回', () => {
+  assert.strictEqual(m.resolvePresetTarget('default/', 'enc1'), 'default/enc1');
+  assert.strictEqual(m.resolvePresetTarget('default/', '  enc1  '), 'default/enc1');
+  assert.strictEqual(m.resolvePresetTarget('default/', ''), 'default/');
+  assert.strictEqual(m.resolvePresetTarget('default/enc1', 'other'), 'default/enc1');
+  assert.strictEqual(m.resolvePresetTarget('', 'x'), '');
+});
