@@ -30,6 +30,18 @@ type backend struct {
 
 func (b *backend) FS() syncpkg.FS { return b.fs }
 
+// Ping 实现 registry.HealthProbe：经底层源视图根目录列举做有界探测（超时由 Prober 注入 ctx）。
+// 卷健康徽标应反映真实源存储可达性，而不是因加密/封装包装退化为 unknown。
+func (b *backend) Ping(ctx context.Context) error {
+	if b == nil || b.fs == nil || b.fs.inner == nil {
+		return fmt.Errorf("secretdata backend: 未初始化")
+	}
+	_, err := b.fs.inner.ListDir(ctx, "")
+	return err
+}
+
+var _ registry.HealthProbe = (*backend)(nil)
+
 // BlobResolver 实现 registry.BlobResolverProvider：把物理（密文）blob 映射回原始文件与区间
 // （缓存运维面「按原始文件聚合」的数据来源）。装配层经 backend 断言登记，不直接调 FS()。
 func (b *backend) BlobResolver() syncpkg.BlobToLogicalResolver {

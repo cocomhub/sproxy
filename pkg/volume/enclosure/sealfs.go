@@ -5,6 +5,7 @@ package enclosure
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"path"
 
@@ -326,8 +327,18 @@ type sealBackend struct {
 	fs syncpkg.FS
 }
 
+var _ registry.HealthProbe = (*sealBackend)(nil)
+
 // FS 返回封印视图（装配后只读：多次调用返回同一实例）。
 func (b *sealBackend) FS() syncpkg.FS { return b.fs }
+
+// Ping 转发 HealthProbe 到被封装的内层后端（健康探测不因封印包装退化为 unknown）。
+func (b *sealBackend) Ping(ctx context.Context) error {
+	if hp, ok := b.ExternalBackend.(registry.HealthProbe); ok {
+		return hp.Ping(ctx)
+	}
+	return fmt.Errorf("enclosure: 内层后端未实现 Ping: %w", syncpkg.ErrUnsupported)
+}
 
 // UnsealedFS 逐层剥净封印（同一外部卷被多个封装声明分别封印时为多层包装）：包装内层仍是
 // 封印后端时继续下探，直到得到未封印视图（其余装饰器保留）。
