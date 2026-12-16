@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -136,5 +137,30 @@ func TestRegisterWebDAVBackend(t *testing.T) {
 	}
 	if be.FS() == nil {
 		t.Fatal("分派构造的 backend FS() 不应为 nil")
+	}
+}
+
+// TestWebDAVBackend_Ping 钉住 HealthProbe：可达性探测失败返回错误、nil 实例安全报错。
+func TestWebDAVBackend_Ping(t *testing.T) {
+	t.Parallel()
+	be, err := newWebDAVBackend(context.Background(), volume.Volume{
+		Name: "webdav-vol", Type: "webdav",
+		Extra: map[string]any{"url": "http://127.0.0.1:1/webdav", "username": "u", "password": "p"},
+	})
+	if err != nil {
+		t.Fatalf("newWebDAVBackend: %v", err)
+	}
+	probe, ok := be.(registry.HealthProbe)
+	if !ok {
+		t.Fatal("webdav backend 应实现 registry.HealthProbe")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := probe.Ping(ctx); err == nil {
+		t.Fatal("不可达 WebDAV 的 Ping 应返回错误")
+	}
+	var nilBackend *webdavExternalBackend
+	if err := nilBackend.Ping(context.Background()); err == nil {
+		t.Fatal("nil backend 的 Ping 应 fail-closed")
 	}
 }

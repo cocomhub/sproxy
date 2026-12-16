@@ -168,6 +168,17 @@ func (b *baidupcsExternalBackend) OpenURL(ctx context.Context, urlStr string) (i
 
 func (b *baidupcsExternalBackend) Close() error { return nil }
 
+// Ping 实现 registry.HealthProbe：根目录列举有界探测（超时由 volumehealth.Prober 注入 ctx）。
+func (b *baidupcsExternalBackend) Ping(ctx context.Context) error {
+	if b == nil || b.fs == nil {
+		return fmt.Errorf("baidupcs backend: 未初始化")
+	}
+	_, err := b.fs.ListDir(ctx, "")
+	return err
+}
+
+var _ registry.HealthProbe = (*baidupcsExternalBackend)(nil)
+
 // newBaidupcsBackendWithFactory 按卷描述构造 baidupcs 外部后端（V3 可插拔）；
 // Storage 工厂可注入（测试用 fake，nil = 默认 baidupcs.DefaultFactory().New）。
 //

@@ -486,7 +486,7 @@ func validateCrossOwnerFootprintOverlap(set *registry.Set, v volume.Volume, d vo
 	newKey := volume.VolumeInstanceKey(newBV.Owner, newBV.Name)
 	newPaths := sealRulePaths(newRules)
 	for _, owner := range otherUserOwners(set, v.Owner) {
-		if err := ownerFootprintOverlap(set, owner, newKey, newPaths, d.Vol, v.Owner, newBV.Name); err != nil {
+		if err := ownerFootprintOverlap(set, owner, newKey, newPaths); err != nil {
 			return err
 		}
 	}
@@ -508,8 +508,7 @@ func otherUserOwners(set *registry.Set, exclude string) []string {
 }
 
 // ownerFootprintOverlap 检查 owner 作用域中是否有声明落到 targetKey 且与 newPaths 重叠。
-func ownerFootprintOverlap(set *registry.Set, owner, targetKey string, newPaths []string,
-	newVol, newOwner, baseName string) error {
+func ownerFootprintOverlap(set *registry.Set, owner, targetKey string, newPaths []string) error {
 	otherDecls, perr := parseOwnerScope(set, owner, nil)
 	if perr != nil {
 		return perr
@@ -524,8 +523,9 @@ func ownerFootprintOverlap(set *registry.Set, owner, targetKey string, newPaths 
 			continue
 		}
 		if volenclosure.PathsOverlapAny(newPaths, sealRulePaths(rules)) {
-			return fmt.Errorf("%w: 卷 %q（owner=%s）与卷 %q（owner=%s）在基底卷 %q 上封印足迹重叠",
-				volenclosure.ErrFootprintOverlap, newVol, newOwner, od.Vol, owner, baseName)
+			// 对外只给通用冲突语义：不得暴露另一 owner 的 owner id / 卷名 / 存在性
+			// （跨 owner 命名空间隔离；细节留在服务端日志/审计侧排查）。
+			return fmt.Errorf("%w: 目标区间已被占用，请更换目标目录后重试", volenclosure.ErrFootprintOverlap)
 		}
 	}
 	return nil

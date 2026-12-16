@@ -41,7 +41,17 @@ var _ registry.URLResolver = (*webdavExternalBackend)(nil)
 
 func (b *webdavExternalBackend) Close() error { return b.fs.Close() }
 
+// Ping 实现 registry.HealthProbe：根目录列举有界探测（超时由 volumehealth.Prober 注入 ctx）。
+func (b *webdavExternalBackend) Ping(ctx context.Context) error {
+	if b == nil || b.fs == nil {
+		return fmt.Errorf("webdav backend: 未初始化")
+	}
+	_, err := b.fs.ListDir(ctx, "")
+	return err
+}
+
 var _ registry.ExternalBackend = (*webdavExternalBackend)(nil)
+var _ registry.HealthProbe = (*webdavExternalBackend)(nil)
 
 // newWebDAVBackend 按卷描述构造 WebDAV 外部后端（V3 可插拔；用户确认放 pkg/volume/webdav）。
 //
