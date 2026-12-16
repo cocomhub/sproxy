@@ -33,14 +33,15 @@ func TestRedactVolumeExtra_RemovesCredentials(t *testing.T) {
 		"client_secret":     "w",
 		"password":          "p",
 		"token":             "t",
-		"own_secret_field":  "s",          // 子串命中
-		"my_access_key":     "k",          // 子串命中
-		"baidu_bduss_v2":    "b",          // 子串命中
-		"root":              "/data",      // 配置键：保留
-		"local_root":        "/local",     // 配置键：保留
-		"binary_path":       "/usr/bin/x", // 配置键：保留
-		"capacity":          int64(1024),  // 配置键：保留
-		"erasure":           true,         // 配置键：保留
+		"own_secret_field":  "s",                           // 子串命中
+		"my_access_key":     "k",                           // 子串命中
+		"baidu_bduss_v2":    "b",                           // 子串命中
+		"root":              "/data",                       // 配置键：保留
+		"local_root":        "/local",                      // 配置键：保留
+		"binary_path":       "/usr/bin/x",                  // 配置键：保留
+		"capacity":          int64(1024),                   // 配置键：保留
+		"erasure":           true,                          // 配置键：保留
+		"secret_url":        "secrets://default-secrets/k", // 引用地址：保留（非密钥值）
 	}
 	out := redactVolumeExtra(in)
 
@@ -50,7 +51,7 @@ func TestRedactVolumeExtra_RemovesCredentials(t *testing.T) {
 			t.Fatalf("凭据键 %q 必须被剔除（回显即泄露）", k)
 		}
 	}
-	for _, k := range []string{"root", "local_root", "binary_path", "capacity", "erasure"} {
+	for _, k := range []string{"root", "local_root", "binary_path", "capacity", "erasure", "secret_url"} {
 		if _, kept := out[k]; !kept {
 			t.Fatalf("配置键 %q 必须保留（否则表单回填不出参数）", k)
 		}
@@ -83,7 +84,7 @@ func TestIsSensitiveVolumeKey_CaseInsensitive(t *testing.T) {
 		}
 	}
 	for _, k := range []string{"root", "local_root", "binary_path", "capacity", "erasure",
-		"upload_core", "chunk_size"} {
+		"upload_core", "chunk_size", "secret_url"} {
 		if isSensitiveVolumeKey(k) {
 			t.Fatalf("%q 是配置键，不得判为敏感（否则表单回填不出参数）", k)
 		}
@@ -113,5 +114,19 @@ func TestRedactVolumeExtra_JSONNeverCarriesSecret(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "/data") {
 		t.Fatalf("配置值必须仍在回包里，got %s", b)
+	}
+}
+
+// TestIsSensitiveVolumeKey_SecretUrlStillRejectsSecretValues：允许 secret_url 引用地址，
+// 但任何承载密钥值的键（secret_key / secret_url_password 等）仍必须脱敏。
+func TestIsSensitiveVolumeKey_SecretUrlStillRejectsSecretValues(t *testing.T) {
+	t.Parallel()
+	if isSensitiveVolumeKey("secret_url") {
+		t.Fatal("secret_url 是引用地址，应允许回显")
+	}
+	for _, k := range []string{"secret_url_password", "secret_key", "my_secret_url"} {
+		if !isSensitiveVolumeKey(k) {
+			t.Fatalf("%q 仍含密钥语义，必须脱敏", k)
+		}
 	}
 }
