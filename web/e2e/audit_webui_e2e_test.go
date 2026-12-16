@@ -311,3 +311,57 @@ func containsFile(files []struct {
 	}
 	return false
 }
+
+// TestV2VolumeDialog_TargetPreview 锁建卷弹窗的目标语义预览：填/改 target 后显示
+// 「将在 <卷> 卷下新建子目录 <路径>」，非法/空前缀隐藏；纯交互面用真实浏览器验证。
+func TestV2VolumeDialog_TargetPreview(t *testing.T) {
+	// sproxy:serial: 全局后端注册表 UnregisterBackendForTest 需串行（防污染并行 user_volumes 用例）
+	vaultRoot := filepath.Join(t.TempDir(), "vault")
+	if err := os.MkdirAll(vaultRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	baseURL, _ := auditVaultE2EServer(t, vaultRoot)
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL+"/ui/v2/#/system/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("goto v2 volumes: %v", err)
+	}
+	if err := waitLoc(page, "#v2-vl-create", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+		t.Fatalf("卷管理页未显示创建按钮（权限/引导门控）：%v", err)
+	}
+	if err := page.Locator("#v2-vl-create").Click(); err != nil {
+		t.Fatalf("open create volume: %v", err)
+	}
+	if err := waitLoc(page, "#v2-vc-type", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("volume dialog not visible: %v", err)
+	}
+	if _, err := page.Locator("#v2-vc-type").SelectOption(playwright.SelectOptionValues{Values: &[]string{auditVaultType}}); err != nil {
+		t.Fatalf("select type: %v", err)
+	}
+	if err := waitLoc(page, "#v2-vc-f-target", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("target field not rendered: %v", err)
+	}
+	if err := page.Locator("#v2-vc-name").Fill("enc1"); err != nil {
+		t.Fatalf("fill name: %v", err)
+	}
+	if err := page.Locator("#v2-vc-f-target").Fill("main/enc1"); err != nil {
+		t.Fatalf("fill target: %v", err)
+	}
+	if _, err := page.WaitForFunction(`() => {
+		const el = document.querySelector('#v2-vc-target-preview');
+		return !!(el && !el.hidden && el.textContent.includes('main') && el.textContent.includes('enc1'));
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
+		box, _ := page.Locator("#v2-vc-target-preview").InnerText()
+		t.Fatalf("目标预览未显示 main/enc1（实际=%q）: %v", box, err)
+	}
+	if err := page.Locator("#v2-vc-f-target").Fill("main/"); err != nil {
+		t.Fatalf("fill invalid target: %v", err)
+	}
+	if _, err := page.WaitForFunction(`() => {
+		const el = document.querySelector('#v2-vc-target-preview');
+		return !!(el && el.hidden);
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("非法目标（无子目录）时预览应隐藏: %v", err)
+	}
+	_ = page.Locator("[data-vc=cancel]").Click()
+}

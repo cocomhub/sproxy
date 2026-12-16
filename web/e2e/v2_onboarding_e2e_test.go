@@ -85,6 +85,29 @@ func TestV2Onboarding_ZeroCredsWelcomeSimpleRegisterAndUpload(t *testing.T) {
 	if cnt, _ := page.Locator("#v2-onb-reg-result button").Count(); cnt < 3 {
 		t.Fatalf("一次性凭据字段应各带复制按钮（实际按钮数=%d）", cnt)
 	}
+	// 切语言/身份/卷刷新事件不得清掉一次性 Secret（结果必须由状态重建）。
+	if _, err := page.Evaluate(`() => {
+		window.v2i18n && window.v2i18n.setLang && window.v2i18n.setLang('en');
+		document.dispatchEvent(new CustomEvent('v2:volumes'));
+		document.dispatchEvent(new CustomEvent('v2:identity'));
+		window.dispatchEvent(new Event('v2:lang'));
+		return true;
+	}`, nil); err != nil {
+		t.Fatalf("触发重渲染事件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-onb-reg-result", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("重渲染后注册结果区消失: %v", err)
+	}
+	resAfter, _ := page.Locator("#v2-onb-reg-result").InnerText()
+	if !strings.Contains(resAfter, reg.SK) || !strings.Contains(resAfter, reg.SkeyID) {
+		t.Fatalf("重渲染后一次性 Secret/Key ID 丢失: %s", resAfter)
+	}
+	if cnt, _ := page.Locator("#v2-onb-reg-result button").Count(); cnt < 3 {
+		t.Fatalf("重渲染后一次性凭据字段复制按钮丢失（实际=%d）", cnt)
+	}
+	if _, err := page.Evaluate(`() => { window.v2i18n && window.v2i18n.setLang && window.v2i18n.setLang('zh'); return true; }`, nil); err != nil {
+		t.Fatalf("切回中文: %v", err)
+	}
 	if err := waitLoc(page, "#v2-onb-reg-continue", playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("简单模式自动保存校验后应出现继续按钮: %v", err)
 	}
@@ -212,6 +235,28 @@ func TestV2Onboarding_TOTPRegisterAndDismissReopen(t *testing.T) {
 	}
 	if cnt, _ := page.Locator("#v2-onb-reg-qr svg").Count(); cnt < 1 {
 		t.Fatalf("TOTP 注册结果应渲染二维码（svg=%d）", cnt)
+	}
+	// TOTP 一次性 Base32/二维码同样必须抵抗语言切换等重渲染。
+	if _, err := page.Evaluate(`() => {
+		window.v2i18n && window.v2i18n.setLang && window.v2i18n.setLang('en');
+		document.dispatchEvent(new CustomEvent('v2:volumes'));
+		window.dispatchEvent(new Event('v2:lang'));
+		return true;
+	}`, nil); err != nil {
+		t.Fatalf("TOTP 触发重渲染事件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-onb-reg-result", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("TOTP 重渲染后注册结果区消失: %v", err)
+	}
+	totpTxt, _ := page.Locator("#v2-onb-reg-result").InnerText()
+	if !strings.Contains(totpTxt, reg.Base32Secret) {
+		t.Fatalf("TOTP 重渲染后 Base32 密钥丢失: %s", totpTxt)
+	}
+	if cnt, _ := page.Locator("#v2-onb-reg-qr svg").Count(); cnt < 1 {
+		t.Fatalf("TOTP 重渲染后二维码丢失（svg=%d）", cnt)
+	}
+	if _, err := page.Evaluate(`() => { window.v2i18n && window.v2i18n.setLang && window.v2i18n.setLang('zh'); return true; }`, nil); err != nil {
+		t.Fatalf("TOTP 切回中文: %v", err)
 	}
 	if err := page.Locator("#v2-onb-reg-continue").Click(); err != nil {
 		t.Fatalf("下一步切 TOTP 登录: %v", err)

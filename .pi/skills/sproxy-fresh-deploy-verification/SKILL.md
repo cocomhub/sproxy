@@ -46,7 +46,7 @@ description: >
 # 在 worktree 内，确保 origin/master 最新
 git fetch origin master
 git archive origin/master | wsl.exe -e bash -lc '
-  pkill -f "[s]proxy --config ./sproxy-19000" || true; sleep 1
+  pkill -f "^\./sproxy --config \./sproxy-19000" || true; sleep 1
   rm -rf /home/leonli/sproxy-19000 /home/leonli/sproxy-19000-src
   ls -d /home/leonli/sproxy-19000* 2>/dev/null || echo deleted
   mkdir -p ~/sproxy-19000-src && tar -xf - -C ~/sproxy-19000-src
@@ -126,7 +126,7 @@ PY
   - UI 建 `fresh-pool` → 新建含 `cache.pool=fresh-pool` 的 webdav 卷（**必须填 username/password**，webdav fail-closed）→ 缓存页立即显示「被 1 个卷使用」；
   - 不可达占位 webdav 卷会因显式卷 AD-4 唯一性探测阻塞所有显式上传（500 保存文件失败）→ 验完立即删除占位卷；
   - `baidu` 上传小文件（约 20s）、下载 SHA-256 一致；`bd-cache` entries/hits 增长；`fresh-pool`/用户卷/配置卷重启后恢复；
-  - alice 本机注册后看不到 admin 的 `enc1`，可创建同名 `enc1`（不同物理 target）且互不可见；
+  - alice 本机注册后看不到 admin 的 `enc1`，可创建同名 `enc1`（不同物理 target）且互不可见；**重启后两卷各自仍可列出/下载（校验 owner 作用域声明隔离）**；
   - v1 登录/列表/回收站、`sclient list` 正常。
 
 ## 阶段 6：收尾

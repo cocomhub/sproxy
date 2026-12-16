@@ -125,6 +125,13 @@
 
   // T 走 i18n 词典（无 v2i18n 时原样返回中文，便于 node 单测）。
   function T(k) { return (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.t) ? window.v2i18n.t(k) : k; }
+  function TPV(tpl, params) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    if (I && I.tp) { return I.tp(tpl, params || {}); }
+    return String(tpl).replace(/\{\{(\w+)\}\}/g, function (_, k) {
+      return (params && params[k] != null) ? String(params[k]) : '';
+    });
+  }
 
   function render(vols) {
     var tbody = el('v2-vl-body');
@@ -562,16 +569,30 @@
 
   function deleteSecret(name) {
     if (!window.v2confirm) { return; }
-    window.v2confirm({
-      title: '删除 Secret？', message: '删除 secret ' + name + ' 后不可恢复；引用它的卷将无法解锁。',
-      okText: '删除', danger: true
-    }, function () {
-      return api.json('DELETE', '/api/secrets/' + encodeURIComponent(name))
-      .then(function () {
-        if (window.v2toast) { window.v2toast('ok', '已删除 ' + name); }
-        loadSecrets();
-      })
-      .catch(function (e) { secBanner(errText(e, '删除'), 'warn', errTech(e)); });
+    var tok = latestToken('volumes-user');
+    // 先检查是否有用户卷引用该默认 secret；引用中阻止删除（避免卷静默不可解锁）。
+    return api.json('GET', '/api/volumes/user').then(function (res) {
+      if (tok.stale()) { return; }
+      var refs = secretRefVolumes((res && res.volumes) || [], name);
+      if (refs.length) {
+        var msg = TPV('密钥正被以下卷引用，无法删除：{{names}}（请先修改或删除这些卷）', { names: refs.join('、') });
+        secBanner(msg, 'warn');
+        if (window.v2toast) { window.v2toast('warn', msg); }
+        return;
+      }
+      window.v2confirm({
+        title: '删除 Secret？', message: '删除 secret ' + name + ' 后不可恢复；引用它的卷将无法解锁。',
+        okText: '删除', danger: true
+      }, function () {
+        return api.json('DELETE', '/api/secrets/' + encodeURIComponent(name))
+        .then(function () {
+          if (window.v2toast) { window.v2toast('ok', '已删除 ' + name); }
+          loadSecrets();
+        })
+        .catch(function (e) { secBanner(errText(e, '删除'), 'warn', errTech(e)); });
+      });
+    }).catch(function (e) {
+      secBanner(errText(e, '检查密钥引用'), 'warn', errTech(e));
     });
   }
 
@@ -614,6 +635,7 @@
       // 类型专属字段由 GET /api/backends 的 schema 动态渲染（不再写死 4 种类型；
       // 否则 secretdata/secrets/ftp 在 v2 根本选不到 —— 2026-12-14 实测）。
       '<div id="v2-vc-fields"></div>' +
+      '<div id="v2-vc-target-preview" class="muted" style="font-size:12px;margin:-2px 0 8px" hidden></div>' +
       '<label class="field" id="v2-vc-cache-field">本地缓存池（可选）' +
       '<select id="v2-vc-cache-pool" aria-describedby="v2-vc-err">' +
       '<option value="">不使用本地缓存</option></select></label>' +
@@ -706,6 +728,37 @@
     if (t.slice(-1) !== '/') { return t; }
     return t + String(name == null ? '' : name).trim();
   }
+
+/** targetPreviewParts 解析 `<卷>/<子目录>` 目标（仅提示用；非法/空返回 null）。 */
+function targetPreviewParts(target) {
+  var t = String(target == null ? '' : target).trim();
+  if (!t) { return null; }
+  var i = t.indexOf('/');
+  if (i <= 0 || i === t.length - 1) { return null; }
+  var base = t.slice(0, i);
+  var sub = t.slice(i + 1).replace(/^\/+|\/+$/g, '');
+  if (!base || !sub) { return null; }
+  return { base: base, sub: sub };
+}
+
+/** targetPreviewText 给出建卷目标语义预览（独立子目录、不会显示该卷既有文件）。 */
+function targetPreviewText(target) {
+  var p = targetPreviewParts(target);
+  if (!p) { return ''; }
+  return TPV('将在「{{vol}}」卷下新建子目录 {{path}}', { vol: p.base, path: p.sub }) + ' · ' +
+    TPV('该子目录独立存储，不会显示该卷已有文件。', {});
+}
+
+/** secretRefVolumes 返回引用了默认 secrets 桶中某密钥的用户卷名（owner 视图内）。 */
+function secretRefVolumes(volumes, name) {
+  var target = 'secrets://default-secrets/' + String(name == null ? '' : name);
+  var out = [];
+  (volumes || []).forEach(function (v) {
+    if (!v || !v.name || !v.extra || typeof v.extra.secret_url !== 'string') { return; }
+    if (v.extra.secret_url.trim() === target) { out.push(v.name); }
+  });
+  return out;
+}
 
   /** isCacheBindableType 报告该卷类型是否可绑定本地缓存池（本地卷/封装与密钥卷不装饰缓存）。 */
   function isCacheBindableType(type) {
@@ -909,18 +962,29 @@
         targetCtl.value = o.target;
       }
     };
+    var syncTargetPreview = function () {
+      var box = wrap.querySelector('#v2-vc-target-preview');
+      if (!box) { return; }
+      var tc = fieldsBox ? fieldsBox.querySelector('[data-vc-key="target"]') : null;
+      var txt = tc ? targetPreviewText(tc.value) : '';
+      box.textContent = txt;
+      box.hidden = !txt;
+    };
     var origRenderFields = renderFields;
     renderFields = function () {
       origRenderFields();
       syncCachePoolVisibility();
       presetTarget();
+      syncTargetPreview();
+      var tc = fieldsBox ? fieldsBox.querySelector('[data-vc-key="target"]') : null;
+      if (tc) { tc.addEventListener('input', syncTargetPreview); }
     };
     var nameInputPreset = wrap.querySelector('#v2-vc-name');
     if (nameInputPreset && targetAuto) {
       nameInputPreset.addEventListener('input', function () {
         if (!targetAuto || !fieldsBox) { return; }
         var targetCtl = fieldsBox.querySelector('[data-vc-key="target"]');
-        if (targetCtl) { targetCtl.value = resolvePresetTarget(o.target, nameInputPreset.value); }
+        if (targetCtl) { targetCtl.value = resolvePresetTarget(o.target, nameInputPreset.value); syncTargetPreview(); }
       });
     }
     if (typeSel) { typeSel.addEventListener('change', renderFields); }
@@ -1011,6 +1075,6 @@
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, openCreateSecret: createSecret, openCreateVolume: createUserVolume, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget, targetPreviewParts: targetPreviewParts, targetPreviewText: targetPreviewText, secretRefVolumes: secretRefVolumes };
   }
 })();
