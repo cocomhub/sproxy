@@ -71,7 +71,7 @@
   - 缺失：显示原因并引导去 `#/system/volumes` 或重试。
 - 可选操作（不阻塞 `继续`）：
   - `创建密钥（可选）`：复用卷管理模块的 Secret 创建弹窗（一次性展示 + 复制），完成后刷新状态；
-  - `创建加密卷（可选）`：复用既有 schema 驱动建卷弹窗，预设 `type=secretdata`、`target=default/`；创建成功后刷新；
+  - `创建加密卷（可选）`：复用既有 schema 驱动建卷弹窗，预设 `type=secretdata`、`target=default/`（自动补全卷名）（随卷名自动补全为 `default/<卷名>`，如 `default/enc1`）；创建成功后刷新；
   - `管理全部卷`：关闭引导并跳 `#/system/volumes`。
 - `继续` → Step 3。
 

@@ -991,7 +991,9 @@
   }
 
   function maybeCompleteFromFiles(detail) {
-    if (!state.authenticated) { return; }
+    // 仅真实凭据会话参与「首次配置完成」判定：匿名 loopback 开发/E2E 模式没有身份，
+    // 不能向上传流程追加引导完成 toast（会破坏上传 toast 的 i18n/文案契约）。
+    if (!state.authenticated || !identityKey) { return; }
     var total = (detail && typeof detail.total === 'number') ? detail.total : 0;
     var files = (detail && typeof detail.files === 'number') ? detail.files : 0;
     var nonEmpty = total > 0 || files > 0;

@@ -696,6 +696,17 @@
     return { extra: extra, missing: missing };
   }
 
+  /**
+   * resolvePresetTarget 计算建卷预设目标的最终值：
+   * 前缀形态（如 `default/`）随卷名补全为 `default/<名称>`；普通形态原样返回。
+   */
+  function resolvePresetTarget(target, name) {
+    var t = String(target == null ? '' : target);
+    if (!t) { return ''; }
+    if (t.slice(-1) !== '/') { return t; }
+    return t + String(name == null ? '' : name).trim();
+  }
+
   /** isCacheBindableType 报告该卷类型是否可绑定本地缓存池（本地卷/封装与密钥卷不装饰缓存）。 */
   function isCacheBindableType(type) {
     var t = String(type || '');
@@ -882,16 +893,36 @@
         if (sel) { sel.value = ''; }
       }
     };
+    // 首次引导预设目标支持「前缀」形态（如 default/）：随卷名自动补全为 default/<名称>，
+    // 用户手工修改目标后不再覆盖（targetAuto=false）。
+    var targetAuto = !!(o.type && typeof o.target === 'string' && o.target.slice(-1) === '/');
+    var presetTarget = function () {
+      if (!o.type || !o.target || !typeSel || typeSel.value !== o.type || !fieldsBox) { return; }
+      var targetCtl = fieldsBox.querySelector('[data-vc-key="target"]');
+      if (!targetCtl) { return; }
+      if (targetAuto) {
+        var nameCtl = wrap.querySelector('#v2-vc-name');
+        var nm = nameCtl ? String(nameCtl.value || '').trim() : '';
+        targetCtl.value = resolvePresetTarget(o.target, nm);
+        targetCtl.addEventListener('input', function () { targetAuto = false; });
+      } else if (!targetCtl.value) {
+        targetCtl.value = o.target;
+      }
+    };
     var origRenderFields = renderFields;
     renderFields = function () {
       origRenderFields();
       syncCachePoolVisibility();
-      // 首次引导可选「创建加密卷」预设底层卷目标（仅在用户尚未填写时填充）。
-      if (o.type && o.target && typeSel && typeSel.value === o.type && fieldsBox) {
-        var targetCtl = fieldsBox.querySelector('[data-vc-key="target"]');
-        if (targetCtl && !targetCtl.value) { targetCtl.value = o.target; }
-      }
+      presetTarget();
     };
+    var nameInputPreset = wrap.querySelector('#v2-vc-name');
+    if (nameInputPreset && targetAuto) {
+      nameInputPreset.addEventListener('input', function () {
+        if (!targetAuto || !fieldsBox) { return; }
+        var targetCtl = fieldsBox.querySelector('[data-vc-key="target"]');
+        if (targetCtl) { targetCtl.value = resolvePresetTarget(o.target, nameInputPreset.value); }
+      });
+    }
     if (typeSel) { typeSel.addEventListener('change', renderFields); }
     // 语言切换时重渲染字段标签（label_en / 中文 label 切换）；close 时移除监听。
     langHandler = function () { renderFields(); };
@@ -980,6 +1011,6 @@
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, openCreateSecret: createSecret, openCreateVolume: createUserVolume, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget };
   }
 })();
