@@ -145,3 +145,23 @@ test('resolvePresetTarget：前缀形态随卷名补全，普通目标原样返�
   assert.strictEqual(m.resolvePresetTarget('default/enc1', 'other'), 'default/enc1');
   assert.strictEqual(m.resolvePresetTarget('', 'x'), '');
 });
+
+test('targetPreviewText/secretRefVolumes：目标语义预览与默认密钥引用检查', () => {
+  assert.deepStrictEqual(m.targetPreviewParts('default/enc1'), { base: 'default', sub: 'enc1' });
+  assert.deepStrictEqual(m.targetPreviewParts('default/a/b'), { base: 'default', sub: 'a/b' });
+  assert.strictEqual(m.targetPreviewParts('default/'), null);
+  assert.strictEqual(m.targetPreviewParts('default'), null);
+  assert.strictEqual(m.targetPreviewParts(''), null);
+  const preview = m.targetPreviewText('default/enc1');
+  assert.ok(preview.includes('default') && preview.includes('enc1'));
+  assert.strictEqual(m.targetPreviewText('default/'), '');
+  const vols = [
+    { name: 'enc1', extra: { secret_url: 'secrets://default-secrets/mykey' } },
+    { name: 'other', extra: { secret_url: 'secrets://mykeys/datakey' } },
+    { name: 'plain' },
+    { name: 'enc2', extra: { secret_url: ' secrets://default-secrets/mykey ' } },
+  ];
+  assert.deepStrictEqual(m.secretRefVolumes(vols, 'mykey'), ['enc1', 'enc2']);
+  assert.deepStrictEqual(m.secretRefVolumes(vols, 'missing'), []);
+  assert.deepStrictEqual(m.secretRefVolumes(null, 'mykey'), []);
+});

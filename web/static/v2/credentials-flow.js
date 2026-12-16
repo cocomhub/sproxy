@@ -165,10 +165,13 @@
       var simpleTip = document.createElement('div');
       simpleTip.className = 'muted';
       simpleTip.style.cssText = 'font-size:12px;margin-top:10px';
-      simpleTip.textContent = '简单 AK/SK 模式（服务端未开启 force_totp）：正在自动保存到本浏览器并校验…';
+      simpleTip.textContent = h.silent
+        ? (h.saved ? '已自动保存并校验通过；关闭后重新登录需填写 Secret 与 Key ID。'
+          : '简单 AK/SK 模式（服务端未开启 force_totp）：正在自动保存到本浏览器并校验…')
+        : '简单 AK/SK 模式（服务端未开启 force_totp）：正在自动保存到本浏览器并校验…';
       box.appendChild(simpleTip);
       var saved = null;
-      if (typeof h.onSimple === 'function') {
+      if (!h.silent && typeof h.onSimple === 'function') {
         saved = h.onSimple(d);
         if (saved && typeof saved.then === 'function') {
           saved.then(function (ok) {
@@ -192,7 +195,7 @@
     tip.style.cssText = 'font-size:12px;margin-top:10px';
     tip.textContent = '注册完成：用上方密钥在身份验证器添加账号，再用动态码登录。密钥只显示这一次。';
     box.appendChild(tip);
-    if (typeof h.onTotp === 'function') { h.onTotp(d); }
+    if (!h.silent && typeof h.onTotp === 'function') { h.onTotp(d); }
     return null;
   }
 

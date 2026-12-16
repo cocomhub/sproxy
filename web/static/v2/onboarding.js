@@ -246,7 +246,18 @@
   var authTab = 'login';
   var freshBeforeFile = false;
   var pendingTotpAk = '';
+  // 一次性注册结果（简单 AK/SK 或 TOTP 密钥）不能只存在 DOM：切语言/卷刷新/身份刷新会
+  // 触发整页 render()，必须从状态重建，直到用户显式继续或关闭。
+  var pendingRegResult = null;
+  var pendingRegSaved = false;
+  var pendingRegHelpOwner = '';
   var inited = false;
+
+  function clearPendingRegistration() {
+    pendingRegResult = null;
+    pendingRegSaved = false;
+    pendingRegHelpOwner = '';
+  }
 
   function settingsVisible() {
     var s = el('v2-settings');
@@ -424,7 +435,9 @@
       if (state.hasAnyFile && !oldHasFile) { freshBeforeFile = freshBeforeFile || false; }
     } else {
       freshBeforeFile = false;
-      pendingTotpAk = '';
+      // 一次性 TOTP 注册结果展示期间（pendingRegResult）不得因未登录状态刷新清掉 AK，
+      // 否则重渲染后「下一步：动态码登录」按钮消失。
+      if (!pendingRegResult) { pendingTotpAk = ''; }
     }
     applyPrefsForIdentity();
     if (state.authStatus === 'unauthorized' && modalOpen && wasAuthenticated && !o.quietBanner) {
@@ -529,6 +542,7 @@
   }
 
   function afterAuthSuccess() {
+    clearPendingRegistration();
     return refreshState({ noAuto: true, silent: true }).then(function () {
       pendingTotpAk = '';
       authTab = 'login';
@@ -556,7 +570,8 @@
 
   function renderIdentity(body) {
     body.appendChild(heading(T('登录与身份')));
-    if (state.authenticated) {
+    if (pendingRegResult) { authTab = 'register'; }
+    if (state.authenticated && !pendingRegResult) {
       body.appendChild(paragraph(T('当前会话已通过校验。')));
       body.appendChild(paragraph(TP('当前身份：{{ak}}', { ak: maskAk(identityKey) })));
       var bar0 = actionsBar();
@@ -653,6 +668,7 @@
         return Promise.resolve(null);
       }
       var result = el('v2-onb-reg-result');
+      clearPendingRegistration();
       if (result) { result.textContent = T('生成中…'); }
       onbBanner('');
       return window.registerTOTPByCore({}, (owner.value || '').trim()).then(function (data) {
@@ -660,11 +676,15 @@
         return flow.renderRegisterResult(result, data, {
           qrId: 'v2-onb-reg-qr',
           onSimple: function (d) {
+            pendingRegResult = d;
+            pendingRegSaved = false;
+            pendingRegHelpOwner = '';
             fillLoginFieldsFromData(d);
             var tak = el('v2-onb-totp-ak');
             if (tak && d.ak) { tak.value = d.ak; }
             return flow.saveCreds(d.ak, d.sk, d.skey_id, { banner: onbBanner }).then(function (ok) {
               if (ok) {
+                pendingRegSaved = true;
                 state.authenticated = true;
                 state.authStatus = 'ok';
                 identityKey = d.ak || identityKey;
@@ -674,24 +694,33 @@
                 }
                 pendingTotpAk = d.ak || '';
                 addRegisterContinueButton();
+                // 自动保存完成后更新提示文案（保持一次性结果仍可见）。
+                if (modalOpen && pendingRegResult === d) { render(); }
               }
               return ok;
             });
           },
           onTotp: function (d) {
+            pendingRegResult = d;
+            pendingRegSaved = true;
+            pendingRegHelpOwner = '';
             pendingTotpAk = d.ak || '';
             addRegisterContinueButton();
           }
         });
       }).catch(function (e) {
         if (flow && flow.isLoopbackError(e) && typeof window.renderLoopbackHelpHtml === 'function') {
+          pendingRegResult = null;
+          pendingRegSaved = false;
+          pendingRegHelpOwner = (owner.value || '').trim();
           if (result) {
-            result.innerHTML = window.renderLoopbackHelpHtml((owner.value || '').trim(), window.location);
+            result.innerHTML = window.renderLoopbackHelpHtml(pendingRegHelpOwner, window.location);
             appendCopyButtonsForContent(result);
           }
           onbBanner('首次注册仅限服务器本机完成（见下方指引）', 'warn');
           return null;
         }
+        clearPendingRegistration();
         if (result) { result.textContent = ''; }
         onbBanner(errText(e, '注册'), 'warn', errTech(e));
         return null;
@@ -702,6 +731,15 @@
     var resultBox = mk('div', '');
     resultBox.id = 'v2-onb-reg-result';
     body.appendChild(resultBox);
+    if (pendingRegResult && flow) {
+      flow.renderRegisterResult(resultBox, pendingRegResult, {
+        qrId: 'v2-onb-reg-qr', silent: true, saved: pendingRegSaved
+      });
+    } else if (pendingRegHelpOwner && typeof window.renderLoopbackHelpHtml === 'function') {
+      resultBox.innerHTML = window.renderLoopbackHelpHtml(pendingRegHelpOwner, window.location);
+      appendCopyButtonsForContent(resultBox);
+      onbBanner('首次注册仅限服务器本机完成（见下方指引）', 'warn');
+    }
     if (pendingTotpAk) { addRegisterContinueButton(); }
   }
 
@@ -715,6 +753,7 @@
     b.addEventListener('click', function () {
       // TOTP 模式：尚未登录 ⇒ 切到登录页，用已注册的 AK 输入动态码登录。
       if (!state.authenticated) {
+        clearPendingRegistration();
         authTab = 'login';
         onbBanner('');
         render();
@@ -974,6 +1013,8 @@
     if (back) { back.hidden = true; }
     if (modal) { modal.hidden = true; }
     modalOpen = false;
+    clearPendingRegistration();
+    pendingTotpAk = '';
   }
 
   function dismiss() {
