@@ -300,7 +300,7 @@ func validateFootprints(decls []Decl) error {
 			if fps[i].vol != fps[j].vol || chainRelated(decls[i], decls[j], byVol) {
 				continue
 			}
-			if pathsOverlapAny(fps[i].paths, fps[j].paths) {
+			if PathsOverlapAny(fps[i].paths, fps[j].paths) {
 				return fmt.Errorf("%w: 卷 %q 与 %q 在基底卷 %q 上的封印足迹重叠（父/子/同目录互斥）",
 					ErrFootprintOverlap, fps[i].who, fps[j].who, fps[i].vol)
 			}
@@ -355,9 +355,10 @@ func followsChain(start Decl, target string, byVol map[string]Decl) bool {
 	}
 }
 
-// pathsOverlapAny 报告两组卷根相对路径中是否存在一对重叠（相等 / 一方是另一方祖先目录）。
+// PathsOverlapAny 报告两组卷根相对路径中是否存在一对重叠（相等 / 一方是另一方祖先目录）。
 // **空路径 = 整卷封印** ⇒ 与任意路径重叠（含另一条空路径）。
-func pathsOverlapAny(a, b []string) bool {
+// 供装配层做跨 owner 物理足迹互斥校验（同 owner 内由 validateFootprints 调用）。
+func PathsOverlapAny(a, b []string) bool {
 	for _, x := range a {
 		for _, y := range b {
 			if pathsOverlap(x, y) {
