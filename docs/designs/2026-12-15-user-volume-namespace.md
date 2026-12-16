@@ -114,3 +114,4 @@ type VolumeKey struct {
 
 - 文件行操作/批量 API 已显式携带 `volume`（Web UI）；`GET /api/volumes/locate` 已提供只读跨卷定位（当前 AD-4 下至多一卷命中），作为本设计 P2 冲突 UX 的基础。
 - 运行期缓存绑定（`pool` 热切换 + 持久化）已落地；cache 卷键 owner 化在 P1/P2 中一并完成。
+> **P3j 运行期封装声明 owner 作用域（2026-12-16 真机复测补齐）**：不同 owner 的同名封装用户卷（如 alice/bob 各建 `enc1`）在 `AttachEnclosureVolume` / 重启恢复 / `DetachEnclosureVolume` 中按 owner 作用域（全局卷 + 本人用户卷）解析声明，不再把 `set.All()` 全量交给 `enclosure.Parse` 按卷名覆盖；写入/准备列表/`EnclosureRefsOf`/源卷足印前置校验均带 owner。封印规则按物理基底卷身份聚合全 owner 声明后重设（全局源卷上各 owner 的区间并集保留；owner 私有同名基底层各自隔离）；跨 owner 同名声明若指向同一物理区间仍按 `ErrFootprintOverlap` fail-closed 拒绝。测试：`TestAttachEnclosureVolume_CrossOwnerSameNameUsesOwnDeclaration`、`TestValidateEnclosureDecl_CrossOwnerSameNameOverlapRejected`、`TestDetachEnclosureVolume_CrossOwnerSameNameOnlyErasesOwnRegion`、`TestRestoreUserVolumes_SameNameEnclosuresUseOwnDeclaration`。

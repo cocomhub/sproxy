@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -510,5 +512,62 @@ func TestRestoreUserVolumes_SameNameAcrossOwners(t *testing.T) {
 	}
 	if _, ok := set.ByNameFor("", "shared"); ok {
 		t.Fatal("全局命名空间不应命中用户卷")
+	}
+}
+
+// TestRestoreUserVolumes_SameNameEnclosuresUseOwnDeclaration：不同 owner 的同名封装用户卷
+// 重启后各自按 owner 作用域解析声明并挂到自己的源路径，不得因同名把两份后端都指向同一路径。
+func TestRestoreUserVolumes_SameNameEnclosuresUseOwnDeclaration(t *testing.T) {
+	t.Parallel()
+	registerUVRestoreWrapper()
+	dir := t.TempDir()
+	root, err := storage.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	set := registry.NewSet(
+		[]volume.Volume{{Name: "main", Type: volume.TypeLocal, RootDir: dir}},
+		map[string]*storage.Root{"main": root},
+		nil, nil, "main",
+	)
+	t.Cleanup(func() { _ = set.Close() })
+
+	store := uservolume.New(t.TempDir())
+	for _, uv := range []struct {
+		owner, path string
+	}{
+		{"alice", "main/alice-enc1"},
+		{"bob", "main/bob-enc1"},
+	} {
+		if cerr := store.Create(uv.owner, uservolume.Volume{
+			Name: "enc1", Type: uvRestoreTestType,
+			Extra: map[string]any{"target": uv.path},
+		}); cerr != nil {
+			t.Fatalf("store.Create(%s/enc1): %v", uv.owner, cerr)
+		}
+	}
+	if rerr := restoreUserVolumes(set, store, discardLoggerMain()); rerr != nil {
+		t.Fatalf("restoreUserVolumes: %v", rerr)
+	}
+	beAlice := set.ExternalFor("alice", "enc1")
+	beBob := set.ExternalFor("bob", "enc1")
+	if beAlice == nil || beBob == nil {
+		t.Fatalf("同名封装卷应各自恢复：alice=%v bob=%v", beAlice, beBob)
+	}
+	if err := beAlice.FS().WriteFile(context.Background(), storage.LogicalKey{Owner: "alice", Rel: "a.txt"}, "a.txt", strings.NewReader("alice"), 5, 0); err != nil {
+		t.Fatalf("write alice backend: %v", err)
+	}
+	if err := beBob.FS().WriteFile(context.Background(), storage.LogicalKey{Owner: "bob", Rel: "b.txt"}, "b.txt", strings.NewReader("bob"), 3, 0); err != nil {
+		t.Fatalf("write bob backend: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "alice-enc1", "a.txt")); err != nil {
+		t.Fatalf("alice 文件应落在 alice-enc1: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bob-enc1", "b.txt")); err != nil {
+		t.Fatalf("bob 文件应落在 bob-enc1: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "alice-enc1", "b.txt")); !os.IsNotExist(err) {
+		t.Fatalf("bob 写入不得落到 alice 路径, stat err=%v", err)
 	}
 }

@@ -56,6 +56,21 @@ func isSelfBuiltRegionEntry(name string) bool {
 // 源特权视图不可得（源卷未装配/后端缺失）时不在此处报错——那是后续装配步骤的职责（且它们
 // 会给出更准确的错误）；本校验只负责「既有内容是否可安全占有」。
 func CheckFootprintRegionsFree(ctx context.Context, set *registry.Set, d Decl, all []Decl) error {
+	return checkFootprintRegionsFree(ctx, set, d, all, func(base string) (syncpkg.FS, error) {
+		return SourceFS(set, Decl{Vol: d.Vol, Source: base})
+	})
+}
+
+// CheckFootprintRegionsFreeFor 是 owner 作用域版本：源卷解析走 `SourceFSFor(set, owner, ...)`，
+// 避免跨 owner 同名用户卷时 `FindUniqueVolumeByName` 歧义（不同 owner 的同名源卷各自解析）。
+func CheckFootprintRegionsFreeFor(ctx context.Context, set *registry.Set, owner string, d Decl, all []Decl) error {
+	return checkFootprintRegionsFree(ctx, set, d, all, func(base string) (syncpkg.FS, error) {
+		return SourceFSFor(set, owner, Decl{Vol: d.Vol, Source: base})
+	})
+}
+
+func checkFootprintRegionsFree(ctx context.Context, set *registry.Set, d Decl, all []Decl,
+	resolveSource func(base string) (syncpkg.FS, error)) error {
 	if set == nil || len(all) == 0 {
 		return nil
 	}
@@ -66,7 +81,7 @@ func CheckFootprintRegionsFree(ctx context.Context, set *registry.Set, d Decl, a
 	if len(rules) == 0 {
 		return nil
 	}
-	src, serr := SourceFS(set, Decl{Vol: d.Vol, Source: base})
+	src, serr := resolveSource(base)
 	if serr != nil {
 		return nil
 	}

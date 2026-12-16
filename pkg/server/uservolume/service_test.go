@@ -26,7 +26,7 @@ func TestService_NilSafe(t *testing.T) {
 		t.Fatal("nil Service 的 usageOf 应 ok=false")
 	}
 	nils.audit(context.Background(), Record{})
-	if got := nils.EnclosureRefsOf("x"); got != nil {
+	if got := nils.EnclosureRefsOf("o", "x"); got != nil {
 		t.Fatalf("nil Service 的 EnclosureRefsOf 应为 nil，得到 %v", got)
 	}
 
@@ -45,7 +45,7 @@ func TestService_FunctionFieldNilVsReturnValue(t *testing.T) {
 	t.Parallel()
 	s := &Service{}
 	s.SetDeps(nil, nil, func() *registry.Set { return nil }, nil, nil, nil, nil, nil, nil)
-	if got := s.EnclosureRefsOf("x"); got != nil {
+	if got := s.EnclosureRefsOf("o", "x"); got != nil {
 		t.Fatalf("volSet 返回 nil 时应安全返回 nil，得到 %v", got)
 	}
 }

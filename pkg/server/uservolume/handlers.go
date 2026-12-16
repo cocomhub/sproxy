@@ -447,16 +447,18 @@ func validateNewEnclosure(ctx context.Context, set *registry.Set, tv volume.Volu
 	if err != nil {
 		return err
 	}
-	if rerr := enclosure.CheckFootprintRegionsFree(ctx, set, d, decls); rerr != nil {
+	if rerr := enclosure.CheckFootprintRegionsFreeFor(ctx, set, tv.Owner, d, decls); rerr != nil {
 		return rerr
 	}
 	base, _ := enclosure.EffectiveTarget(d, decls)
-	if pool := set.Pool(base); pool != nil {
-		mx := pool.MaxBytes()
-		if mx > 0 && capacity > 0 {
-			avail := mx - pool.Usage() - pool.Reserved()
-			if capacity > avail {
-				return fmt.Errorf("超出底层卷可用配额（capacity=%d > 余量=%d，底层卷 %q）", capacity, avail, base)
+	if bv, ok := set.ByNameFor(tv.Owner, base); ok {
+		if pool := set.PoolFor(bv.Owner, bv.Name); pool != nil {
+			mx := pool.MaxBytes()
+			if mx > 0 && capacity > 0 {
+				avail := mx - pool.Usage() - pool.Reserved()
+				if capacity > avail {
+					return fmt.Errorf("超出底层卷可用配额（capacity=%d > 余量=%d，底层卷 %q）", capacity, avail, base)
+				}
 			}
 		}
 	}
@@ -599,7 +601,7 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	// 嵌套封装引用检查（阶段 2 迁移：声明即事实源）：本卷若被其它封装声明的 `source` 直接
 	// 引用（`<本卷>:<子路径>`）→ 409（先删引用方，防占用悬空）。查「声明的 Source 指向它」
 	// 取代过渡层的 links 注册表——声明集合本身就是权威（config/store 即事实源）。
-	if refs := s.EnclosureRefsOf(name); len(refs) > 0 {
+	if refs := s.EnclosureRefsOf(owner, name); len(refs) > 0 {
 		sendJSON(w, map[string]string{"error": "卷是封装卷的底层卷（存在嵌套封装引用: " + strings.Join(refs, ", ") + "），请先删除引用它的封装卷"}, http.StatusConflict)
 		return
 	}
@@ -660,11 +662,11 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 
 // enclosureRefsOf 返回在**当前声明集合**中以 name 作为直接 source（底层卷）的封装卷名
 // （删底层卷前查引用 → 409）。声明即事实源：不需要任何运行期注册表。
-func (s *Service) EnclosureRefsOf(name string) []string {
+func (s *Service) EnclosureRefsOf(owner, name string) []string {
 	if s == nil || s.set() == nil {
 		return nil
 	}
-	decls, err := enclosure.Parse(s.set().All())
+	decls, err := serverenclosure.OwnerScopeDecls(s.set(), owner)
 	if err != nil {
 		return nil // 声明集合当前非法（运维侧问题）：不阻塞删除（另有装配期 fail-closed 兜底）
 	}

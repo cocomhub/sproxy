@@ -138,18 +138,25 @@ func ParseNestedTarget(target string) (base, sub string, ok bool) {
 
 // ValidateEnclosureDecl 对「当前卷集 + 待新增卷」做完整声明校验（**无副作用**，建卷前置检查）：
 // 源卷存在 / wrapper 已注册 / 无环 / 深度 / 唯一性 / **足迹重叠互斥**。返回解析出的声明。
+//
+// 声明解析必须按 **owner 作用域**（全局卷 + 本人用户卷）：不同 owner 允许拥有同名用户卷
+// （用户维度卷命名空间）；若把 `set.All()` 全量交给 `Parse`，同名声明会在按名索引时互相
+// 覆盖，后建者会误用先建者的路径（真机实测：alice/bob 同名 enc1 重启后均读到空卷）。
+// 同时仍做跨 owner 物理足迹互斥校验（同名不同 owner 不得指向同一物理区间）。
 func ValidateEnclosureDecl(set *registry.Set, v volume.Volume) (volenclosure.Decl, []volenclosure.Decl, error) {
 	if set == nil {
 		return volenclosure.Decl{}, nil, fmt.Errorf("封装卷 %q 校验失败：卷集未装配", v.Name)
 	}
-	all := append(set.All(), v)
-	decls, err := volenclosure.Parse(all)
+	decls, err := parseOwnerScope(set, v.Owner, &v)
 	if err != nil {
 		return volenclosure.Decl{}, nil, err
 	}
 	d, ok := declByName(decls, v.Name)
 	if !ok {
 		return volenclosure.Decl{}, nil, fmt.Errorf("封装卷 %q 声明解析后缺失（内部错误）", v.Name)
+	}
+	if err := validateCrossOwnerFootprintOverlap(set, v, d, decls); err != nil {
+		return volenclosure.Decl{}, nil, err
 	}
 	return d, decls, nil
 }
@@ -193,11 +200,18 @@ func AttachEnclosureVolume(ctx context.Context, set *registry.Set, log *slog.Log
 	// **已存在且含非本卷内容**（普通目录形态 / 被文件占据）→ fail-closed 拒绝装配。缺此校验时，
 	// owner 限定声明（`target: <卷>/<owner>/user/<目录>`，足迹 = 用户真实数据区）覆盖既有目录后，
 	// 删除该封装卷会擦除整个区间（eraseEnclosureRegion）⇒ 用户数据损失。
-	if rerr := volenclosure.CheckFootprintRegionsFree(ctx, set, d, decls); rerr != nil {
+	if rerr := volenclosure.CheckFootprintRegionsFreeFor(ctx, set, v.Owner, d, decls); rerr != nil {
 		return fmt.Errorf("封装卷 %q 目标区间不可独占: %w", v.Name, rerr)
 	}
-	base, _ := volenclosure.EffectiveTarget(d, decls)
-	if err := applyEnclosureSealsFor(set, decls, v.Owner, base); err != nil {
+	base, _, ferr := volenclosure.EffectiveFootprint(d, decls)
+	if ferr != nil {
+		return ferr
+	}
+	baseVol, ok := set.ByNameFor(v.Owner, base)
+	if !ok {
+		return fmt.Errorf("封装卷 %q 的有效源卷 %q 未装配（既无本地根也无外部后端）", v.Name, base)
+	}
+	if err := reapplyEnclosureSealsForBase(set, &v, baseVol.Owner, baseVol.Name); err != nil {
 		return err
 	}
 	inheritEnclosurePool(set, decls, v.Owner, d)
@@ -242,15 +256,18 @@ func DetachEnclosureVolume(set *registry.Set, log *slog.Logger, v volume.Volume)
 	if log == nil {
 		log = slog.Default()
 	}
-	// ① 先取本卷的足迹（用「当前集合 + 本卷」重解析，故与调用时序无关）。
+	// ① 先取本卷的足迹（用「owner 作用域 + 本卷」重解析，故与调用时序无关且不受同名跨
+	// owner 声明干扰）。
 	base, rules := enclosureFootprintOf(set, log, v)
-	// ② 封印回收：以**移除后**的声明集合重设该基底卷的封印（空 = 清空）。
-	decls, perr := volenclosure.Parse(set.All())
-	if perr != nil {
-		log.Warn("封装卷拆除：剩余声明重解析失败，跳过封印回收", "volume", v.Name, "error", perr)
-	} else if base != "" {
-		if serr := applyEnclosureSealsFor(set, decls, v.Owner, base); serr != nil {
-			log.Warn("封装卷拆除：封印回收失败（源区间可能仍只读）", "volume", v.Name, "base", base, "error", serr)
+	// ② 封印回收：按**移除后**的全 owner 声明集合聚合该基底卷的规则后重设（空 = 清空）。
+	// 不能再全量 `Parse(set.All())`：跨 owner 同名卷会按名覆盖（真机实测误擦他人区间）。
+	if base != "" {
+		baseOwner := v.Owner
+		if bv, ok := set.ByNameFor(v.Owner, base); ok {
+			baseOwner = bv.Owner
+		}
+		if serr := reapplyEnclosureSealsForBase(set, nil, baseOwner, base); serr != nil {
+			log.Warn("封装卷拆除：剩余声明重解析失败，跳过封印回收", "volume", v.Name, "error", serr)
 		}
 	}
 	// ③ 容量池：已确认占用归还父链后摘除登记（防「删卷后源卷池永久虚高」）。
@@ -267,8 +284,7 @@ func DetachEnclosureVolume(set *registry.Set, log *slog.Logger, v volume.Volume)
 // enclosureFootprintOf 解析卷在基底卷上的封印足迹（卷可能已从卷集移除：用「当前集合 + 本卷」
 // 重解析）。失败返回空串（调用方跳过清理）。
 func enclosureFootprintOf(set *registry.Set, log *slog.Logger, v volume.Volume) (base string, rules []string) {
-	all := append(set.All(), v)
-	decls, err := volenclosure.Parse(all)
+	decls, err := parseOwnerScope(set, v.Owner, &v)
 	if err != nil {
 		log.Warn("封装卷拆除：声明重解析失败，跳过区间清理", "volume", v.Name, "error", err)
 		return "", nil
@@ -326,20 +342,202 @@ func applyEnclosureSealsFor(set *registry.Set, decls []volenclosure.Decl, owner,
 	if v, ok := set.ByNameFor(owner, base); ok {
 		actualOwner = v.Owner
 	}
-	if rt := set.RootFor(actualOwner, base); rt != nil {
+	return applySealsToResolvedBase(set, actualOwner, base, rules)
+}
+
+// applySealsToResolvedBase 把规则整体重设到已解析的基底卷（本地根或外部后端），空规则 = 清空。
+func applySealsToResolvedBase(set *registry.Set, baseOwner, base string, rules []storage.SealRule) error {
+	if rt := set.RootFor(baseOwner, base); rt != nil {
 		if serr := rt.SetSeals(rules); serr != nil {
 			return fmt.Errorf("向源卷 %q 注入封印失败（fail-closed）: %w", base, serr)
 		}
 		return nil
 	}
-	be := set.ExternalFor(actualOwner, base)
+	be := set.ExternalFor(baseOwner, base)
 	if be == nil {
 		if len(rules) == 0 {
 			return nil // 已摘除的卷 + 无规则：无需处理
 		}
 		return fmt.Errorf("封装卷的有效源卷 %q 未装配（既无本地根也无外部后端）：无法注入封印", base)
 	}
-	return set.ReplaceExternalFor(actualOwner, base, volenclosure.ApplyBackendSeals(be, rules))
+	return set.ReplaceExternalFor(baseOwner, base, volenclosure.ApplyBackendSeals(be, rules))
+}
+
+// reapplyEnclosureSealsForBase 按**全 owner 作用域**聚合基底卷上的封印规则并重设（幂等全量替换）。
+//
+// 不能只聚合本 owner：多个 owner 的同名/不同名封装卷可共享同一全局源卷（如 default），
+// 每次 attach/detach 都须把该基底卷上所有 owner 的声明规则并集作为最终封印集。
+// `extra` 是尚未进入卷集（attach）或刚被移除（detach）的本卷；函数内部按 owner 作用域把它
+// 仅并入对应作用域，避免同名跨 owner 串声明。
+func reapplyEnclosureSealsForBase(set *registry.Set, extra *volume.Volume, baseOwner, baseName string) error {
+	rules, err := aggregateSealsForBase(set, extra, baseOwner, baseName)
+	if err != nil {
+		return err
+	}
+	return applySealsToResolvedBase(set, baseOwner, baseName, rules)
+}
+
+// aggregateSealsForBase 汇总全 owner 作用域中落在物理基底卷 (baseOwner,baseName) 上的封印规则。
+func aggregateSealsForBase(set *registry.Set, extra *volume.Volume, baseOwner, baseName string) ([]storage.SealRule, error) {
+	targetKey := volume.VolumeInstanceKey(baseOwner, baseName)
+	var out []storage.SealRule
+	seen := map[storage.SealRule]bool{}
+	for _, owner := range sealScopeOwners(set, extra) {
+		rules, err := ownerSealsForBase(set, extra, owner, targetKey)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rules {
+			if seen[r] {
+				continue
+			}
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// ownerSealsForBase 汇总单个 owner 作用域中落到物理基底卷 targetKey 上的规则。
+func ownerSealsForBase(set *registry.Set, extra *volume.Volume, owner, targetKey string) ([]storage.SealRule, error) {
+	decls, err := parseOwnerScope(set, owner, extra)
+	if err != nil {
+		return nil, err
+	}
+	var out []storage.SealRule
+	for _, d := range decls {
+		base, rules, ferr := volenclosure.EffectiveFootprint(d, decls)
+		if ferr != nil {
+			return nil, ferr
+		}
+		bv, ok := set.ByNameFor(owner, base)
+		if !ok || volume.VolumeInstanceKey(bv.Owner, bv.Name) != targetKey {
+			continue
+		}
+		out = append(out, rules...)
+	}
+	return out, nil
+}
+
+// sealScopeOwners 返回参与声明聚合的 owner 作用域列表（全局 + 各用户 owner + extra 的 owner）。
+func sealScopeOwners(set *registry.Set, extra *volume.Volume) []string {
+	owners := []string{""}
+	seen := map[string]bool{"": true}
+	if set != nil {
+		for _, v := range set.All() {
+			if v.Owner == "" || seen[v.Owner] {
+				continue
+			}
+			seen[v.Owner] = true
+			owners = append(owners, v.Owner)
+		}
+	}
+	if extra != nil && extra.Owner != "" && !seen[extra.Owner] {
+		owners = append(owners, extra.Owner)
+	}
+	return owners
+}
+
+// ownerScopeVolumes 返回某 owner 的声明命名空间：全局卷 + 本人用户卷（可附带一个尚未入集/已
+// 移出卷集的 extra；同 (owner,name) 已存在时不重复追加）。
+func ownerScopeVolumes(set *registry.Set, owner string, extra *volume.Volume) []volume.Volume {
+	if set == nil {
+		return nil
+	}
+	all := set.All()
+	out := make([]volume.Volume, 0, len(all)+1)
+	extraIncluded := false
+	for _, v := range all {
+		if v.Owner != "" && (owner == "" || v.Owner != owner) {
+			continue
+		}
+		if extra != nil && v.Owner == extra.Owner && v.Name == extra.Name {
+			extraIncluded = true
+		}
+		out = append(out, v)
+	}
+	if extra != nil && !extraIncluded && (extra.Owner == "" || (owner != "" && extra.Owner == owner)) {
+		out = append(out, *extra)
+	}
+	return out
+}
+
+// parseOwnerScope 在 owner 命名空间内解析封装声明（同名跨 owner 不互相覆盖）。
+func parseOwnerScope(set *registry.Set, owner string, extra *volume.Volume) ([]volenclosure.Decl, error) {
+	return volenclosure.Parse(ownerScopeVolumes(set, owner, extra))
+}
+
+// OwnerScopeDecls 导出 owner 作用域声明解析（供删除引用检查等调用方复用同一口径）。
+func OwnerScopeDecls(set *registry.Set, owner string) ([]volenclosure.Decl, error) {
+	return parseOwnerScope(set, owner, nil)
+}
+
+// validateCrossOwnerFootprintOverlap 校验新声明的物理封印足迹不与其它 owner 的声明重叠
+// （同名不同 owner 不能绕过同基底卷的互斥占用约束）。
+func validateCrossOwnerFootprintOverlap(set *registry.Set, v volume.Volume, d volenclosure.Decl, decls []volenclosure.Decl) error {
+	newBase, newRules, err := volenclosure.EffectiveFootprint(d, decls)
+	if err != nil {
+		return err
+	}
+	newBV, ok := set.ByNameFor(v.Owner, newBase)
+	if !ok {
+		return nil // 后续装配步骤会给出源卷未装配错误
+	}
+	newKey := volume.VolumeInstanceKey(newBV.Owner, newBV.Name)
+	newPaths := sealRulePaths(newRules)
+	for _, owner := range otherUserOwners(set, v.Owner) {
+		if err := ownerFootprintOverlap(set, owner, newKey, newPaths, d.Vol, v.Owner, newBV.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// otherUserOwners 返回集合中除 exclude 外的非空 owner（按首次出现顺序去重）。
+func otherUserOwners(set *registry.Set, exclude string) []string {
+	seen := map[string]bool{"": true, exclude: true}
+	var out []string
+	for _, vv := range set.All() {
+		if vv.Owner == "" || seen[vv.Owner] {
+			continue
+		}
+		seen[vv.Owner] = true
+		out = append(out, vv.Owner)
+	}
+	return out
+}
+
+// ownerFootprintOverlap 检查 owner 作用域中是否有声明落到 targetKey 且与 newPaths 重叠。
+func ownerFootprintOverlap(set *registry.Set, owner, targetKey string, newPaths []string,
+	newVol, newOwner, baseName string) error {
+	otherDecls, perr := parseOwnerScope(set, owner, nil)
+	if perr != nil {
+		return perr
+	}
+	for _, od := range otherDecls {
+		base, rules, ferr := volenclosure.EffectiveFootprint(od, otherDecls)
+		if ferr != nil {
+			return ferr
+		}
+		bv, bok := set.ByNameFor(owner, base)
+		if !bok || volume.VolumeInstanceKey(bv.Owner, bv.Name) != targetKey {
+			continue
+		}
+		if volenclosure.PathsOverlapAny(newPaths, sealRulePaths(rules)) {
+			return fmt.Errorf("%w: 卷 %q（owner=%s）与卷 %q（owner=%s）在基底卷 %q 上封印足迹重叠",
+				volenclosure.ErrFootprintOverlap, newVol, newOwner, od.Vol, owner, baseName)
+		}
+	}
+	return nil
+}
+
+// sealRulePaths 提取规则的路径集合（供跨 owner 足迹重叠判定）。
+func sealRulePaths(rules []storage.SealRule) []string {
+	out := make([]string, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, r.Path)
+	}
+	return out
 }
 
 // inheritEnclosurePool 让新声明的容量池继承**有效源卷池**（默认仅受源卷约束，配 max_bytes
