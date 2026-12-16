@@ -630,6 +630,32 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .help-sheet .sheet-body { padding: 12px 14px; display: grid; gap: 8px; font-size: 12.5px;
   overflow: auto; min-height: 0; }
 
+/* 首次使用引导（onboarding.js）：桌面左步骤条 + 右内容；窄屏步骤条横向可滚。 */
+#v2-onboarding { width: min(860px, 94vw); top: 8vh; max-height: 86vh; }
+#v2-onboarding header .muted { font-size: 11.5px; white-space: nowrap; }
+.onb-grid { display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 14px; align-items: start; }
+.onb-steps { display: flex; flex-direction: column; gap: 6px; }
+.onb-step { text-align: left; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface); color: var(--text-2); font-size: 12.5px; cursor: pointer; }
+.onb-step:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent); }
+.onb-step[aria-current="step"] { border-color: var(--accent); color: var(--text); font-weight: 650;
+  background: var(--surface-hover); }
+.onb-step.is-done { color: var(--text); }
+.onb-step:disabled { opacity: 0.55; cursor: not-allowed; }
+.onb-main { min-width: 0; display: grid; gap: 8px; }
+.onb-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.onb-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+.onb-field input, .onb-field select { height: 32px; padding: 0 10px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md); background: var(--surface); color: var(--text); font-size: 12.5px; }
+.onb-field input:focus, .onb-field select:focus { outline: none; border-color: var(--accent); }
+@media (max-width: 700px) {
+  #v2-onboarding { top: 4vh; max-height: 92vh; }
+  .onb-grid { grid-template-columns: 1fr; }
+  .onb-steps { flex-direction: row; overflow-x: auto; padding-bottom: 2px; }
+  .onb-step { white-space: nowrap; flex: 0 0 auto; }
+  .onb-form-grid { grid-template-columns: 1fr; }
+}
+
 /* 「下一步」建议按钮：块状两行（label 粗体 + hint 次要），比一排普通按钮更容易扫读。
    窄屏堆叠（不横向挤压），桌面并排三列。 */
 #v2-cs-next { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }

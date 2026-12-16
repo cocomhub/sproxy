@@ -32,6 +32,7 @@ const ALLOW = {
   'files-actions.js|loadDeleteMode': '只设置一个下拉框的值（无并发覆盖风险）',
   'files-inspector.js|relPath': '纯路径计算，不是加载器',
   'settings.js|saveCreds': '保存动作里的存在性探测（不是列表渲染）',
+  'credentials-flow.js|saveCreds': '保存动作里的凭据校验探测（不是列表渲染）',
   'settings.js|loadPrefs': '单个偏好值，加载一次后不再重复触发',
   'settings.js|loadTunnel': '开关初值（打开面板时读一次）',
   'trash.js|loadRetention': '单个配置值（保留期文案）',

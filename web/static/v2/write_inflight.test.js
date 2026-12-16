@@ -12,6 +12,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const settings = fs.readFileSync(path.join(__dirname, 'settings.js'), 'utf8');
+const credflow = fs.readFileSync(path.join(__dirname, 'credentials-flow.js'), 'utf8');
 const drawer = fs.readFileSync(path.join(__dirname, 'volume-drawer.js'), 'utf8');
 
 test('settings：四个写按钮（保存凭据/隧道开关/注册/删除方式）都接 inflightGuard', () => {
@@ -26,7 +27,8 @@ test('settings：四个写按钮（保存凭据/隧道开关/注册/删除方式
 });
 
 test('settings：被保护的写函数必须 return Promise（否则 guard 不会禁用按钮）', () => {
-  assert.match(settings, /return api\.json\('GET', '\/api\/files\?limit=1'\)/, 'saveCreds 要 return');
+  assert.match(settings, /return flow\.saveCreds\(/, 'saveCreds 要 return');
+  assert.match(credflow, /return api\.json\('GET', '\/api\/files\?limit=1'\)/, 'credentials-flow.saveCreds 要 return');
   assert.match(settings, /return api\.json\('PUT', '\/api\/config', \{/, 'saveTunnel 要 return');
   assert.match(settings, /return window\.registerTOTPByCore\(\{\}, owner\)/, 'register 要 return');
   assert.match(settings, /if \(mode !== 'hard'\) \{ return commit\(\); \}/, 'savePrefs 软删分支也要 return');

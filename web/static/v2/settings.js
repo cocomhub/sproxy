@@ -16,6 +16,7 @@
   var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
 
   var api = window.v2api, creds = window.sharedCreds;
+  var flow = window.v2credflow;
   if (!api || !creds) { return; }
   /**
    * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
@@ -80,57 +81,21 @@
     : (typeof require === 'function' ? require('./dom.js').inflightGuard : function (btn, fn) { return fn(); });
 
   /**
-   * afterIdentityChange：身份变化后统一刷新（唯一实现）。
-   *
-   * 为什么必须同时广播 `v2:volumes`（2026-12-15 空配置实测）：登录前 `/api/volumes` 是 401 ⇒
-   * 卷下拉只有「全部卷」且上传按钮禁用；只在设置里保存凭据、不重拉卷列表的话，用户会以为
-   * “登录成功但上传坏了”，必须手动刷新页面。`v2:volumes` 由文件页监听并重新 loadVolumes()。
+   * 身份变化统一刷新见 `credentials-flow.js`（`v2credflow.afterIdentityChange`，唯一实现）：
+   * 同时广播 `v2:identity` + `v2:volumes` 并重载文件页，避免登录后卷下拉/上传按钮停在 401 态。
    */
-  function afterIdentityChange() {
-    document.dispatchEvent(new CustomEvent('v2:identity'));
-    document.dispatchEvent(new CustomEvent('v2:volumes'));
-    if (window.v2filesView) { window.v2filesView.load(); }
-  }
-
   function saveCreds() {
     var ak = (el('v2-set-ak') || {}).value || '';
     var sk = (el('v2-set-sk') || {}).value || '';
     var id = (el('v2-set-id') || {}).value || '';
-    if (!ak.trim() || !sk.trim()) { banner('AccessKey 与 Secret 都必须填写。', 'warn'); return; }
-    // v2 SproxySig 的 skey-id 是**必传段**（服务端会用 401 拒绝缺席）：历史上本字段标为
-    // “可选”，手动 AK/SK 登录因此必然失败且报错只有 “unauthorized”（2026-12-14 实测）。
-    // TOTP 登录会自动回填（session_skey_id），只有手动录入才需要用户提供。
-    if (!id.trim()) { banner('Key ID 必填：v2 签名要求 SK 条目 ID（注册响应里的 skey_id；TOTP 登录会自动回填）。', 'warn'); return; }
-    var prev = creds.loadCreds(window.sessionStorage);
-    try {
-      sessionStorage.setItem(creds.KEYS.ak, ak.trim());
-      sessionStorage.setItem(creds.KEYS.sk, sk.trim());
-      sessionStorage.setItem(creds.KEYS.id, id.trim());
-      sessionStorage.setItem('sproxy_last_ak', ak.trim());
-    } catch (e) { banner('浏览器拒绝写入会话存储：' + e.message, 'warn'); return; }
-    banner('正在校验凭据…');
-    return api.json('GET', '/api/files?limit=1')
-      .then(function () {
-        banner('');
-        toast('ok', '凭据已保存并通过校验');
-        afterIdentityChange();
-        loadTunnel();
-      })
-      .catch(function (e) {
-        // 校验失败回滚，避免留下错误凭据导致全站 401。
-        try {
-          if (prev) {
-            sessionStorage.setItem(creds.KEYS.ak, prev.ak);
-            sessionStorage.setItem(creds.KEYS.sk, prev.sk);
-            sessionStorage.setItem(creds.KEYS.id, prev.entryID);
-          } else {
-            sessionStorage.removeItem(creds.KEYS.ak);
-            sessionStorage.removeItem(creds.KEYS.sk);
-            sessionStorage.removeItem(creds.KEYS.id);
-          }
-        } catch (ignore) { /* 忽略 */ }
-        banner('凭据校验失败，已回滚：' + (e.message || e), 'warn');
-      });
+    if (!flow) {
+      banner('凭据流程未加载，请刷新页面重试。', 'warn');
+      return Promise.resolve(false);
+    }
+    return flow.saveCreds(ak, sk, id, {
+      banner: banner,
+      onSuccess: loadTunnel
+    });
   }
 
   function signOut() {
@@ -142,24 +107,20 @@
     fillCreds();
     banner('已退出（凭据已清除）。');
     toast('ok', '已退出登录');
-    afterIdentityChange();
+    if (flow) { flow.afterIdentityChange(); }
   }
 
   function totpLogin() {
     var ak = ((el('v2-set-totp-ak') || {}).value || '').trim();
     var code = ((el('v2-set-totp-code') || {}).value || '').trim();
-    if (!ak || !code) { banner('请输入 AccessKey/用户名与动态码。', 'warn'); return; }
-    if (typeof window.loginTOTPByCore !== 'function') { banner('登录模块未加载，请使用旧版登录。', 'warn'); return; }
-    banner('登录中…');
-    window.loginTOTPByCore({}, ak, code, 'web')
-      .then(function (res) {
-        banner('');
-        toast('ok', '登录成功（会话到期 ' + (res.sessionExpiresAt || '-') + '）');
-        afterIdentityChange();
-        fillCreds();
-        loadTunnel();
-      })
-      .catch(function (e) { banner(errText(e, '登录'), 'warn', errTech(e)); });
+    if (!flow) {
+      banner('凭据流程未加载，请刷新页面重试。', 'warn');
+      return Promise.resolve(null);
+    }
+    return flow.totpLogin(ak, code, {
+      banner: banner,
+      onSuccess: function () { fillCreds(); loadTunnel(); }
+    });
   }
 
   function toggleRegister(force) {
@@ -173,98 +134,34 @@
     }
   }
 
-  /** 注册：生成 TOTP 密钥 → 展示 AK/Base32/otpauth + 二维码（复用 qrcode.js）。 */
+  /** 注册：生成 TOTP 密钥/简单 AK/SK 凭据 → 展示一次性结果（复用 credentials-flow.js）。 */
   function register() {
-    if (typeof window.registerTOTPByCore !== 'function') { banner('登录模块未加载', 'warn'); return; }
+    if (typeof window.registerTOTPByCore !== 'function') { banner('登录模块未加载', 'warn'); return Promise.resolve(null); }
     var owner = ((el('v2-reg-owner') || {}).value || '').trim();
     var box = el('v2-reg-result');
     if (box) { box.textContent = '生成中…'; }
     banner('');
     return window.registerTOTPByCore({}, owner)
       .then(function (data) {
-        if (!box) { return; }
-        box.textContent = '';
-        var d = data || {};
-        var add = function (label, text, mono) {
-          var p = document.createElement('div');
-          p.className = 'muted';
-          p.style.cssText = 'font-size:12px;margin:8px 0 2px';
-          p.textContent = label;
-          box.appendChild(p);
-          var pre = document.createElement('code');
-          pre.style.cssText = 'display:block;padding:8px;background:var(--surface-2);border:1px solid var(--border);' +
-            'border-radius:6px;font-size:12px;word-break:break-all';
-          pre.textContent = text || '—';
-          // 一次性凭据（尤其简单模式的 Secret）需要可一键复制：手动拖选 64 位 hex 极易漏字符。
-          var copyBtn = document.createElement('button');
-          copyBtn.type = 'button';
-          copyBtn.className = 'btn btn-ghost btn-sm';
-          copyBtn.style.cssText = 'margin:4px 0 8px';
-          copyBtn.textContent = (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.t)
-            ? window.v2i18n.t('dlg.copy') : '复制';
-          copyBtn.addEventListener('click', function () {
-            if (typeof window !== 'undefined' && window.v2copy) {
-              var okMsg = (window.v2i18n && window.v2i18n.t) ? window.v2i18n.t('dlg.copied') : '已复制';
-              window.v2copy.text(text || '', { okMsg: okMsg });
-            }
-          });
-          box.appendChild(pre);
-          box.appendChild(copyBtn);
-          if (mono) { /* 占位：保持签名一致 */ }
-        };
-        if (d.admin) {
-          var adm = document.createElement('div');
-          adm.className = 'banner';
-          adm.textContent = '你是首个注册用户，将成为管理员';
-          box.appendChild(adm);
-        }
-        add('AccessKey（请妥善保存）', d.ak);
-        // **简单 AK/SK 模式**（默认 force_totp=false）：register 返回 {ak, sk, skey_id}，
-        // 没有 base32/otpauth。此前一律按 TOTP 渲染 ⇒ 页面宣称“用动态码登录”并把
-        // **只返回一次的 SK 静默丢弃** ⇒ 新账号不可登录（2026-12-14 空配置实测）。
-        if (d.sk) {
-          add('Secret（只显示这一次，请立即备份）', d.sk);
-          add('Key ID（登录必填）', d.skey_id);
-          var simpleTip = document.createElement('div');
-          simpleTip.className = 'muted';
-          simpleTip.style.cssText = 'font-size:12px;margin-top:10px';
-          simpleTip.textContent = '简单 AK/SK 模式（服务端未开启 force_totp）：正在自动保存到本浏览器并校验…';
-          box.appendChild(simpleTip);
-          var akEl = el('v2-set-ak'), skEl = el('v2-set-sk'), idEl = el('v2-set-id');
-          if (akEl) { akEl.value = d.ak || ''; }
-          if (skEl) { skEl.value = d.sk || ''; }
-          if (idEl) { idEl.value = d.skey_id || ''; }
-          // 复用唯一保存路径（写入 + 校验 + 失败回滚），不另写一份。
-          var saved = saveCreds();
-          if (saved && typeof saved.then === 'function') {
-            saved.then(function () { simpleTip.textContent = '已自动保存并校验通过；关闭后重新登录需填写 Secret 与 Key ID。'; });
+        if (!box || !flow) { return; }
+        flow.renderRegisterResult(box, data, {
+          onSimple: function (d) {
+            var akEl = el('v2-set-ak'), skEl = el('v2-set-sk'), idEl = el('v2-set-id');
+            if (akEl) { akEl.value = d.ak || ''; }
+            if (skEl) { skEl.value = d.sk || ''; }
+            if (idEl) { idEl.value = d.skey_id || ''; }
+            var akInput = el('v2-set-totp-ak');
+            if (akInput && d.ak) { akInput.value = d.ak; }
+            return flow.saveCreds(d.ak, d.sk, d.skey_id, { banner: banner, onSuccess: loadTunnel });
+          },
+          onTotp: function (d) {
+            var akInput = el('v2-set-totp-ak');
+            if (akInput && d.ak) { akInput.value = d.ak; }
           }
-          var akInput = el('v2-set-totp-ak');
-          if (akInput && d.ak) { akInput.value = d.ak; }
-          return;
-        }
-        add('TOTP 密钥（Base32，录入 Authenticator）', d.base32_secret);
-        var qr = document.createElement('div');
-        qr.id = 'v2-reg-qr';
-        qr.style.cssText = 'margin-top:10px;display:flex;justify-content:center';
-        box.appendChild(qr);
-        if (d.otpauth_uri && window.sproxyQR && window.sproxyQR.renderToSVG) {
-          qr.innerHTML = window.sproxyQR.renderToSVG(d.otpauth_uri);
-        }
-        add('otpauth 链接', d.otpauth_uri);
-        var tip = document.createElement('div');
-        tip.className = 'muted';
-        tip.style.cssText = 'font-size:12px;margin-top:10px';
-        tip.textContent = '注册完成：用上方密钥在身份验证器添加账号，再用动态码登录。密钥只显示这一次。';
-        box.appendChild(tip);
-        var akInput = el('v2-set-totp-ak');
-        if (akInput && d.ak) { akInput.value = d.ak; }
+        });
       })
       .catch(function (e) {
-        // 零凭据部署的首个 admin 仅限回环（安全限制）：远程浏览器必须看到**可执行**的下一步，
-        // 而不是一句“仅限回环”（2026-12-15 空配置实测：新人完全卡死）。
-        if (e && e.status === 403 && /回环|loopback/i.test(e.message || '') &&
-            typeof window.renderLoopbackHelpHtml === 'function') {
+        if (flow && flow.isLoopbackError(e) && typeof window.renderLoopbackHelpHtml === 'function') {
           if (box) { box.innerHTML = window.renderLoopbackHelpHtml(owner, window.location); }
           banner('首次注册仅限服务器本机完成（见下方指引）', 'warn');
           return;
