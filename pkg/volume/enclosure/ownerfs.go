@@ -480,6 +480,16 @@ func (b *ownerFacingBackend) FS() syncpkg.FS { return b.fs }
 // （与封印解包同名语义：不返回**调用方**映射视图）。
 func (b *ownerFacingBackend) UnsealedSource() syncpkg.FS { return b.ExternalBackend.FS() }
 
+// Ping 转发 HealthProbe 到内层后端（owner 映射视图不改变健康探测语义）。
+func (b *ownerFacingBackend) Ping(ctx context.Context) error {
+	if hp, ok := b.ExternalBackend.(registry.HealthProbe); ok {
+		return hp.Ping(ctx)
+	}
+	return fmt.Errorf("enclosure: 内层后端未实现 Ping: %w", syncpkg.ErrUnsupported)
+}
+
+var _ registry.HealthProbe = (*ownerFacingBackend)(nil)
+
 // WrapOwnerFacing 为 owner 限定声明把后端包成「调用方面 owner 映射视图」。
 // 非 owner 限定（卷根专有区间）原样返回（零回归）。
 func WrapOwnerFacing(be registry.ExternalBackend, d Decl) registry.ExternalBackend {
