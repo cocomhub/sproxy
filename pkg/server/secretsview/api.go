@@ -325,6 +325,14 @@ func (s *Service) HandleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "secret 不存在", status)
 		return
 	}
+	// 被卷引用中的密钥不得删除：否则引用卷会静默不可解锁（前端已有引导，后端兜底防绕过 UI/CLI）。
+	owner := storage.NormalizeOwner(s.requestOwner(r))
+	if refs := s.secretReferencesFor(owner, name); len(refs) > 0 {
+		msg := "密钥正被以下卷引用，无法删除：" + strings.Join(refs, "、")
+		s.auditSecretFailed(r, "secret_delete", name, http.StatusConflict)
+		sendJSONResponse(w, map[string]string{"error": msg}, http.StatusConflict)
+		return
+	}
 	// secrets.Manager 唯一句柄经 fs.Delete 删除（name 已由 Exists 确认合法）。
 	if err := mgr.Remove(r.Context(), name); err != nil {
 		s.loggerOrDefault().Error("删除 secret 失败", "name", name, "err", err)
