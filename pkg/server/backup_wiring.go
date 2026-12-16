@@ -6,8 +6,6 @@ package server
 import (
 	"context"
 	"net/http"
-	"sort"
-	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/server/backupview"
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
@@ -45,37 +43,11 @@ func (h *Handlers) wireBackup() {
 	// owner 默认 secrets 卷管理面：租户解析 + 归属解析 + 日志 + 审计映射。
 	h.secretsView.SetTenantResolver(h.tenantFor)
 	h.secretsView.SetLogger(h.logger)
-	h.secretsView.SetSecretReferenceChecker(h.secretRefVolumes)
+	h.secretsView.SetSecretReferenceChecker(func(owner, name string) []string { return secretsview.ReferencedVolumes(h.volSet, owner, name) })
 	h.secretsView.SetEventSink(func(c context.Context, evt secretsview.Event) {
 		h.RecordAudit(c, AuditEvent{
 			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
 			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
 		})
 	})
-}
-
-// secretRefVolumes 返回引用默认 secrets 桶某密钥的卷名（owner 视图 + 全局卷；配置/用户卷均查 Extra.secret_url）。
-func (h *Handlers) secretRefVolumes(owner, name string) []string {
-	if h == nil || h.volSet == nil {
-		return nil
-	}
-	target := "secrets://default-secrets/" + name
-	seen := map[string]bool{}
-	var out []string
-	for _, v := range h.volSet.All() {
-		if v.Owner != "" && v.Owner != owner {
-			continue
-		}
-		if v.Extra == nil {
-			continue
-		}
-		s, _ := v.Extra["secret_url"].(string)
-		if strings.TrimSpace(s) != target || seen[v.Name] {
-			continue
-		}
-		seen[v.Name] = true
-		out = append(out, v.Name)
-	}
-	sort.Strings(out)
-	return out
 }
