@@ -138,6 +138,12 @@ func TestValidateEnclosureDecl_CrossOwnerSameNameOverlapRejected(t *testing.T) {
 	if !errors.Is(err, volenclosure.ErrFootprintOverlap) {
 		t.Fatalf("错误应包装 ErrFootprintOverlap，got %v", err)
 	}
+	// 不得向客户端泄露另一 owner 标识/卷名/存在性。
+	for _, leak := range []string{"alice", "bob", "ak-"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("跨 owner 冲突错误不得泄露 %q：%v", leak, err)
+		}
+	}
 }
 
 // TestDetachEnclosureVolume_CrossOwnerSameNameOnlyErasesOwnRegion：拆除 alice/enc1 时，集合里

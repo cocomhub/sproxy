@@ -889,7 +889,7 @@ func (h *Handlers) checkVolumeUniqueness(owner, rel, targetVol string, view []vo
 		// `500 保存文件失败` —— 用户/运维都无从判断是「磁盘写坏」还是「网盘/WebDAV 连不上」。
 		if files.IsBackendUnreachable(err) {
 			return newRouteError(routeErrOther, http.StatusBadGateway,
-				"外部存储不可达（卷 "+targetVol+" 连接失败或超时）", err)
+				"外部存储不可达（卷 "+targetVol+" 连接失败或超时）；请检查该卷网络/凭据后重试", err)
 		}
 		return newRouteError(routeErrOther, http.StatusInternalServerError, errMsgSaveFailed, err)
 	}
@@ -905,7 +905,7 @@ func (h *Handlers) checkVolumeUniqueness(owner, rel, targetVol string, view []vo
 		if err != nil {
 			if files.IsBackendUnreachable(err) {
 				return newRouteError(routeErrOther, http.StatusBadGateway,
-					"外部存储不可达（卷 "+v.Name+" 连接失败或超时）", err)
+					"外部存储不可达（卷 "+v.Name+" 连接失败或超时）；请检查该卷网络/凭据，或删除/停用该卷后重试", err)
 			}
 			return newRouteError(routeErrOther, http.StatusInternalServerError, errMsgSaveFailed, err)
 		}

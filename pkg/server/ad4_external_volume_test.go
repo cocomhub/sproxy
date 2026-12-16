@@ -18,9 +18,10 @@ package server
 // 外部卷上**已有**同 rel 时，`checkVolumeUniqueness` 必须返回 409。
 
 import (
-	"testing"
-
 	"errors"
+	"net"
+	"strings"
+	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
@@ -68,5 +69,29 @@ func TestAD4_ExternalVolumeProbeFailureFailsClosed(t *testing.T) {
 	var re *routeError
 	if !errors.As(err, &re) || re.status != 500 {
 		t.Fatalf("期望 500 fail-closed，got %v", err)
+	}
+}
+
+// TestAD4_OtherVolumeUnreachableErrorActionable：视图里**其它卷**不可达时，AD-4 探测
+// fail-closed（502）且错误必须点名卷并提供可操作提示（检查网络/凭据或删除/停用该卷）。
+func TestAD4_OtherVolumeUnreachableErrorActionable(t *testing.T) {
+	t.Parallel()
+	fs := newOpsFS()
+	h, v := newOpsEnv(t, fs)
+	// 同一 owner 视图里的另一外部卷后端探测失败（网络不可达）。
+	otherFS := newOpsFS()
+	otherFS.statErr["alice/user/blocked.bin"] = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("unreachable")}
+	other := volume.Volume{Name: "other", Type: "ops-ext"}
+	if err := h.volSet.AddExternalVolume(other, &opsBackend{fs: otherFS}); err != nil {
+		t.Fatalf("AddExternalVolume(other): %v", err)
+	}
+	err := h.checkVolumeUniqueness("alice", "user/blocked.bin", v.Name, []volume.Volume{v, other})
+	var re *routeError
+	if !errors.As(err, &re) || re.status != 502 {
+		t.Fatalf("期望 502（其它卷不可达 fail-closed），got %v", err)
+	}
+	if msg := re.msg; !strings.Contains(msg, "other") || !strings.Contains(msg, "外部存储不可达") ||
+		!strings.Contains(msg, "删除/停用该卷") {
+		t.Fatalf("不可达错误应点名卷并给出可操作提示，got %q", msg)
 	}
 }

@@ -49,6 +49,17 @@ var _ registry.URLResolver = (*s3ExternalBackend)(nil)
 
 func (b *s3ExternalBackend) Close() error { return b.fs.Close() }
 
+// Ping 实现 registry.HealthProbe：根目录列举有界探测（超时由 volumehealth.Prober 注入 ctx）。
+func (b *s3ExternalBackend) Ping(ctx context.Context) error {
+	if b == nil || b.fs == nil {
+		return fmt.Errorf("s3 backend: 未初始化")
+	}
+	_, err := b.fs.ListDir(ctx, "")
+	return err
+}
+
+var _ registry.HealthProbe = (*s3ExternalBackend)(nil)
+
 var _ registry.ExternalBackend = (*s3ExternalBackend)(nil)
 
 // newS3Backend 按卷描述构造 S3 外部后端（V3 可插拔；用户确认放 pkg/volume/ext/s3）。
