@@ -622,6 +622,12 @@
         pruneSelection();
         syncSelection();
         renderLoadMore();
+        // 首次引导监听：文件列表成功加载后通知真实可见文件数（用于验证步骤自动完成）。
+        try {
+          document.dispatchEvent(new CustomEvent('v2:files-loaded', {
+            detail: { total: state.total, files: state.files.length, volume: state.volume || '', query: state.query || '' }
+          }));
+        } catch (e) { /* 旧环境无 CustomEvent 时忽略 */ }
         // 读面契约：聚合视图下某卷列举失败 ⇒ 服务端标 `partial` + 失败卷名。
         // 不提示的话，「读不到」与「本来没有」在界面上完全一样（历史缺陷）。
         if (payload && payload.partial) {

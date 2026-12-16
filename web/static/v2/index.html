@@ -85,11 +85,23 @@
     <div class="content" id="v2-main-content" tabindex="-1">
 
       <section class="panel" data-panel="files" aria-labelledby="v2-title">
-        <div class="card">
+        <div class="card" id="v2-onboarding-welcome" hidden>
+          <div class="card-h"><b>开始使用 sproxy</b></div>
+          <div style="padding:12px 14px;display:grid;gap:10px">
+            <p class="muted" style="margin:0;font-size:13px;line-height:1.6">先完成登录或首次注册，然后确认一个可用卷，并上传第一个文件即可开始使用。</p>
+            <div class="toolbar" style="flex-wrap:wrap;gap:8px">
+              <button class="btn btn-primary" id="v2-onboarding-welcome-login" type="button">已有账号登录</button>
+              <button class="btn" id="v2-onboarding-welcome-register" type="button">首次部署：注册管理员</button>
+            </div>
+            <p class="muted" style="margin:0;font-size:11.5px;line-height:1.5">首次管理员注册仅限服务器本机回环完成；若远程注册被拒绝，引导会给出可复制的本机命令。</p>
+          </div>
+        </div>
+        <div class="card" id="v2-files-card">
           <div class="card-h">
             <div class="crumbs" id="v2-crumbs"></div>
             <span class="hint" id="v2-count"></span>
             <span class="spacer" style="flex:1"></span>
+            <button class="btn btn-ghost" id="v2-onboarding-open" type="button" hidden>首次引导</button>
             <button class="btn btn-ghost" id="v2-vol-refresh" type="button" title="清卷状态缓存" data-i18n="volRefresh">清缓存</button>
             <button class="btn" id="v2-refresh" type="button" data-i18n="refresh">刷新</button>
           </div>
@@ -115,6 +127,13 @@
                 <button class="btn btn-ghost" id="v2-batch-rename" type="button" disabled data-i18n="renameSel" role="menuitem">重命名所选</button>
                 <button class="btn btn-ghost" id="v2-batch-archive" type="button" disabled data-i18n="archiveSel" role="menuitem">打包下载</button>
               </span>
+            </span>
+          </div>
+          <div class="banner" id="v2-onboarding-verify-hint" hidden role="status">
+            <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <span>首次引导：上传任意文件即可完成配置。</span>
+              <span style="flex:1"></span>
+              <button class="btn btn-sm" id="v2-onboarding-verify-open" type="button">打开引导</button>
             </span>
           </div>
           <div id="v2-files-state" class="banner" hidden role="status">
@@ -626,8 +645,7 @@
                 <div class="empty" id="v2-cp-empty" hidden><b data-i18n="cp.none">没有缓存池</b>
                   <div class="muted">还没有缓存池：点「新建缓存池」创建（立即生效，无需重启；也可在配置文件 cache_pools 里静态声明）。</div></div>
                 <div class="muted" style="font-size:11px;margin-top:6px">
-                  卷级开关、清空与切换缓存池在对应卷的「详情」抽屉（本地缓存分区，运行期切换立即生效并持久化）；
-                  建卷时也可声明 <code>extra.cache.pool</code>，运行期可建/删池。
+                  卷级开关、清空与切换缓存池在对应卷的「详情」抽屉（本地缓存分区，运行期切换立即生效并持久化）；建卷时也可声明 extra.cache.pool，运行期可建/删池。
                 </div>
                 <div id="v2-cp-hit" class="muted" style="font-size:11.5px;margin-top:2px">命中率读取中…</div>
               </div>
@@ -1092,6 +1110,23 @@
 <div class="sr-only" id="v2-live" role="status" aria-live="polite" aria-atomic="true"></div>
 
 
+<div class="cmdk-back" id="v2-onboarding-back" hidden></div>
+<div class="help-sheet" id="v2-onboarding" hidden role="dialog" aria-modal="true" aria-labelledby="v2-onboarding-title"
+  data-modal-backdrop="#v2-onboarding-back">
+  <header>
+    <h3 id="v2-onboarding-title">首次使用引导</h3>
+    <span class="muted" id="v2-onboarding-progress"></span>
+    <button class="btn btn-ghost" id="v2-onboarding-close" type="button">稍后再说</button>
+  </header>
+  <div class="sheet-body">
+    <div id="v2-onboarding-state" class="banner" hidden role="status"></div>
+    <div class="onb-grid">
+      <nav class="onb-steps" id="v2-onboarding-steps" aria-label="引导步骤"></nav>
+      <section class="onb-main" id="v2-onboarding-body" aria-label="引导步骤内容"></section>
+    </div>
+  </div>
+</div>
+
 <div class="cmdk-back" id="v2-settings-back" hidden></div>
 <div class="help-sheet" id="v2-settings" hidden role="dialog" aria-modal="true" aria-labelledby="v2-set-title"
   data-modal-backdrop="#v2-settings-back" data-modal-restore="#v2-settings-open">
@@ -1153,6 +1188,9 @@
         <input type="checkbox" id="v2-set-skip-confirm"> 删除前跳过二次确认
       </label>
       <button class="btn btn-ghost" id="v2-set-delete-save" type="button">保存</button>
+    </div>
+    <div class="toolbar" style="margin-top:8px">
+      <button class="btn btn-ghost" id="v2-onboarding-reopen" type="button">打开首次使用引导</button>
     </div>
   </div>
 </div>
@@ -1252,7 +1290,9 @@
 <script src="shell.js"></script>
 <script src="keyboard.js"></script>
 <script src="nav-badges.js"></script>
+<script src="credentials-flow.js"></script>
 <script src="settings.js"></script>
+<script src="onboarding.js"></script>
 <script src="mesh-console.js"></script>
 <script src="shares-console.js"></script>
 <script src="trash.js"></script>

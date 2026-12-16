@@ -516,7 +516,8 @@
   // 前端先挡一次是为了**即时反馈**（原生 prompt 做不到，只能等服务端 400）。
   var SECRET_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-  function createSecret() {
+  function createSecret(opts) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
     if (!window.v2confirm) { return; }
     // **用回调形态**（不是 v2confirm.input().then(...)）：只有回调形态能在提交期间
     // 保持框可见 + 禁用按钮，并把失败原因显示**在框里**（输入不丢，改个名就能重试）。
@@ -550,6 +551,7 @@
         }
         if (window.v2toast) { window.v2toast('ok', '已创建 secret ' + (res.name || name)); }
         loadSecrets();
+        if (typeof o.onCreated === 'function') { o.onCreated(res, name); }
       }).catch(function (e) {
         // 抛回对话框：让它留在原地显示服务端原因（同名已存在是常见情况）。
         secBanner(errText(e, '创建'), 'warn', errTech(e));
@@ -757,7 +759,8 @@
     return out;
   }
 
-  function createUserVolume() {
+  function createUserVolume(opts) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
     // 静态兜底列表（含 v2 旧版写死的 4 种 + 服务端已注册的其余类型）；拿到 /api/backends 后
     // 以服务端为准**整体替换**（新卷型不需要改前端，与 v1 的 schema 驱动一致）。
     var types = ['webdav', 'baidupcs', 's3', 'sftp', 'ftp', 'secretdata', 'secrets'];
@@ -774,6 +777,7 @@
     wrap.addEventListener('click', function (e) { if (e.target === wrap) { close(); } });
     wrap.querySelector('[data-vc=cancel]').addEventListener('click', close);
     var typeSel = wrap.querySelector('#v2-vc-type');
+    if (typeSel && o.type && types.indexOf(o.type) >= 0) { typeSel.value = o.type; }
     var fieldsBox = wrap.querySelector('#v2-vc-fields');
     var schemas = null;
     // renderFields 按当前类型重建 schema 控件（失败/未加载 ⇒ 清空，保持高级 textarea 可用）。
@@ -879,7 +883,15 @@
       }
     };
     var origRenderFields = renderFields;
-    renderFields = function () { origRenderFields(); syncCachePoolVisibility(); };
+    renderFields = function () {
+      origRenderFields();
+      syncCachePoolVisibility();
+      // 首次引导可选「创建加密卷」预设底层卷目标（仅在用户尚未填写时填充）。
+      if (o.type && o.target && typeSel && typeSel.value === o.type && fieldsBox) {
+        var targetCtl = fieldsBox.querySelector('[data-vc-key="target"]');
+        if (targetCtl && !targetCtl.value) { targetCtl.value = o.target; }
+      }
+    };
     if (typeSel) { typeSel.addEventListener('change', renderFields); }
     // 语言切换时重渲染字段标签（label_en / 中文 label 切换）；close 时移除监听。
     langHandler = function () { renderFields(); };
@@ -935,6 +947,7 @@
         // 同上：让文件页立即刷新卷下拉（新建卷后马上上传是这个流程的必经一步）。
         document.dispatchEvent(new CustomEvent('v2:volumes'));
         load(); loadUser();
+        if (typeof o.onCreated === 'function') { o.onCreated({ name: name, type: type }); }
       }).catch(function (e) {
         okBtn.disabled = false;
         okBtn.textContent = label;
@@ -956,8 +969,8 @@
     }
     var ur = el('v2-vl-user-refresh'); if (ur) { ur.addEventListener('click', loadUser); }
     var sr = el('v2-sec-refresh'); if (sr) { sr.addEventListener('click', loadSecrets); }
-    var sc = el('v2-sec-create'); if (sc) { sc.addEventListener('click', createSecret); }
-    var vc = el('v2-vl-create'); if (vc) { vc.addEventListener('click', createUserVolume); }
+    var sc = el('v2-sec-create'); if (sc) { sc.addEventListener('click', function () { createSecret(); }); }
+    var vc = el('v2-vl-create'); if (vc) { vc.addEventListener('click', function () { createUserVolume(); }); }
     var qr = el('v2-qt-refresh'); if (qr) { qr.addEventListener('click', loadQuota); }
     // 卷详情抽屉的关闭按钮/遮罩/Esc 绑定在 volume-drawer.js 的 init 里。**必须真的调用**——
     // 此前只声明未接线，抽屉打开后 ✕/遮罩/Esc 全无反应（审查 Important），只能刷新页面。
@@ -965,7 +978,7 @@
     if (el('v2-vl-body')) { load(); loadUser(); loadSecrets(); loadQuota(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
+  if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, openCreateSecret: createSecret, openCreateVolume: createUserVolume, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra };
   }
