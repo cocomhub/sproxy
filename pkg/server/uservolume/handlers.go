@@ -556,6 +556,11 @@ func isSensitiveVolumeKey(k string) bool {
 		return true
 	}
 	norm := strings.NewReplacer("-", "_", ".", "_", " ", "_").Replace(lk)
+	// secret_url 是密钥引用地址（secrets://...），不是密钥值本身；列表回显需要它供前端
+	// 展示/删除密钥引用保护（凭据值由 secret_url 指向的 secrets 桶独立保存，不在此回显）。
+	if norm == "secret_url" {
+		return false
+	}
 	return strings.Contains(norm, "secret") || strings.Contains(norm, "password") ||
 		strings.Contains(norm, "bduss") || strings.Contains(norm, "stoken") ||
 		strings.Contains(norm, "access_key")
