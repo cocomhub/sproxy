@@ -245,3 +245,44 @@ func TestRecordAudit_NilSafe(t *testing.T) {
 
 // logicalKey 是 syncpkg.LogicalKey 的别名（secrets 键空间不使用逻辑键）。
 type logicalKey = syncpkg.LogicalKey
+
+// TestHandleDeleteSecret_ReferencedByVolumeRejected 锁定后端兜底：被卷引用的默认 secret
+// 删除返回 409 且密钥仍在（防绕过前端直接 API/CLI 删除导致卷静默不可解锁）。
+func TestHandleDeleteSecret_ReferencedByVolumeRejected(t *testing.T) {
+	t.Parallel()
+	root, _ := newRoot(t)
+	tnt, terr := storage.NewTenant("alice", root)
+	if terr != nil {
+		t.Fatalf("NewTenant: %v", terr)
+	}
+	s := &Service{}
+	s.SetTenantResolver(func(string) *storage.Tenant { return tnt })
+	s.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	mgr, err := s.SecretsManagerFor("alice")
+	if err != nil {
+		t.Fatalf("SecretsManagerFor: %v", err)
+	}
+	if _, err := mgr.Create(context.Background(), "refkey"); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	s.SetSecretReferenceChecker(func(owner, name string) []string {
+		if owner == "alice" && name == "refkey" {
+			return []string{"enc1"}
+		}
+		return nil
+	})
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodDelete, "/api/secrets/refkey", nil)
+	r.SetPathValue("name", "refkey")
+	r = r.WithContext(authn.WithActor(r.Context(), "alice"))
+	s.HandleDeleteSecret(rec, r)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("code=%d want 409（body=%s）", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "enc1") {
+		t.Fatalf("409 body 应列出引用卷名: %s", rec.Body.String())
+	}
+	if exists, eerr := mgr.Exists(context.Background(), "refkey"); eerr != nil || !exists {
+		t.Fatalf("被引用密钥不应被删除：exists=%v err=%v", exists, eerr)
+	}
+}

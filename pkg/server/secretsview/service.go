@@ -26,6 +26,8 @@ type Service struct {
 	// owner 归一化直接调 `storage.NormalizeOwner`（判据 45：导出纯函数不经 Deps 注入）。
 	logger    *slog.Logger
 	emitEvent func(ctx context.Context, evt Event)
+	// secretRefs 返回引用默认 secrets 桶某密钥的用户卷名（装配层注入；nil = 未装配，不做引用拦截）。
+	secretRefs func(owner, name string) []string
 }
 
 type Event = audit.Input
@@ -50,6 +52,15 @@ func (s *Service) SetLogger(l *slog.Logger) {
 		return
 	}
 	s.logger = l
+}
+
+// SetSecretReferenceChecker 注入密钥引用检查（返回引用该默认 secret 的用户卷名）。
+// nil ⇒ 不拦截（兼容未装配的测试/旧路径）；非 nil 时删除被引用密钥返回 409。
+func (s *Service) SetSecretReferenceChecker(fn func(owner, name string) []string) {
+	if s == nil {
+		return
+	}
+	s.secretRefs = fn
 }
 
 // SetEventSink 注入审计事件接收器（nil ⇒ 不记录）。
@@ -93,4 +104,12 @@ func (s *Service) recordAudit(ctx context.Context, evt Event) {
 		return
 	}
 	s.emitEvent(ctx, evt)
+}
+
+// secretReferencesFor 返回引用该默认 secret 的卷名（owner 视图；无检查器/nil 安全）。
+func (s *Service) secretReferencesFor(owner, name string) []string {
+	if s == nil || s.secretRefs == nil {
+		return nil
+	}
+	return s.secretRefs(owner, name)
 }
