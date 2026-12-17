@@ -265,6 +265,9 @@ func (s *SealFS) ReserveSpace(ctx context.Context, relPath string, size int64) e
 
 func (s *SealFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
 	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
+	// 命中 ⇒ **如实上抛 ErrSealed**（与 WriteFile 等写面同口径）。曾误写成 `return nil`
+	// （回归来源：PR #2015 装饰器转发收敛）⇒ 封印拒绝被吞成「成功」：调用方既无法归因 409，
+	// 也无法得知 meta 未登记（静默失败）。
 	if err := s.writeErr(rel); err != nil {
 		return err
 	}
@@ -275,6 +278,7 @@ func (s *SealFS) RegisterMeta(ctx context.Context, rel string, size int64, sha25
 
 func (s *SealFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
 	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
+	// 命中 ⇒ **如实上抛 ErrSealed**（同 RegisterMeta：曾误写成 `return nil`，静默失败）。
 	if err := s.writeErr(rel); err != nil {
 		return err
 	}
@@ -421,9 +425,6 @@ func ApplyBackendSeals(be registry.ExternalBackend, rules []storage.SealRule) re
 
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）：装配期只按名字分类时避免
 // 外部卷逐条补精确 size（1.2 万 blob ⇒ 数百次 meta CLI + 网盘限流）。
-
-// ListDirNames 转发轻量列举（未实现时回落 ListDir）：装配期只按名字分类时避免
-// 外部卷逐条补精确 size（1.2 万 blob ⇒ 数百次 meta CLI + 网盘限流）。
 func (s *SealFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
 	if err := s.readErr(p); err != nil {
 		return nil, err
@@ -438,9 +439,6 @@ func (s *SealFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, e
 	}
 	return s.sealFilter(p, entries), nil
 }
-
-// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同一过滤语义，
-// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同一过滤语义，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
