@@ -438,3 +438,65 @@ func TestWriteTargetPresent_MetaSeesClientMTime(t *testing.T) {
 		t.Fatalf("presign sidecar 看到 mtime=%s want %s", policy.got, want)
 	}
 }
+
+// TestWriteTargetExternalSettle_RecordsUploadForOwner 钉住统一写内核外部卷写入的**per-owner**
+// 上传计量口径：经 `WriteTarget` 写外部卷（S3 put / DAV put / 版本恢复 / 跨卷复制等非 HTTP
+// 写面）成功后，必须与全局 `RecordUpload` 一起记 `RecordUploadForOwner(owner, size)`——
+// 否则 `GET /api/usage/report` 的 owner 维度 `upload_bytes` 系统性漏掉这些写面
+// （与 HTTP 单次上传 `write.go` 尾部、分块 complete 的「全局 + per-owner」同口径）。
+func TestWriteTargetExternalSettle_RecordsUploadForOwner(t *testing.T) {
+	t.Parallel()
+	e := newDirsEnv(t)
+	e.metrics = &fakeMetrics{}
+	e.enableWriteDefaults()
+	sink := &metaCaptureSink{metaFS: syncpkg.NewLocalFS(t.TempDir(), nil)}
+	payload := []byte("external-owner-metrics")
+	route := UploadRoute{VolumeName: "ext", Sink: sink}
+	res, err := e.svc.writeTargetExternalSettle(context.Background(), e.logger,
+		"alice", "user/a.bin", "a.bin",
+		WriteTargetInput{Owner: "alice", RemotePath: "a.bin", ClientSize: int64(len(payload))},
+		route, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("writeTargetExternalSettle: %v", err)
+	}
+	if res.Size != int64(len(payload)) {
+		t.Fatalf("res=%+v", res)
+	}
+	if e.metrics.uploadCalls != 1 || e.metrics.uploadBytes != int64(len(payload)) {
+		t.Fatalf("外部卷写应记一次全局上传计量, got %+v", e.metrics)
+	}
+	if e.metrics.uploadOwnerCalls != 1 || e.metrics.uploadOwnerBytes != int64(len(payload)) || e.metrics.uploadOwner != "alice" {
+		t.Fatalf("外部卷写应记一次 per-owner 上传计量（owner=alice, %d 字节）, got %+v", len(payload), e.metrics)
+	}
+}
+
+// TestWriteTargetPresentSettle_ExternalRecordsUploadForOwner 钉住统一写内核「内容已在位」
+// 登记（presign 直传 complete 到外部卷）的 per-owner 上传计量：接入全局 `RecordUpload` 的
+// 同一落点必须同时记 `RecordUploadForOwner`（否则直传登记的字节在 owner 维度不可见）。
+func TestWriteTargetPresentSettle_ExternalRecordsUploadForOwner(t *testing.T) {
+	t.Parallel()
+	e := newDirsEnv(t)
+	e.metrics = &fakeMetrics{}
+	e.enableWriteDefaults()
+	sink := &metaCaptureSink{statSize: 4, metaFS: syncpkg.NewLocalFS(t.TempDir(), nil)}
+	payload := []byte("data")
+	sum := sha256.Sum256(payload)
+	want := hex.EncodeToString(sum[:])
+	route := UploadRoute{VolumeName: "ext", Sink: sink, Release: func() {}}
+	res, err := e.svc.writeTargetPresentSettle(context.Background(), "alice", "user/a.bin", "a.bin",
+		WriteTargetInput{Owner: "alice", RemotePath: "a.bin", ClientSize: 4,
+			ContentPresent: &ContentPresentSpec{Size: 4, SHA256: want}},
+		route, e.logger)
+	if err != nil {
+		t.Fatalf("present settle: %v", err)
+	}
+	if res.Size != 4 {
+		t.Fatalf("res=%+v", res)
+	}
+	if e.metrics.uploadCalls != 1 || e.metrics.uploadBytes != 4 {
+		t.Fatalf("直传登记应记一次全局上传计量, got %+v", e.metrics)
+	}
+	if e.metrics.uploadOwnerCalls != 1 || e.metrics.uploadOwnerBytes != 4 || e.metrics.uploadOwner != "alice" {
+		t.Fatalf("直传登记应记一次 per-owner 上传计量（owner=alice, 4 字节）, got %+v", e.metrics)
+	}
+}

@@ -223,8 +223,15 @@ func (s *Service) settlePresentExternal(ctx context.Context, owner, rel, remoteP
 	} else {
 		logger.DebugContext(ctx, "外部卷未装配 RegisterMeta（直传对象无 sidecar）", "file_name", remotePath)
 	}
+	// 计量双账本对齐（与单次上传 `write.go` 尾部、分块 complete
+	// `recordCompleteUploadMetrics` 同口径）：全局 `RecordUpload` +
+	// per-owner `RecordUploadForOwner`，否则直传登记的字节在
+	// `GET /api/usage/report` 的 owner 维度系统性遗漏。
 	if mr := s.rt.metricsRecorder(); mr != nil {
 		mr.RecordUpload(size)
+		if owner != "" {
+			mr.RecordUploadForOwner(owner, size)
+		}
 	}
 	logger.DebugContext(ctx, "直传对象登记成功（外部卷）", "file_name", remotePath, "size", size)
 }
@@ -581,8 +588,16 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 	if !input.NoQuota {
 		route.Commit(prev, s.settleSize(route, owner, remotePath, input.ClientSize))
 	}
+	// 计量双账本对齐（与单次上传 `write.go` 尾部、分块 complete
+	// `recordCompleteUploadMetrics` 同口径）：全局 `RecordUpload` +
+	// per-owner `RecordUploadForOwner`，否则经统一内核写外部卷的字节
+	// （S3 put / DAV put / 版本恢复 / 跨卷复制等非 HTTP 写面）在
+	// `GET /api/usage/report` 的 owner 维度系统性遗漏。
 	if mr := s.rt.metricsRecorder(); mr != nil {
 		mr.RecordUpload(input.ClientSize)
+		if owner != "" {
+			mr.RecordUploadForOwner(owner, input.ClientSize)
+		}
 	}
 	// **meta 跟随数据**（2026-12 用户裁定）：见 writeExternalMetaSidecar 的说明。
 	// 本路径覆盖分块完成 / DAV / S3 等经统一内核写外部卷的场景。
