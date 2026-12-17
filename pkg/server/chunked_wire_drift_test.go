@@ -31,8 +31,9 @@ import (
 //	2. pkg/client/chunked.go           SDK：chunkedInitRequest / chunkedCompleteRequest（构造请求）、
 //	                                   ChunkedUploadResult（解析 complete）、statusData（解析 status）
 //	3. web/static/sclient/api/files.js JS 分块客户端：构造 init/chunk/complete 请求、解析各响应
-//	4. web/static/upload.js / app.js   JS 上传 UI：读 upload_id 会话键与 status.missing_chunks
-//	   （`web/static/sclient/api/*.js` 曾因 `**` 未开 globstar 被整层漏掉，故本次逐目录递归验过）
+//	4. web/static/v2/upload-chunked.js JS 上传 UI：读 status.missing_chunks 做续传探测
+//	   （旧页 upload.js / app.js 曾走同一契约，已随 Web UI v1 退役；v2 为现行唯一上传 UI。
+//	    `web/static/sclient/api/*.js` 曾因 `**` 未开 globstar 被整层漏掉，故本次逐目录递归验过）
 //	5. test/e2e_test.go                真二进制 e2e 侧**本地 DTO**（e2eChunkUploadResponse /
 //	   e2eStatusResponse / e2eCompleteResponse，约 1055-1090 行）：经真实 HTTP 解析本族响应。
 //	   匿名/包内类型无法反射比对，但它会**在 e2e 层捕获漂移**（字段改名 → 解析成零值 → 断言失败），
@@ -304,7 +305,7 @@ func TestChunkedResponses_NoDriftAgainstClientSDK(t *testing.T) {
 // （JS 无类型，只能做存在性断言；字段改名会让 JS 静默降级而非报错，故必须挡在 CI 里）。
 func TestChunkedResponses_NoDriftAgainstJS(t *testing.T) {
 	clientJS := readRepoFile(t, "web/static/sclient/api/files.js")
-	uploadJS := readRepoFile(t, "web/static/upload.js")
+	uploadJS := readRepoFile(t, "web/static/v2/upload-chunked.js")
 
 	// init 响应：JS 读 upload_id 判定 already_exists、读 chunk_size 校准分块大小。
 	assertKeysPresent(t, "files.js(init 响应)", clientJS, []string{"upload_id", "chunk_size"})
@@ -314,8 +315,8 @@ func TestChunkedResponses_NoDriftAgainstJS(t *testing.T) {
 	assertKeysPresent(t, "files.js(status 响应)", clientJS, []string{"success", "missing_chunks"})
 	// complete 响应：JS 读 file_checksum 与 message。
 	assertKeysPresent(t, "files.js(complete 响应)", clientJS, []string{"file_checksum", "message"})
-	// 上传 UI 另一条消费路径（upload.js 的续传探测）。
-	assertKeysPresent(t, "upload.js(status 响应)", uploadJS, []string{"success", "missing_chunks"})
+	// 上传 UI 另一条消费路径（v2 upload-chunked.js 的续传探测）。
+	assertKeysPresent(t, "v2/upload-chunked.js(status 响应)", uploadJS, []string{"success", "missing_chunks"})
 }
 
 // ---- helpers ----

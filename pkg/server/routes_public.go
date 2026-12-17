@@ -60,7 +60,9 @@ func registerPublicRoutes(h *Handlers, srvMux, localMux *http.ServeMux, cfg *Con
 	// AWS4-HMAC-SHA256，AK = sproxy 凭据 → ring 查 SK 验签）→ owner 卷。
 	srvMux.Handle("/s3/", http.HandlerFunc(h.s3Service().Handler))
 
-	// Web UI
+	// Web UI（v2 为唯一入口；旧页 web/static 根级页面已于 v2 切换完成后下线）。
+	// 仍以 /ui/ 为挂载前缀：v2 页面用相对路径 `../shared/…`/`../sclient/…`/`../vendor/…`
+	// 引用 web/static 根下的共享层与第三方库，故静态树整体挂在 /ui/ 下、由 /ui/v2/ 起服务。
 	subFS, err := fs.Sub(web.StaticFS, "static")
 	if err != nil {
 		h.logger.Error("web static fs sub error", "error", err)
@@ -71,11 +73,17 @@ func registerPublicRoutes(h *Handlers, srvMux, localMux *http.ServeMux, cfg *Con
 				"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;")
 			fileServer.ServeHTTP(w, r)
 		}))
+		// /ui/ 精确路径（末斜杠、无子路径）301 → /ui/v2/：旧页 index.html 已删除，
+		// 落在这里的请求（书签/外链/旧文档）统一导向 v2。`{$}` 只精确匹配 /ui/，
+		// 不吞 /ui/v2/、/ui/shared/… 等真实静态资源（更具体模式优先于 /ui/ 子树）。
+		srvMux.Handle("GET /ui/{$}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/ui/v2/", http.StatusMovedPermanently)
+		}))
 	}
 
-	// GET / -> /ui/ 重定向。
+	// GET / -> /ui/v2/ 重定向（v2 为默认入口）。
 	// 用 "{$}" 只精确匹配根路径：Go 1.22+ ServeMux 中 "GET /" 是 catch-all，
-	// 会把任意未匹配路径（如 /foobar）也 301 到 /ui/；{$} 使未知路径返回 404。
-	// （实测 /ui 无尾斜杠在 {$} 下返回 307 到 /ui/，浏览器自动跟随。）
+	// 会把任意未匹配路径（如 /foobar）也 301 到 /ui/v2/；{$} 使未知路径返回 404。
+	// （实测 /ui 无尾斜杠在 {$} 下返回 307 到 /ui/。）
 	srvMux.HandleFunc("GET /{$}", h.webRedirect)
 }

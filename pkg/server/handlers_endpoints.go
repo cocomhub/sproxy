@@ -3,7 +3,7 @@
 
 // handlers_endpoints.go 是**基础端点与自愈循环**：Handler（返回装配好的 http.Handler）、
 // livez（纯进程存活探针）、readyz（依赖就绪探针：未就绪时 503）、healthz（兼容别名，
-// 复用 readyz 语义）、versionHandler、webRedirect（/ → /ui/），以及上传残留文件的
+// 复用 readyz 语义）、versionHandler、webRedirect（/ → /ui/v2/），以及上传残留文件的
 // 周期清理（cleanupUploadingFilesPass 等 Pass 函数）。
 //
 // 拆分说明见 handlers.go 顶部。
@@ -74,7 +74,7 @@ func (h *Handlers) versionHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) webRedirect(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/ui/", http.StatusMovedPermanently)
+	http.Redirect(w, r, "/ui/v2/", http.StatusMovedPermanently)
 }
 
 // 周期清理的 Pass 函数（cleanupUploadingFilesPass / trashGCLoop / versionGCLoop

@@ -664,7 +664,7 @@
     var regBtn = mkBtn('v2-onb-register', T('注册并获取凭据'), true);
     regBtn.addEventListener('click', inflightGuard(regBtn, function () {
       if (typeof window.registerTOTPByCore !== 'function') {
-        onbBanner(T('登录模块未加载，请改用旧版登录。'), 'warn');
+        onbBanner(T('登录模块未加载，请刷新页面重试。'), 'warn');
         return Promise.resolve(null);
       }
       var result = el('v2-onb-reg-result');

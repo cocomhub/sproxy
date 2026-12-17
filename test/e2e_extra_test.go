@@ -287,9 +287,9 @@ func TestE2E_WebUIAccessible(t *testing.T) {
 	baseURL, cleanup := startSPROXY(t)
 	defer cleanup()
 
-	resp, err := authedHTTPClient.Get(baseURL + "/ui/")
+	resp, err := authedHTTPClient.Get(baseURL + "/ui/v2/")
 	if err != nil {
-		t.Fatalf("GET /ui/ failed: %v", err)
+		t.Fatalf("GET /ui/v2/ failed: %v", err)
 	}
 	defer resp.Body.Close()
 

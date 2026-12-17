@@ -18,9 +18,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const dict = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
-const ct = fs.readFileSync(path.join(__dirname, '..', 'cloud-tasks.js'), 'utf8');
+const ct = fs.readFileSync(path.join(__dirname, '..', 'shared', 'cloud-tasks.js'), 'utf8');
 const trash = fs.readFileSync(path.join(__dirname, 'trash.js'), 'utf8');
-const cache = fs.readFileSync(path.join(__dirname, '..', 'cache-pools.js'), 'utf8');
+const cache = fs.readFileSync(path.join(__dirname, '..', 'shared', 'cache-pools.js'), 'utf8');
 const errText = fs.readFileSync(path.join(__dirname, 'error-text.js'), 'utf8');
 
 test('任务详情的字段标签与阶段条都进词典', () => {

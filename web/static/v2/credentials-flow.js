@@ -95,7 +95,7 @@
     ak = String(ak || '').trim();
     code = String(code || '').trim();
     if (!ak || !code) { ban('请输入 AccessKey/用户名与动态码。', 'warn'); return Promise.resolve(null); }
-    if (typeof window.loginTOTPByCore !== 'function') { ban('登录模块未加载，请使用旧版登录。', 'warn'); return Promise.resolve(null); }
+    if (typeof window.loginTOTPByCore !== 'function') { ban('登录模块未加载，请刷新页面重试。', 'warn'); return Promise.resolve(null); }
     ban('登录中…');
     return window.loginTOTPByCore({}, ak, code, 'web')
       .then(function (res) {

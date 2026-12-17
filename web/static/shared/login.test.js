@@ -11,10 +11,10 @@
  *   - 登录表单 → 先 RequestTOTPNonce 后 LoginTOTP（顺序、login_type='web'、ak 正确）；
  *   - 登录成功 sessionStorage 三键回填 + sproxy_last_ak 写入；
  *   - 解密成功路径：真实 TOTP wrap 信封固定向量（Go 实测）→ 解出 session SK hex 回填；
- *   - app.js sproxy_access_key_id 存取接线（结构性断言）。
+ *   - 凭据三键契约：creds.js 定义 sproxy_access_key_id，login.js 登录后回填（结构性断言）。
  *
- * 跨文件全局纪律：login.js 依赖 app.js 的 showToast/sclientTransport 等服务端可注入，
- * 测试用注入桩（globalThis 上挂最小 showToast + sclientTransport.configure 捕获）。
+ * 跨文件全局纪律：login.js 依赖注入式 showToast/sclientTransport（旧版由 app.js 注入、
+ * v2 由 settings.js 注入），测试用注入桩（globalThis 上挂最小 showToast + sclientTransport.configure 捕获）。
  */
 'use strict';
 
@@ -227,26 +227,23 @@ test('QR 集成：仅有 renderToMatrix 时走像素网格退路（stub 只注 r
   }
 });
 
-test('键盘可访问性：login-panel 表单 Enter 提交已接线（FF1 结构性断言）', () => {
+test('键盘可访问性：login.js 绑定 #login-form 的 Enter 提交（FF1 结构性断言）', () => {
   const src = fs.readFileSync(path.join(__dirname, 'login.js'), 'utf8');
-  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  // login-panel（AK/动态码输入框容器）应以 <form> 包裹且 onsubmit 阻止默认并触发登录
-  assert.ok(html.includes('<form id="login-form"'), 'index.html login-panel 应用 form 包裹（id=login-form）');
+  // login-panel（AK/动态码输入框容器）的 <form> 提交接线保留在 login.js：
+  // 绑定 #login-form 的 submit 事件，阻止默认并触发登录。
   assert.ok(src.includes("getElementById('login-form')"), 'login.js 应绑定 #login-form 的 submit 事件');
   assert.ok(src.includes('doLogin()'), 'submit 处理器应调 doLogin');
   assert.ok(src.includes('preventDefault'), 'Enter 提交应 preventDefault（避免整页刷新）');
 });
 
-test('app.js 顶层读取并保存 sproxy_access_key_id（saveAccessKeys 同步写），登录页与之对接', () => {
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+test('凭据三键契约：creds.js 定义 sproxy_access_key_id，login.js 登录后回填', () => {
+  const credsSrc = fs.readFileSync(path.join(__dirname, 'creds.js'), 'utf8');
   const loginSrc = fs.readFileSync(path.join(__dirname, 'login.js'), 'utf8');
-  assert.ok(appSrc.includes("'sproxy_access_key_id'"), 'app.js 应读取/保存 sproxy_access_key_id 键');
-  assert.ok(appSrc.includes("sproxy_access_key_secret'"), '旁证：既有 secret 键仍在');
-  // 顶层读取该键（供 transport 注入 entryID/会话回填）
-  assert.ok(/accessKeyID\s*=\s*sessionStorage\.getItem\(\s*['"]sproxy_access_key_id['"]\s*\)/.test(appSrc)
-    || appSrc.includes("accessKeyID = sessionStorage.getItem('sproxy_access_key_id')"),
-    'app.js 顶层应把 sproxy_access_key_id 读入内存');
-  assert.ok(appSrc.includes('accessKeyID'), 'app.js 应在 saveAccessKeys / transport configure 中同步 accessKeyID');
+  // 键名契约的唯一实现：shared/creds.js（v2 经 v2/auth.js 复用同一契约）。
+  assert.ok(credsSrc.includes("'sproxy_access_key_id'"), 'creds.js 应定义 sproxy_access_key_id 键');
+  assert.ok(credsSrc.includes("'sproxy_access_key_secret'"), '旁证：既有 secret 键仍在');
+  // 登录成功时由 login.js 回填写入该键（供后续 transport/凭据读取）。
+  assert.ok(loginSrc.includes("setItem('sproxy_access_key_id'"), 'login.js 登录成功应回填 sproxy_access_key_id');
 });
 
 test('login.js 跨文件隐式全局声明（// global 注释）+ 无重名 formatSize/escHtml', () => {
@@ -286,14 +283,14 @@ test('loginTOTPByCore owner 分支：owner 登录请求带 owner 字段、wrap k
 
 test('首次注册回环指引：本机 URL + 可复制 curl（含 owner 与 HTML 转义）', () => {
   const html = loginLib.renderLoopbackHelpHtml('alice', { protocol: 'https:', port: '19000' });
-  assert.ok(html.includes('https://127.0.0.1:19000/ui/'), '应给出本机管理页地址');
+  assert.ok(html.includes('https://127.0.0.1:19000/ui/v2/'), '应给出本机管理页地址');
   assert.ok(html.includes('/api/credentials/register'), '应给出注册端点');
   // 代码块经 HTML 转义（浏览器解码后显示/复制为 {"owner":"alice"}）。
   assert.ok(html.includes('&quot;owner&quot;:&quot;alice&quot;'), 'curl body 应带 owner（HTML 转义后）');
   assert.ok(html.includes('运行 sproxy 的机器本机'), '应说明为什么只能本机注册');
   // 默认端口（无显式 port）不拼冒号。
   const dflt = loginLib.renderLoopbackHelpHtml('', { protocol: 'https:', port: '' });
-  assert.ok(dflt.includes('https://127.0.0.1/ui/'));
+  assert.ok(dflt.includes('https://127.0.0.1/ui/v2/'));
   // 防注入：owner 中的 HTML 必须转义。
   const evil = loginLib.renderLoopbackHelpHtml('<img src=x>', { protocol: 'https:', port: '1' });
   assert.ok(!evil.includes('<img'), 'owner 必须 HTML 转义');

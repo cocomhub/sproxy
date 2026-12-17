@@ -3,7 +3,7 @@
 
 // 控制台配置分区：GET /api/config 展示 + 仅提交变更字段到 PUT /api/config。
 // 服务端可写字段：log_level / log_format / max_storage_bytes / max_upload_bytes /
-// max_file_meta_bytes / rate_limit_requests / rate_limit_window / web_tunnel。
+// max_file_meta_bytes / rate_limit_requests / rate_limit_window。
 'use strict';
 
 (function () {
@@ -19,7 +19,7 @@
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
 
   var EDITABLE = ['log_level', 'log_format', 'max_storage_bytes', 'max_upload_bytes',
-    'max_file_meta_bytes', 'rate_limit_requests', 'rate_limit_window', 'web_tunnel'];
+    'max_file_meta_bytes', 'rate_limit_requests', 'rate_limit_window'];
 
   /**
    * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
@@ -108,7 +108,6 @@
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
   function val(id) { var n = el(id); return n ? n.value : ''; }
-  function checked(id) { var n = el(id); return n ? n.checked : false; }
 
   // bannerSeq：每次写横幅自增。`load()` 是异步的，若它早于一次**更新的**动作（如保存失败的
   // 校验错误）发起、却在其后落地，就会用「有未保存的改动…」覆盖掉更新的错误提示
@@ -151,7 +150,6 @@
     set('v2-cfg-max-meta', cfg.max_file_meta_bytes || 0);
     set('v2-cfg-rl-req', cfg.rate_limit_requests || '');
     set('v2-cfg-rl-win', cfg.rate_limit_window || '');
-    var wt = el('v2-cfg-web-tunnel'); if (wt) { wt.checked = !!cfg.web_tunnel; }
     // **基线必须是「表单此刻显示的规范化值」**，不能直接用服务端原始 JSON：
     // 未配置的键在原始 JSON 里不存在，而表单显示的是默认值（info/text/0）⇒ diff 会把
     // 「没有配置」误判成用户改动（实测：只改日志级别，却连带提交了 log_format）。
@@ -243,8 +241,7 @@
         max_upload_bytes: upload.value,
         max_file_meta_bytes: meta.value,
         rate_limit_requests: rlReq.value,
-        rate_limit_window: val('v2-cfg-rl-win'),
-        web_tunnel: checked('v2-cfg-web-tunnel')
+        rate_limit_window: val('v2-cfg-rl-win')
       }
     };
   }
@@ -279,7 +276,7 @@
   var FIELD_LABELS = {
     log_level: '日志级别', log_format: '日志格式', log_file: '日志文件',
     max_storage_bytes: '存储上限', max_upload_bytes: '上传上限', max_file_meta_bytes: 'Meta 上限',
-    rate_limit_requests: '限流请求数', rate_limit_window: '限流窗口', web_tunnel: 'Web 隧道'
+    rate_limit_requests: '限流请求数', rate_limit_window: '限流窗口'
   };
 
   /**

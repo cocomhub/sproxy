@@ -20,9 +20,9 @@ import (
 //   - `IsVideoName`：**是视频文件**（含可校验但浏览器不原生播的容器，如 rmvb/wmv/flv）——
 //     integrity 校验器 / 转存过滤 / 下载器过滤使用；
 //   - `IsPlayableVideoName`：**浏览器原生可播子集**（标准 <video> Range 播放）。**当前无生产
-//     调用方**（Web UI `app-render.js` 自带 `VIDEO_EXT` 可播集，跨语言无法直接复用）——本函数与
-//     `playableVideoExt` 是**预留 API**（供未来 Go 侧渲染/SSR 或客户端 SDK 复用）；Web UI 侧
-//     口径以 `web/static/app-render.js` 的 `VIDEO_EXT` 为事实源（有 node 单测锁定）；
+//     调用方**（Web UI `web/static/shared/video-player.js` 自带可播集 `BROWSER_PLAYABLE_EXTS`，
+//     跨语言无法直接复用）——本函数与 `playableVideoExt` 是**预留 API**（供未来 Go 侧渲染/SSR
+//     或客户端 SDK 复用）；Web UI 侧口径以该 JS 的 `BROWSER_PLAYABLE_EXTS` 为事实源（有 node 单测锁定）；
 //   - `shardseal.MediaKindOf`：**容器族选型**（关键帧分块）——secretdata 写路径用，扩展名 → 容器族，
 //     由注册表裁决解析器；不直接消费本文件的判定（语义不同：选型需容器族，不只要 bool）。
 //
@@ -30,7 +30,7 @@ import (
 // Windows/网盘上传的大写后缀（WMV/RMVB/.MKV）同命中。
 
 // videoExt 是「是视频文件」扩展名表（含可 ffprobe 校验的所有常见容器，**唯一事实源**）。
-// 与 Web UI `VIDEO_EXT`（浏览器可播子集）的关系见 IsPlayableVideoName 注释。
+// 与 Web UI `BROWSER_PLAYABLE_EXTS`（浏览器可播子集）的关系见 IsPlayableVideoName 注释。
 var videoExt = map[string]bool{
 	".mp4": true, ".mov": true, ".m4v": true, // ISO-BMFF（go-mp4 / ffprobe）
 	".mkv": true, ".webm": true, // EBML
@@ -48,10 +48,11 @@ var videoExt = map[string]bool{
 // 与 videoExt 的关系：**真子集**——服务端可校验（ffprobe）但浏览器不原生播放的容器
 // （rmvb/wmv/flv/avi/mpeg/ogv/3gp 等）不在此表。
 //
-// **与 Web UI `VIDEO_EXT` 的关系（如实说明，非漂移）**：Web UI 的 `VIDEO_EXT` 是**更宽的
-// 「可尝试子集」**（额外含 avi/ogv/3gp/3g2/mpg/mpeg/vob/mod/dat——部分浏览器可播，不支持的
-// 浏览器 `<video>` 报错但不崩页面）；本表是**保守可播**口径（预留 API，见文件头）。两者语义
-// 不同且**有意不同**：Web UI 宁可多给入口让用户试，Go 侧预留 API 取保守集。
+// **与 Web UI `BROWSER_PLAYABLE_EXTS` 的关系（如实说明，非漂移）**：Web UI 侧口径在
+// `web/static/shared/video-player.js` 的 `BROWSER_PLAYABLE_EXTS`（浏览器可直放白名单，
+// 有 node 单测锁定）。两表成员**不完全重合**：本表额外含 mkv/ts，JS 额外含 ogg/ogv。
+// 跨语言无法直接复用，各有本语言单测锁定；语义侧重不同（JS 决定 `<video>` 是否直放，
+// 否则回落本地播放器提示），故**有意不同**。
 var playableVideoExt = map[string]bool{
 	".mp4": true, ".m4v": true, ".webm": true, // H.264/VP8 原生
 	".mkv": true, ".mov": true, ".ts": true, // 部分浏览器可播（Chrome/Edge）

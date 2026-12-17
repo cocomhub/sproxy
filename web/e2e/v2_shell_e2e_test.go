@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// v2_shell_e2e_test.go — P0 壳层冒烟：路由 / 主题 / 深链刷新 / 旧版入口。
+// v2_shell_e2e_test.go — P0 壳层冒烟：路由 / 主题 / 深链刷新。
 package e2e
 
 import (
@@ -39,7 +39,7 @@ func toNum(v any) int64 {
 	}
 }
 
-// TestV2Shell_RouteThemeAndEntry 验证 /ui/v2/ 可用且不破坏旧版入口。
+// TestV2Shell_RouteThemeAndEntry 验证 /ui/v2/ 壳层可用（路由 / 主题 / 深链刷新）。
 func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
 	// 真实通知渠道：本地 webhook 接收端，验证「渠道自检」真的外发。
@@ -2277,7 +2277,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("概览趋势未加载: %v", err)
 	}
 
-	// 连接设置：保存并校验凭据（loopback 允许匿名验签）→ 退出登录；隧道开关保存。
+	// 连接设置：保存并校验凭据（loopback 允许匿名验签）→ 退出登录；删除默认方式保存。
 	if err := page.Locator("#v2-settings-open").Click(); err != nil {
 		t.Fatalf("打开连接设置: %v", err)
 	}
@@ -2320,27 +2320,27 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	// 保存按钮现在「有改动才启用」⇒ 必须真的切换一次（若已是 true 则取消勾选，
 	// 否则 Check() 是 no-op、dirty 不成立、按钮禁用 ⇒ 点击卡在 disabled）。
-	checked, cerr := page.Locator("#v2-set-tunnel").IsChecked()
+	checked, cerr := page.Locator("#v2-set-skip-confirm").IsChecked()
 	if cerr != nil {
-		t.Fatalf("读取隧道开关状态: %v", cerr)
+		t.Fatalf("读取跳过确认状态: %v", cerr)
 	}
-	toggle := page.Locator("#v2-set-tunnel").Check()
+	toggle := page.Locator("#v2-set-skip-confirm").Check()
 	if checked {
-		toggle = page.Locator("#v2-set-tunnel").Uncheck()
+		toggle = page.Locator("#v2-set-skip-confirm").Uncheck()
 	}
 	if terr := toggle; terr != nil {
-		t.Fatalf("切换隧道开关: %v", terr)
+		t.Fatalf("切换跳过确认: %v", terr)
 	}
-	if werr := waitEval(page, `() => document.getElementById('v2-set-tunnel-save').disabled === false`); werr != nil {
+	if werr := waitEval(page, `() => document.getElementById('v2-set-delete-save').disabled === false`); werr != nil {
 		t.Fatalf("切换后保存按钮应启用: %v", werr)
 	}
-	if err := page.Locator("#v2-set-tunnel-save").Click(); err != nil {
-		t.Fatalf("保存隧道开关: %v", err)
+	if err := page.Locator("#v2-set-delete-save").Click(); err != nil {
+		t.Fatalf("保存删除默认方式: %v", err)
 	}
 	if _, err := page.WaitForFunction(
-		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('隧道开关已保存'); }",
+		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('删除默认方式已保存'); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
-		t.Fatalf("隧道开关未回显: %v", err)
+		t.Fatalf("删除默认方式未回显: %v", err)
 	}
 	// 语言切换：设置内切英文 → 壳层/控制台分区即时翻译；切回中文。
 	if _, err := page.Locator("#v2-set-lang").SelectOption(playwright.SelectOptionValues{Values: &[]string{"en"}}); err != nil {
@@ -2371,42 +2371,6 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	after, _ := page.Evaluate("() => document.documentElement.getAttribute('data-theme')", nil)
 	if before == after {
 		t.Fatalf("主题未切换：%v -> %v", before, after)
-	}
-
-	// 旧版入口：旧页提供试用链接，且旧页本身仍可用。
-	if _, err := page.Goto(baseURL + "/ui/"); err != nil {
-		t.Fatalf("打开旧版: %v", err)
-	}
-	href, err := page.Locator("#v2-entry-link").GetAttribute("href")
-	if err != nil || href != "/ui/v2/" {
-		t.Fatalf("旧版试用入口 href = %v（err=%v）", href, err)
-
-		// TOTP 注册：真实 POST /api/credentials/register → 展示 AK/Base32/二维码。
-		if err := page.Locator("#v2-set-register-toggle").Click(); err != nil {
-			t.Fatalf("展开注册: %v", err)
-		}
-		if err := waitLoc(page, "#v2-reg-submit", playwright.WaitForSelectorStateVisible, 5000); err != nil {
-			t.Fatalf("注册表单未显示: %v", err)
-		}
-		if err := page.Locator("#v2-reg-owner").Fill("e2ereg"); err != nil {
-			t.Fatalf("填写 owner: %v", err)
-		}
-		if err := page.Locator("#v2-reg-submit").Click(); err != nil {
-			t.Fatalf("提交注册: %v", err)
-		}
-		if _, err := page.WaitForFunction(
-			"() => { const b = document.querySelector('#v2-reg-result'); return b && b.textContent.includes('AccessKey') && b.textContent.length > 40; }",
-			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
-			t.Fatalf("注册结果未渲染 (result=%q banner=%q): %v", mustText(page, "#v2-reg-result"), mustText(page, "#v2-set-state"), err)
-		}
-		if _, err := page.WaitForFunction(
-			"() => { const q = document.querySelector('#v2-reg-qr'); return q && q.children.length > 0; }",
-			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
-			t.Fatalf("注册二维码未渲染 (qr=%q): %v", mustText(page, "#v2-reg-qr"), err)
-		}
-		if err := page.Locator("#v2-set-register-toggle").Click(); err != nil {
-			t.Fatalf("收起注册: %v", err)
-		}
 	}
 }
 
@@ -3033,87 +2997,6 @@ func TestV2Overview_KpiCardsAreDrilldowns(t *testing.T) {
 		"() => location.hash !== "+fmt.Sprintf("%q", fmt.Sprint(before)), nil,
 		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		t.Fatalf("点击 KPI 后未导航（仍 %v）⇒ 可点但不可用", before)
-	}
-}
-
-// TestV2Cutover_BothEntryPointsDiscoverable 锁「双轨入口互相可达且不自动跳转」（收敛评估 S1）。
-//
-// 背景（2026-11-30 评估）：v2 已是默认入口，旧页仍会被书签/外部链接直达。**不能**自动 301
-// （会打断既有自动化与用户回退路径），但两边都要能发现对方：
-//  1. v2 顶栏有指向旧页的**次要**入口（带"仅兼容"说明）；
-//  2. 旧页有指向 v2 的提示（可关闭），且**不自动跳转**（停留后仍在旧页）。
-func TestV2Cutover_BothEntryPointsDiscoverable(t *testing.T) {
-	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
-	baseURL, _, cleanup := testServerCfg(t, nil)
-	defer cleanup()
-	page, stop := pageFixture(t)
-	defer stop()
-
-	// ① v2 → 旧页：次要入口存在、title 说明"仅兼容"、href 指向 /ui/。
-	if _, err := page.Goto(baseURL + "/ui/v2/"); err != nil {
-		t.Fatalf("打开 v2: %v", err)
-	}
-	if lerr := waitLoc(page, ".legacy-link", playwright.WaitForSelectorStateVisible, 15000); lerr != nil {
-		t.Fatalf("v2 缺少指向旧页的入口: %v", lerr)
-	}
-	info, err := page.Evaluate(`() => {
-		const a = document.querySelector('.legacy-link');
-		return JSON.stringify({ href: a.getAttribute('href'), title: a.getAttribute('title') || '' });
-	}`, nil)
-	if err != nil {
-		t.Fatalf("读取旧版入口: %v", err)
-	}
-	var link struct {
-		Href  string `json:"href"`
-		Title string `json:"title"`
-	}
-	if uerr := json.Unmarshal([]byte(fmt.Sprint(info)), &link); uerr != nil {
-		t.Fatalf("解析旧版入口: %v (%v)", uerr, info)
-	}
-	if link.Href != "/ui/" {
-		t.Fatalf("旧版入口 href = %q, want /ui/", link.Href)
-	}
-	if !strings.Contains(link.Title, "仅兼容") {
-		t.Fatalf("旧版入口未说明「仅兼容」（用户会以为功能仍在更新）：%q", link.Title)
-	}
-
-	// ② 旧页 → v2：提示条出现，且**不自动跳转**。
-	if _, err := page.Goto(baseURL + "/ui/"); err != nil {
-		t.Fatalf("打开旧页: %v", err)
-	}
-	if lerr := waitLoc(page, "#v2-entry-hint #v2-entry-go", playwright.WaitForSelectorStateVisible, 10000); lerr != nil {
-		t.Fatalf("旧页缺少指向 v2 的提示条: %v", lerr)
-	}
-	// 给"自动跳转"留出时间窗（如果实现错了）：轮询 1.2s，期间**必须始终**停在旧页。
-	autoJumped := false
-	deadline := time.Now().Add(1200 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		cur, _ := page.Evaluate("() => location.pathname", nil)
-		if strings.HasPrefix(fmt.Sprint(cur), "/ui/v2") {
-			autoJumped = true
-			break
-		}
-		<-time.After(100 * time.Millisecond)
-	}
-	if autoJumped {
-		t.Fatalf("旧页**自动跳转**到了 v2 ⇒ 打断用户回退路径")
-	}
-	cur, _ := page.Evaluate("() => location.pathname", nil)
-	if p := fmt.Sprint(cur); strings.HasPrefix(p, "/ui/v2") {
-		t.Fatalf("旧页**自动跳转**到了 v2（%v）⇒ 打断用户回退路径", p)
-	}
-
-	// ③ 关闭后不再出现（同一浏览器上下文内重载验证）。
-	if cerr := page.Locator("#v2-entry-dismiss").Click(); cerr != nil {
-		t.Fatalf("关闭提示: %v", cerr)
-	}
-	if _, rerr := page.Goto(baseURL + "/ui/"); rerr != nil {
-		t.Fatalf("重载旧页: %v", rerr)
-	}
-	if _, herr := page.WaitForFunction(
-		"() => !document.querySelector('#v2-entry-hint')", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); herr != nil {
-		t.Fatalf("关闭提示后重载仍出现（用户选择未被记住）: %v", herr)
 	}
 }
 

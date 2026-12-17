@@ -45,7 +45,8 @@
 
 - 功能对照：`docs/designs/webui-parity-matrix.md`（67 VERIFIED / 0 DONE / 4 RETIRED / 0 TODO）。
 - e2e 等价映射：`docs/designs/webui-e2e-migration-map.md`（旧页 88 个 UI 用例逐条映射）。
-- 旧页删除门禁：parity 全绿 + 一个发布周期无 P0/P1 + e2e 已迁移 + 文档记录 + 单独 PR。
+- 旧页删除门禁：parity 全绿 + e2e 已迁移 + 文档记录 + 单独 PR（**周期/证据判据已由
+  `webui-v2-cutover-readiness.md` §5 取代**；本行原写「一个发布周期无 P0/P1」为早期草案）。
 - 自动化：`make web-test`（node --test，含 v2 纯函数）、`go test ./web/e2e -run TestV2Shell`、
   `internal/archcheck`（R10 资产登记 / R14 睡眠棘轮）。
 

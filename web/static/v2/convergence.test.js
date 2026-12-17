@@ -44,7 +44,7 @@ test('模板替换只在 dom.tp（视图不得再定义 tp/tpText/cacheTp）', (
   }
   assert.deepStrictEqual(bad, [], '这些文件仍自定义模板替换（应使用 dom.tp）:' + bad.join(','));
   // 共享脚本（v1+v2）保留唯一兜底，但必须优先委托 dom.tp
-  const cache = fs.readFileSync(path.join(DIR, '..', 'cache-pools.js'), 'utf8');
+  const cache = fs.readFileSync(path.join(DIR, '..', 'shared', 'cache-pools.js'), 'utf8');
   assert.match(cache, /if \(typeof window !== 'undefined' && window\.v2dom && window\.v2dom\.tp\)/,
     'cache-pools 必须优先委托 dom.tp（v1 页面才会走本地兜底）');
 });

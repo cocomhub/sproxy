@@ -46,7 +46,7 @@ function sclientCryptoBytesToHex(u8) {
 }
 
 var htmlEsc = (typeof window !== 'undefined' && window.sharedHtml)
-  ? window.sharedHtml.esc : require('./shared/html.js').esc;
+  ? window.sharedHtml.esc : require('./html.js').esc;
 
 // Node 单测导出（浏览器中这些函数本身是脚本级全局，无需该分支）。
 if (typeof module === 'object' && module.exports) {
@@ -65,7 +65,7 @@ if (typeof module === 'object' && module.exports) {
 
 // ---- 公开端点请求（无需签名；transport 可能已配置凭据，公开路由忽略 Authorization） ----
 function resolveCrypto() {
-  return (typeof sclientCrypto !== 'undefined') ? sclientCrypto : require('./sclient/crypto.js');
+  return (typeof sclientCrypto !== 'undefined') ? sclientCrypto : require('../sclient/crypto.js');
 }
 
 function resolveTransport() {
@@ -244,7 +244,7 @@ function loopbackRegisterOrigin(loc) {
 // 后续如何把凭据填回表单。
 function renderLoopbackHelpHtml(owner, loc) {
   const base = loopbackRegisterOrigin(loc);
-  const uiUrl = base + '/ui/';
+  const uiUrl = base + '/ui/v2/';
   const payload = JSON.stringify({ owner: String(owner || '') });
   // shell 单引号转义（payload 里可能有单引号），避免复制粘贴后命令被截断。
   const shPayload = payload.replace(/'/g, "'\\''");

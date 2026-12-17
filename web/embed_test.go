@@ -9,19 +9,19 @@ import (
 )
 
 func TestStaticFS_ContainsIndexHTML(t *testing.T) {
-	data, err := StaticFS.ReadFile("static/index.html")
+	data, err := StaticFS.ReadFile("static/v2/index.html")
 	if err != nil {
-		t.Fatalf("无法读取 static/index.html: %v", err)
+		t.Fatalf("无法读取 static/v2/index.html: %v", err)
 	}
 	if len(data) == 0 {
-		t.Error("static/index.html 为空")
+		t.Error("static/v2/index.html 为空")
 	}
 }
 
 func TestStaticFS_ContainsExpectedContent(t *testing.T) {
-	data, err := StaticFS.ReadFile("static/index.html")
+	data, err := StaticFS.ReadFile("static/v2/index.html")
 	if err != nil {
-		t.Fatalf("无法读取 static/index.html: %v", err)
+		t.Fatalf("无法读取 static/v2/index.html: %v", err)
 	}
 	content := string(data)
 	expectedSubstrings := []string{"<title", "<html", "<head", "<body"}

@@ -1,10 +1,10 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// shared/creds.js —— 旧版 Web UI 凭据存储契约（sessionStorage 键名）+ 读取。
+// shared/creds.js —— Web UI 凭据存储契约（sessionStorage 键名）+ 读取。
 //
-// 键名由 `web/static/app.js` 写入（登录/保存 AccessKey 时）；v2 复用同一契约，
-// 不复制密钥、不写新存储。旧页迁移时这些键名应保持兼容（见
+// 键名由 v2 写入（`v2/credentials-flow.js` 保存 AccessKey、`shared/login.js` 扫码登录时）；
+// sclient 复用同一契约，不复制密钥、不写新存储。这些键名跨版本保持兼容（见
 // docs/designs/2026-11-24-webui-modernization.md「前端复用与维护」）。
 'use strict';
 

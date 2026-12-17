@@ -7,10 +7,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-// videoPlayerModalHtml 依赖 appRender.escHtml（跨文件全局，app-render.js，SPDX 同源）：
-// 浏览器由 index.html script 顺序保证（app-render 先于 video-player 加载）；node 环境
-// 无浏览器全局，须先装载 app-render 挂到 globalThis.appRender，再 require 被测模块。
-globalThis.appRender = require('./app-render.js');
+// videoPlayerModalHtml 的转义走 shared/html.js（同层模块，node 下 require 直接解析）；
+// 浏览器由 shared/html.js 提供全局 sharedHtml（index.html script 顺序保证先于本文件）。
 
 const { videoPlayerUrl, videoPlayerModalHtml } = require('./video-player.js');
 

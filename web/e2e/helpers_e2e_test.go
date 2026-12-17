@@ -3,10 +3,9 @@
 
 package e2e
 
-// helpers_e2e_test.go 收录 PR-F2 交互式 Web UI E2E 的全部共享 helper（服务启动、
-// 定位/文本等待、dialog 处理、请求体解析、本地文件源、审计 seed、TOTP 算码、签名请求
-// 记录等）——各 helper 的职责与用法见其函数注释。helper 随使用它的任务增量引入（避免
-// 尚未被引用的包级函数触发 lint `unused`）。
+// helpers_e2e_test.go 收录交互式 Web UI E2E 的共享 helper（服务启动、定位/文本等待、
+// dialog 处理、上传 seed、TOTP 算码等）——各 helper 的职责与用法见其函数注释。helper 随
+// 使用它的任务增量引入（避免尚未被引用的包级函数触发 lint `unused`）。
 //
 // 无凭据前提与既有 testServer 完全一致（CredentialTTL=-1 → ring 空 +
 // AllowInsecureLoopback=true → loopback 兜底放行），保证既有用例语义不变。
@@ -16,7 +15,6 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,9 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,75 +139,10 @@ func testServerCfgWithHandlers(t *testing.T, mutate func(cfg *server.Config), op
 	}
 }
 
-// waitLoc 用 locator-based 等待替代已废弃的 Page.WaitForSelector（strict=false：
-// First() 取首个，等价旧 Page.WaitForSelector 的多匹配语义）。state 传 nil 表示
-// Playwright 默认（visible）。
-// expandCompletedGroup 展开「已完成」分组（`#transfer-body summary`）并等待它出现。
-//
-// 为什么要这个 helper（2026-12-04 修 flake）：调用点此前是
-//
-//	page.Evaluate(`_cloudTasks.push(...); switchTransferChannel('cloud_tasks')`)
-//	page.Locator("#transfer-body summary").First().Click()
-//
-// —— 注入后立刻点。若此刻**还有在途的 refreshCloudTasks** 把 `_cloudTasks` 覆盖回服务端
-// 空列表，或渲染尚未落到 DOM，`summary` 就永远不出现，Click 以 30s 超时失败
-// （CI 实测：TestCloudDownloadUnverifiedBadge 偶发 30s timeout，重跑即过）。
-//
-// 先**同步**调用 `renderTransferChannel()`（按当前内存数组重建 DOM，无网络），再等元素出现，
-// 把「注入 → 渲染 → 点击」三步的顺序固定下来。
-// stopCloudPollingAndWaitIdle 停掉 3s 轮询并等待在途请求落回（注入假数据前的**必要前置**）。
-//
-// 顺序必须是「先停轮询、再等归零」：
-//   - 若反过来（先等归零、再停轮询），两步之间隔着两次 Evaluate 往返（毫秒级），
-//     3s 的 tick 可能正好落在窗口里 ⇒ 新一轮 `refreshCloudTasks` 在途，
-//     它的 `.then` 会把 `_cloudTasks` 覆盖成服务端结果 ⇒ 注入的假任务被抹掉
-//     （实测 CI flake：`等待已完成分组 summary: … (transfer-body="暂无传输记录")`）。
-//   - 停掉轮询后就不会再有新请求，只需等最后一个在途请求结束。
-func stopCloudPollingAndWaitIdle(t *testing.T, page playwright.Page) {
-	t.Helper()
-	if _, err := page.Evaluate(`(() => { stopCloudPolling(); return true; })()`); err != nil {
-		t.Fatalf("stopCloudPolling: %v", err)
-	}
-	// **必须用裸标识符而不是 `window.` 前缀**（2026-12-13 修 CI flake）：
-	// `app.js` 里 `_cloudTasksInFlight` 是顶层 `let`（词法绑定，**不在 window 上**）⇒
-	// `window._cloudTasksInFlight` 恒为 undefined ⇒ 该等待**立即返回 true**，等于从未生效；
-	// 于是「注入后又被在途 refreshCloudTasks 覆盖」的竞态照旧发生（CI 上表现为
-	// `TestCloudDownloadIntegrityBadge` 等用例 30s 超时、body 仍是空态）。
-	const waitIdle = `(() => {
-	  const deadline = Date.now() + 5000;
-	  const tasksBusy = () => (typeof _cloudTasksInFlight !== 'undefined') ? _cloudTasksInFlight : false;
-	  const groupsBusy = () => (typeof _cloudGroupsInFlight !== 'undefined') ? _cloudGroupsInFlight : false;
-	  return new Promise((resolve) => {
-	    const tick = () => {
-	      if (!tasksBusy() && !groupsBusy()) { resolve(true); return; }
-	      if (Date.now() > deadline) { resolve(false); return; }
-	      setTimeout(tick, 50);
-	    };
-	    tick();
-	  });
-	})()`
-	if v, err := page.Evaluate(waitIdle); err != nil || v != true {
-		t.Fatalf("等待云任务/组在途请求归零失败: v=%v err=%v", v, err)
-	}
-}
-
-func expandCompletedGroup(t *testing.T, page playwright.Page) {
-	t.Helper()
-	if _, err := page.Evaluate(`(() => { if (typeof renderTransferChannel === 'function') { renderTransferChannel(); } return true; })()`); err != nil {
-		t.Fatalf("重渲染传输频道: %v", err)
-	}
-	const summarySel = "#transfer-body summary"
-	// 与 waitTextVisible 同口径：窗口下限 30s（CI 慢机 8s 不够，实测 flake）。
-	if err := waitLoc(page, summarySel, playwright.WaitForSelectorStateVisible, 30000); err != nil {
-		body, _ := page.Locator("#transfer-body").TextContent()
-		t.Fatalf("等待已完成分组 summary: %v (transfer-body=%q)", err, body)
-	}
-	if err := page.Locator(summarySel).First().Click(); err != nil {
-		t.Fatalf("展开已完成分组: %v", err)
-	}
-}
-
 // waitLoc 等待 selector 进入指定状态。
+//
+// 用 locator-based 等待替代已废弃的 Page.WaitForSelector（strict=false：First() 取首个，
+// 等价旧 Page.WaitForSelector 的多匹配语义）。state 传 nil 表示 Playwright 默认（visible）。
 //
 // **窗口统一走 e2eWindow（下限 30s）**：522 个调用点原先各写 3000~20000ms，CI 慢机上
 // 5s/8s 那批会偶发「元素还没渲染完就超时」——这正是本仓 UI e2e 最常见的一类 flake。
@@ -232,73 +163,6 @@ func respondDialogs(page playwright.Page, respond func(d playwright.Dialog)) {
 	page.OnDialog(func(d playwright.Dialog) { respond(d) })
 }
 
-// acceptDialog 对每个 dialog 一律 Accept（prompt 时写入 promptText）。
-func acceptDialog(page playwright.Page, promptText string) {
-	respondDialogs(page, func(d playwright.Dialog) { _ = d.Accept(promptText) })
-}
-
-// requestJSON 解析捕获到的请求体 JSON 到 v。
-func requestJSON(t *testing.T, req playwright.Request, v any) {
-	t.Helper()
-	b, err := req.PostDataBuffer()
-	if err != nil {
-		t.Fatalf("读取请求体: %v", err)
-	}
-	if err := json.Unmarshal(b, v); err != nil {
-		t.Fatalf("解析请求体 JSON: %v (body=%q)", err, string(b))
-	}
-}
-
-// signedRequestRecorder 记录页面发出的带 SproxySig v=2 签名头的外发请求。
-//
-// 判据用「任一带签名外发请求」而非固定 GET /api/files：一旦凭据生效，前端
-// effectiveMode() 可能切到隧道模式（POST /tunnel，内层请求被加密不可见），此时签名头
-// 挂在外层 /tunnel 上；无凭据/服务端关闭隧道时则是直连 GET /api/files。两者都是
-// 「凭据已参与请求签名」的等价证据。
-type signedRequestRecorder struct {
-	mu   sync.Mutex
-	urls []string
-}
-
-// recordSignedRequests 在 page 上安装常驻请求监听，返回记录器（须在触发动作前安装）。
-func recordSignedRequests(page playwright.Page) *signedRequestRecorder {
-	r := &signedRequestRecorder{}
-	page.OnRequest(func(req playwright.Request) {
-		if strings.HasPrefix(req.Headers()["authorization"], "SproxySig v=2 ") {
-			r.mu.Lock()
-			r.urls = append(r.urls, req.Method()+" "+req.URL())
-			r.mu.Unlock()
-		}
-	})
-	return r
-}
-
-// count 返回当前已记录的签名请求数。
-func (r *signedRequestRecorder) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.urls)
-}
-
-// waitIncrease 轮询直到签名请求数超过 baseline（≤timeout），返回最新一条描述；
-// 超时返回空串。
-func (r *signedRequestRecorder) waitIncrease(baseline int, timeoutMs float64) string {
-	// 非致命轮询（超时返回 ""，由调用方决定语义）
-	var last string
-	if !testutil.WaitForBool(e2eWindow(timeoutMs), func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if len(r.urls) > baseline {
-			last = r.urls[len(r.urls)-1]
-			return true
-		}
-		return false
-	}) {
-		return ""
-	}
-	return last
-}
-
 // totpCodeFromBase32 用 Go 侧 pkg/otp 对注册返回的 base32_secret（无 padding）算当前码。
 // 服务端固定 30s 窗口：算码后须在同一进程内立即用于登录（避免跨 30s 边界过期）。
 func totpCodeFromBase32(t *testing.T, secret string) string {
@@ -312,66 +176,6 @@ func totpCodeFromBase32(t *testing.T, secret string) string {
 		t.Fatalf("TOTP 算码: %v", err)
 	}
 	return code
-}
-
-// startFileSource 启动一个 127.0.0.1 的 httptest 文件源，返回可见 URL 与 cleanup。
-// 用于云下载 e2e（cloud_download_allow_private=true 才放行回环源）。
-func startFileSource(t *testing.T, name string, content []byte) (string, func()) {
-	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/"+name, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
-		_, _ = w.Write(content)
-	})
-	ts := httptest.NewServer(mux) // 默认 127.0.0.1
-	return ts.URL + "/" + name, ts.Close
-}
-
-// startStallingSource 启动一个「挂住不返回」的源：handler 阻塞到 stop() 被调用，
-// 使云任务停在 downloading 状态，供取消（cancel）用例断言。
-func startStallingSource(t *testing.T, name string) (string, func()) {
-	t.Helper()
-	done := make(chan struct{})
-	var once sync.Once
-	mux := http.NewServeMux()
-	mux.HandleFunc("/"+name, func(w http.ResponseWriter, r *http.Request) {
-		<-done // 直到 cleanup 才解除阻塞
-	})
-	ts := httptest.NewServer(mux)
-	return ts.URL + "/" + name, func() { once.Do(func() { close(done) }); ts.Close() }
-}
-
-// seedConfigUpdate 用真实 HTTP PUT /api/config 触发一条 config_update 审计事件
-// （config_api.go 无条件 RecordAudit）。返回状态码。loopback + 无凭据兜底放行。
-func seedConfigUpdate(t *testing.T, baseURL string) int {
-	t.Helper()
-	body := strings.NewReader(`{"log_level":"info"}`)
-	req, err := http.NewRequest(http.MethodPut, baseURL+"/api/config", body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("seed config update: %v", err)
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode
-}
-
-// waitToastSuccess 轮询 #toast 文本包含 want（≤timeoutMs），并断言其样式类含
-// toast-success——证明前端走的是成功分支（而非「服务端成功却弹错误 toast」）。
-// showToast 3s 后仅移除 show 类（opacity），textContent/class 保留，断言稳定。
-func waitToastSuccess(t *testing.T, page playwright.Page, want string, timeoutMs float64) {
-	t.Helper()
-	waitTextVisible(t, page, "#toast", want, timeoutMs)
-	cls, err := page.Locator("#toast").GetAttribute("class")
-	if err != nil {
-		t.Fatalf("读取 #toast class: %v", err)
-	}
-	if !strings.Contains(cls, "toast-success") {
-		t.Fatalf("#toast class = %q, want 含 toast-success（成功分支未生效）", cls)
-	}
 }
 
 // e2eTimeout 是 Playwright **动作级**超时（Click/Fill/Goto 等 `Timeout:` 字段）的统一取值。
@@ -393,16 +197,6 @@ func e2eTimeout() *float64 {
 // 最常见的一类 flake；各调用点自带数字则必然漂移（此前 helper 与用例各写一份）。
 func e2eWindow(timeoutMs float64) time.Duration {
 	return max(time.Duration(timeoutMs)*time.Millisecond, 30*time.Second)
-}
-
-// waitTextGone 轮询 sel 容器的 InnerText，直到不再包含 want（≤timeout）。
-// 用于断言删除/重命名/切目录后的行消失（避免只断元素存在）。
-func waitTextGone(t *testing.T, page playwright.Page, sel, want string, timeoutMs float64) {
-	t.Helper()
-	testutil.WaitFor(t, e2eWindow(timeoutMs), func() bool {
-		txt, err := page.Locator(sel).InnerText()
-		return err == nil && !strings.Contains(txt, want)
-	}, "文本应消失")
 }
 
 // waitTextVisible 等待 sel 的可见文本包含 want（**窗口下限 30s**，见 pollTextVisible）。
@@ -432,55 +226,6 @@ func pollTextVisible(t *testing.T, page playwright.Page, sel, want string, timeo
 	}, func() string { return failPrefix + "，最后观测: " + last })
 }
 
-// testServerAdmin 与 testServer 相同，但无认证回环兜底的 Principal 角色为 **admin**。
-// 用途：审计读面是 admin-only（M1-11），审计面板类 e2e（导出/筛选）必须以管理员身份跑，
-// 否则 GET /api/audit 返回 403、面板不渲染（这正是 M1-11 后既有 UI e2e 变红的原因）。
-func testServerAdmin(t *testing.T) (string, *server.Config, func()) {
-	t.Helper()
-	url, _, cfg, cleanup := testServerCfgWithHandlers(t, nil, func(o *server.RegisterRoutesOpts) {
-		o.InsecureLoopbackRole = "admin"
-	})
-	return url, cfg, cleanup
-}
-
-// seedUploadWithMeta 上传带 X-File-Meta-Extra 头的文件（与 seedUploadMultipart 同路径，
-// 仅多一个 meta 头；raw JSON 即可，服务端 parseMetaExtraHeader 两解 base64/raw）。
-func seedUploadWithMeta(t *testing.T, baseURL, filename string, content []byte, metaJSON string) (int, string) {
-	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	fw, err := mw.CreateFormFile("file", filename)
-	if err != nil {
-		t.Fatalf("create form file: %v", err)
-	}
-	if _, werr := fw.Write(content); werr != nil {
-		t.Fatalf("write file body: %v", werr)
-	}
-	if cerr := mw.Close(); cerr != nil {
-		t.Fatalf("close multipart: %v", cerr)
-	}
-	sum := sha256.Sum256(content)
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/upload", &buf)
-	if err != nil {
-		t.Fatalf("build upload request: %v", err)
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("X-File-Checksum", hex.EncodeToString(sum[:]))
-	if metaJSON != "" {
-		req.Header.Set("X-File-Meta-Extra", metaJSON)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("seed upload request: %v", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read upload response: %v", err)
-	}
-	return resp.StatusCode, string(body)
-}
-
 // clickBatchAction 点击文件页的批量操作按钮。
 //
 // 窄屏（≤760px）下这些按钮收在 `#v2-more-actions` 折叠菜单里（首屏高度优化，体验审计 A4）；
@@ -502,11 +247,29 @@ func clickBatchAction(page playwright.Page, selector string) error {
 	return page.Locator(selector).Click()
 }
 
-// consoleSectionClick 通过**真实用户入口**切控制台分区：点「分区 ▾」→ 在浮层里点目标分区。
-//
-// 背景（2026-12-03 交互重构）：分区栏由「190px 常驻左栏」改为**默认收起的浮层**，
-// 直接 `Locator("[data-cs=x]").Click()` 会因元素不可见而超时。所有用例都必须走这条真实
-// 路径（而不是 JS `.click()` 绕过可见性）——否则「面板打不开」这类缺陷不会被任何用例发现。
+// postJSON 发一个 JSON POST 并返回状态码与响应体（e2e 内联 helper）。
+func postJSON(t *testing.T, url string, payload []byte) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// sha256HexBytes 返回 SHA-256 hex（delete checksum）。
+func sha256HexBytes(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
 // paneRoute 返回某控制台/系统分区所属的顶层路由（2026-12-07 IA 重构：控制台 / 系统 两域）。
 func paneRoute(pane string) string {
 	switch pane {
@@ -520,6 +283,11 @@ func paneRoute(pane string) string {
 	}
 }
 
+// consoleSectionClick 通过**真实用户入口**切控制台分区：点「分区 ▾」→ 在浮层里点目标分区。
+//
+// 背景（2026-12-03 交互重构）：分区栏由「190px 常驻左栏」改为**默认收起的浮层**，
+// 直接 `Locator("[data-cs=x]").Click()` 会因元素不可见而超时。所有用例都必须走这条真实
+// 路径（而不是 JS `.click()` 绕过可见性）——否则「面板打不开」这类缺陷不会被任何用例发现。
 func consoleSectionClick(page playwright.Page, section string) error {
 	// 两域左栏（2026-12-07 重构）：控制台（概览/任务/分享/事项）与系统（卷/缓存池/Mesh/Hub/巡检/审计/接入/配置/通知）。
 	systemSections := map[string]bool{

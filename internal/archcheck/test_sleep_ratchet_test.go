@@ -31,7 +31,6 @@ import (
 )
 
 // testSleepTotalBudget 是全仓测试文件里 `time.Sleep(` 的出现次数上限（冻结值，只减不增）。
-// 2026-09-18 +1：owner_login_e2e_test.go 结果区条件轮询（Playwright 等待必需，已登记文件预算）。
 // 2026-09-25 +1：cmd/sproxy/graceful_restart_unix_test.go fd helper 子进程 accept 轮询
 // （10s 有界；子进程启动/调度不可条件化，已登记文件预算）。
 // 2026-09-25 +1：test/e2e_cli_upgrade_test.go ETXTBSY 重试间隔（10×100ms 有界；
@@ -63,11 +62,9 @@ var testSleepBudgets = map[string]int{
 	"pkg/server/notify/center_test.go":   4,
 	"pkg/tunnel/hub/ext/kad/kad_test.go": 1,
 	"test/e2e_restart_cloud_test.go":     1, // 慢速源站节流（模拟弱网以制造「下载中断」窗口；无可条件化替代）
-	"web/e2e/notify_panel_test.go":       1,
 	"pkg/server/metrics_test.go":         2,
 	// staging 配额排队/超时/ctx 取消用例需定时释放或取消（无事件可轮询）；边界时序语义。
 	"pkg/quota/staging_tracker_test.go":                   2,
-	"web/e2e/trash_view_e2e_test.go":                      1,
 	"pkg/tunnel/hub/federation_test.go":                   2,
 	"pkg/tunnel/hub/signaling_client_test.go":             1,
 	"pkg/tunnel/mesh/mesh_test.go":                        4,
@@ -90,7 +87,6 @@ var testSleepBudgets = map[string]int{
 	"test/chaos/node.go":                                  1, // waitReady 就绪轮询 200ms（条件轮询替代）
 	"pkg/server/clustercoord/cluster_index_sync_test.go":  1, // 负例断言（旧 rev 不得触发 reload）需有界等待窗口；其余 3 处已改 testutil.WaitForBool（2026-11-11）
 	"pkg/server/event_index_bridge_test.go":               3, // 桥接条件轮询 50ms + 非文件事件负例 200ms + owner 可见性等待 20ms（事件驱动失效无固定等待替代）
-	"web/e2e/owner_login_e2e_test.go":                     1, // 结果区条件轮询 200ms 间隔（Playwright 等待必需）
 }
 
 // sleepRatchetSelfPath 是本门禁自身（相对仓库根）：它的注释与自检夹具里必然出现 `time.Sleep(`

@@ -245,7 +245,7 @@ func main() {
 		return
 	}
 	fmt.Println("=== 1. 公开面 / 未认证面")
-	for _, p := range []string{"/healthz", "/version", "/metrics", "/ui/"} {
+	for _, p := range []string{"/healthz", "/version", "/metrics", "/ui/v2/"} {
 		call("public "+p, http.MethodGet, p, nil, nil)
 	}
 	// 未认证（无签名）必须 401，不能是 500。
