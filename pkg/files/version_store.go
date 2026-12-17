@@ -21,6 +21,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -790,7 +791,7 @@ func walkVersionDirRels(dir, rel string, out *[]string) error {
 		if !e.IsDir() {
 			continue
 		}
-		if err := walkVersionDirRels(filepath.Join(dir, e.Name()), joinRel(rel, e.Name()), out); err != nil {
+		if err := walkVersionDirRels(filepath.Join(dir, e.Name()), path.Join(rel, e.Name()), out); err != nil {
 			return err
 		}
 	}
@@ -805,12 +806,4 @@ func hasRegularFile(entries []os.DirEntry) bool {
 		}
 	}
 	return false
-}
-
-// joinRel 以 '/' 连接父 rel 与子项名（rel 为空时节段只有子项名）。
-func joinRel(rel, name string) string {
-	if rel == "" {
-		return name
-	}
-	return rel + "/" + name
 }
