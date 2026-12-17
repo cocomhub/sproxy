@@ -112,10 +112,9 @@ func TestAutoRegister_CAFile_TLSHub(t *testing.T) {
 		t.Fatalf("AutoRegister(CAFile) 应成功（红灯: %v）", err)
 	}
 	t.Cleanup(func() { _ = reg.Closer() })
-	info, ok := rt.LookupInfo(hub.NodeID(reg.TempNode))
-	if !ok {
-		t.Fatalf("temp node %q 未注册", reg.TempNode)
-	}
+	// 有界等待入表（hub 先回发 REG_OK、再入表，见 waitNodeInRouteTable 说明）；
+	// 直接 LookupInfo 会在 CI 负载下抖动成「未注册」。
+	info := waitNodeInRouteTable(t, rt, hub.NodeID(reg.TempNode))
 	if info.Secret == "" {
 		t.Fatal("per-node secret 应为空下发")
 	}
