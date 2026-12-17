@@ -157,6 +157,100 @@ func TestGCExpiredVersions_MaxVersions(t *testing.T) {
 	}
 }
 
+// TestVersionDirs_EnumeratesNestedRel 锁定：版本桶是**分层嵌套**布局（`version/<rel>/<id>`，
+// rel 可含 '/'），整仓 GC 的目录枚举必须递归到子目录内文件的版本目录——只列顶层会把它们
+// 整片漏掉，使保留期 GC 对子目录文件永不收敛（版本无限累积）。纯容器目录（仅含子目录，
+// 如 `version/dir` 只装着 `dir/f.txt` 的版本目录）不是版本目录，不得入列。
+func TestVersionDirs_EnumeratesNestedRel(t *testing.T) {
+	// 并行化：本测试不依赖 t.Setenv/全局可变状态。
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.versioningEnabled = true
+	env.rebuild()
+
+	writeVersionFileAt(t, env, "alice", "f.txt", retentionVersionID(time.Minute), "top")
+	writeVersionFileAt(t, env, "alice", "dir/f.txt", retentionVersionID(time.Minute), "nested")
+
+	got := map[string]bool{}
+	for _, d := range env.svc.VersionDirs("alice") {
+		got[d.Rel] = true
+	}
+	if !got["f.txt"] {
+		t.Fatalf("应枚举顶层文件版本目录 f.txt, got %+v", got)
+	}
+	if !got["dir/f.txt"] {
+		t.Fatalf("应递归枚举嵌套文件版本目录 dir/f.txt, got %+v", got)
+	}
+	if got["dir"] {
+		t.Fatalf("纯容器目录 dir 不是版本目录，不应入列, got %+v", got)
+	}
+}
+
+// TestGCExpiredVersions_NestedRel 锁定：整仓保留期 GC（VersionDirs → GCExpiredVersions）必须
+// 触达子目录内文件的版本目录——过期版本被删、保留期内保留；且不得把中间容器目录名当成
+// 「非法条目」而试图删除上级目录。
+func TestGCExpiredVersions_NestedRel(t *testing.T) {
+	// 并行化：本测试不依赖 t.Setenv/全局可变状态。
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.versioningEnabled = true
+	env.versioningMaxVersions = 0
+	env.versioningRetention = time.Hour
+	env.rebuild()
+
+	old := retentionVersionID(3 * time.Hour)
+	fresh := retentionVersionID(30 * time.Minute)
+	writeVersionFileAt(t, env, "alice", "dir/f.txt", old, "old")
+	writeVersionFileAt(t, env, "alice", "dir/f.txt", fresh, "fresh")
+
+	// 复刻装配层整仓 GC：VersionDirs 枚举 → 逐 rel GCExpiredVersions。
+	for _, d := range env.svc.VersionDirs("alice") {
+		env.svc.GCExpiredVersions("alice", d.Rel)
+	}
+
+	entries, err := env.svc.CollectVersionEntries("alice", "dir/f.txt")
+	if err != nil {
+		t.Fatalf("CollectVersionEntries: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("嵌套文件保留期清理后应只剩 1 个版本, got %d（全部: %+v）", len(entries), entries)
+	}
+	if entries[0].VersionID != fresh {
+		t.Fatalf("保留的应是保留期内版本 %d, got %d", fresh, entries[0].VersionID)
+	}
+}
+
+// TestGCExpiredVersions_MaxVersionsIgnoresSubdir 锁定：当同一 owner 下既有文件 `a` 又有
+// 子目录文件 `a/b` 时，`version/a` 会同时含 `a` 的版本文件与更深层容器子目录 `b`——上限
+// 截断**只能**数 `a` 的版本文件，容器子目录不得挤占 max_versions 名额（否则会多删一个真实
+// 版本；`a` 恰有 max_versions 个版本时甚至删掉唯一/最新版本）。
+func TestGCExpiredVersions_MaxVersionsIgnoresSubdir(t *testing.T) {
+	// 并行化：本测试不依赖 t.Setenv/全局可变状态。
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.versioningEnabled = true
+	env.versioningMaxVersions = 2
+	env.versioningRetention = 0
+	env.rebuild()
+
+	v1 := retentionVersionID(2 * time.Hour)
+	v2 := retentionVersionID(time.Hour)
+	writeVersionFileAt(t, env, "alice", "a", v1, "v1")
+	writeVersionFileAt(t, env, "alice", "a", v2, "v2")
+	// 更深层文件 a/b 的版本目录 = version/a/b/（容器子目录，不应计入 a 的上限）。
+	writeVersionFileAt(t, env, "alice", "a/b", retentionVersionID(30*time.Minute), "b")
+
+	env.svc.cleanupOldVersions("a", env.tenantFor("alice"), "alice")
+
+	entries, err := env.svc.CollectVersionEntries("alice", "a")
+	if err != nil {
+		t.Fatalf("CollectVersionEntries: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("max_versions=2 且 a 恰有 2 个版本时不应删除, got %d（子目录不得计入上限）", len(entries))
+	}
+}
+
 // TestGCExpiredVersions_Both 保留期 + 上限同时生效：先按保留期删，再按上限截断。
 func TestGCExpiredVersions_Both(t *testing.T) {
 	// 并行化：本测试不依赖 t.Setenv/全局可变状态。

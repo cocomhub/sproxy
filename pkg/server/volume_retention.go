@@ -121,12 +121,15 @@ func (h *Handlers) retentionCleanVersions(v volume.Volume, now time.Time, log *s
 
 // retentionCleanVersionsOwner 遍历单个 owner 的 version 桶目录，逐 rel 做保留期清理。
 func (h *Handlers) retentionCleanVersionsOwner(root *storage.Root, v volume.Volume, owner string, now time.Time, log *slog.Logger) {
-	// 版本目录 <卷根>/<owner>/version/ 下每个子目录是一个 rel。
+	// 版本目录 <卷根>/<owner>/version/ 下的每个**真实版本目录**是一个 rel。版本桶是分层嵌套
+	// 布局（version/<rel>/<id>，rel 可含 '/'）⇒ 必须**递归**枚举：只列顶层会把子目录内文件
+	// 的版本整片漏掉（保留期 GC 对其永不收敛）。枚举语义与整仓 GC（files.VersionDirs）同源，
+	// 共用 files.VersionDirRels 单一实现。
 	verAbs, ok := root.Abs(owner + "/version")
 	if !ok {
 		return
 	}
-	entries, err := os.ReadDir(verAbs)
+	rels, err := files.VersionDirRels(verAbs)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return
@@ -134,11 +137,7 @@ func (h *Handlers) retentionCleanVersionsOwner(root *storage.Root, v volume.Volu
 		log.Warn("卷级 retention：读取版本桶失败", "volume", v.Name, "owner", owner, "error", err)
 		return
 	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		rel := e.Name()
+	for _, rel := range rels {
 		if err := h.retentionCleanVersionsRel(v, owner, rel, now, log); err != nil {
 			log.Warn("卷级 retention：清理版本目录失败（尽力而为）",
 				"volume", v.Name, "owner", owner, "rel", rel, "error", err)

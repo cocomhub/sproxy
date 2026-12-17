@@ -334,6 +334,34 @@ func assertRetentionPassGCResults(t *testing.T, h *Handlers, tntMain, disk2Tnt *
 	}
 }
 
+// TestVolumeRetention_NestedRel 卷级 retention 必须**递归**触达子目录内文件的版本目录
+// （version/<rel>/<id>，rel 可含 '/'）：过期版本删除、保留期内保留。
+func TestVolumeRetention_NestedRel(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes[0].Retention = VolumeRetentionConfig{VersionTTL: time.Hour, GCInterval: time.Minute}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	h := retentionTestHandlers(t, cfg, "", nil)
+	tnt := h.tenantFor("alice")
+	if tnt == nil || tnt.Root() == nil {
+		t.Fatal("alice 默认卷租户不可用")
+	}
+	seedVersionEntry(t, tnt, "dir/f.txt", 3*time.Hour)    // 过期
+	seedVersionEntry(t, tnt, "dir/f.txt", 30*time.Minute) // 保留期内
+
+	if got := countVersionEntries(t, tnt, "dir/f.txt"); got != 2 {
+		t.Fatalf("前置 dir/f.txt 版本数=%d want 2", got)
+	}
+	h.volumeRetentionPassFor("", "default")
+
+	if got := countVersionEntries(t, tnt, "dir/f.txt"); got != 1 {
+		t.Fatalf("卷级 retention 后嵌套文件版本数=%d want 1（过期已清、保留期内保留）", got)
+	}
+}
+
 // TestVolumeRetention_Disabled_NoGoroutine 全零 retention：不启动周期 goroutine、
 // pass 无副作用（零回归）。
 func TestVolumeRetention_Disabled_NoGoroutine(t *testing.T) {

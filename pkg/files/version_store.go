@@ -21,6 +21,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -380,6 +382,11 @@ func (s *Service) cleanupOldVersions(userRel string, tnt *storage.Tenant, owner 
 
 // readVersionDirEntries 读取版本目录项（边界说明见 cleanupOldVersions：Abs 派生后由
 // os.ReadDir 直接访问，不经 os.Root 防护；verDir 由租户派生，非攻击者可控）。
+//
+// **只返回常规文件**：版本目录项恒为版本 blob（`<id>` 文件）；子目录属于**更深层 rel** 的
+// 版本目录（分层嵌套布局 `version/<rel>/<id>`，rel 可含 '/'，故 `version/<rel>` 下可同时
+// 存在更深的子目录），不是本目录的版本项——纳入会被当作「非法条目」误判（尝试删除上级
+// 目录）并挤占 max_versions 名额。更深的版本由各自的 rel 单独清理（见 VersionDirs 递归枚举）。
 func (s *Service) readVersionDirEntries(root *storage.Root, verDir string) ([]os.DirEntry, bool) {
 	abs, ok := root.Abs(verDir)
 	if !ok {
@@ -389,7 +396,14 @@ func (s *Service) readVersionDirEntries(root *storage.Root, verDir string) ([]os
 	if err != nil {
 		return nil, false
 	}
-	return entries, true
+	files := entries[:0]
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		files = append(files, e)
+	}
+	return files, true
 }
 
 // versionEntryIDLess 按版本 ID 数值序比较两个目录项名（ParseInt 失败项排后）。
@@ -698,8 +712,13 @@ type VersionDir struct {
 }
 
 // VersionDirs 返回 owner 视图各卷中**存在** version/<rel> 目录的全部 rel 列表（跨卷同 rel
-// 只报一次）。实现：先取默认卷租户的 version 桶根，ReadDir 每个子目录项（即各 rel），对每个
-// rel 用 versionDirLocations 确认跨卷存在性并入列。供装配层整仓周期 GC 枚举。
+// 只报一次）。实现：先取默认卷租户的 version 桶根，**递归**枚举其下每个真实版本目录的 rel，
+// 对每个 rel 用 versionDirLocations 确认跨卷存在性并入列。供装配层整仓周期 GC 枚举。
+//
+// **为何递归**：版本桶是分层嵌套布局（`version/<rel>/<id>`，rel 为相对 user 桶的文件路径，
+// 可含 '/'，见 SaveVersion 的 `FeatureRel("version", userRel)`）。故「version 桶顶层条目名」
+// 只是 rel 的**第一段**——只列顶层会把子目录内文件的版本目录整片漏掉，使保留期 GC 对其
+// 永不收敛（版本无限累积）。递归枚举由 VersionDirRels 完成（纯容器目录不入列）。
 func (s *Service) VersionDirs(owner string) []VersionDir {
 	owner = normalizeOwner(owner)
 	baseTnt := s.rt.tenantOf(owner)
@@ -714,7 +733,7 @@ func (s *Service) VersionDirs(owner string) []VersionDir {
 	if !ok {
 		return nil
 	}
-	entries, err := os.ReadDir(abs)
+	rels, err := VersionDirRels(abs)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -723,11 +742,7 @@ func (s *Service) VersionDirs(owner string) []VersionDir {
 		return nil
 	}
 	var out []VersionDir
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		rel := e.Name()
+	for _, rel := range rels {
 		// 跨卷存在性：至少一个卷有 version/<rel> 目录才入列（默认卷必在视图内，
 		// 故此处取第一个存在的卷位置即可）。
 		if locs := s.versionDirLocations(owner, rel); len(locs) > 0 {
@@ -735,4 +750,60 @@ func (s *Service) VersionDirs(owner string) []VersionDir {
 		}
 	}
 	return out
+}
+
+// VersionDirRels 递归枚举版本桶（abs = <租户根>/version 的绝对路径）下每个**真实版本目录**
+// 相对桶根的路径（rel，可含 '/'，如 "dir/f.txt"）。
+//
+// 判定「真实版本目录」＝该目录**直接**含至少一个非目录条目（版本 blob 恒为文件，见
+// readVersionDirEntries）。纯容器目录（只含子目录，即更深层 rel 的中间层，如
+// `version/dir` 只装着 `dir/f.txt` 的版本目录）不是版本目录，不入列。损坏的历史条目
+// （非正/巨值 ID）仍是常规文件 ⇒ 所在目录照常入列，由保留期清理收口。
+//
+// 容错：桶根不可读时返回错误（调用方判定不存在/权限）；**子目录**不可读（权限/并发竞态）
+// 只跳过该子树，不阻断整仓 GC。
+//
+// 导出理由：整仓 GC（`VersionDirs`）与卷级 retention（`pkg/server`）都需要「递归枚举版本
+// 目录」——单一实现，避免两处语义漂移（此前两处各自「只列顶层」，对分层嵌套布局同时失效）。
+func VersionDirRels(abs string) ([]string, error) {
+	var out []string
+	if err := walkVersionDirRels(abs, "", &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// walkVersionDirRels 递归枚举 dir（对应相对桶根的 rel）下的真实版本目录，追加到 out。
+// rel=="" 表示桶根：其不可读即返回错误（调用方判定不存在/权限）；更深层子目录不可读
+// （权限/并发竞态）只跳过该子树，不阻断整仓 GC（返回 nil）。
+func walkVersionDirRels(dir, rel string, out *[]string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if rel == "" {
+			return err
+		}
+		return nil
+	}
+	if rel != "" && hasRegularFile(entries) {
+		*out = append(*out, rel)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if err := walkVersionDirRels(filepath.Join(dir, e.Name()), path.Join(rel, e.Name()), out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hasRegularFile 报告目录项中是否存在**非目录**条目（版本 blob 恒为文件）。
+func hasRegularFile(entries []os.DirEntry) bool {
+	for _, e := range entries {
+		if !e.IsDir() {
+			return true
+		}
+	}
+	return false
 }
