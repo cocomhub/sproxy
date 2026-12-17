@@ -295,7 +295,7 @@ e2e 的高耗时里，**约一半是"用例写法带来的固定等待"**，不�
 | 用例 | 改前 | 其中固定等待 |
 | --- | --- | --- |
 | `TestV2Shell_RouteThemeAndEntry` | 39.0s | — |
-| `TestEvents_AutoRefreshAfterDelete` | 30.4s | — |
+| `TestEvents_AutoRefreshAfterDelete`（旧页用例，已随旧页删除） | 30.4s | — |
 | `TestV2I18n_NoChineseAnywhereInEnglish` | 29.4s | **28.8s** |
 | `TestV2I18n_ChromeFullyTranslatedAndReversible` | 22.6s | **23.2s（超总时长 = 全在等）** |
 
@@ -362,7 +362,7 @@ access =67/64  mesh=65/67     hub=65/3020(见下)  shares=65/68
    实测放开到全并行会直接 panic（`registry: 后端类型 "secretdata" 的静态 schema 重复登记`）
    ——多个用例各自注册同一个全局后端类型。这是**真实的设计约束**，不是遗留懒惰，
    故本轮不动；要提速需先把「per-test 后端类型名」或「注册表分实例」做进 `pkg/volume/registry`。
-3. `TestV2Shell_RouteThemeAndEntry` 41.8s / `TestEvents_AutoRefreshAfterDelete` 30.7s
+3. `TestV2Shell_RouteThemeAndEntry` 41.8s / `TestEvents_AutoRefreshAfterDelete` 30.7s（旧页用例，已随旧页删除）
    是**真实交互 + 多次页面导航**（前者 100+ 断言一条长链路），未发现固定等待，本轮不动。
 
 ### 8.6 通用教训

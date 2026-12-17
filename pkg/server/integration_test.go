@@ -930,8 +930,8 @@ func TestRedirectRoot(t *testing.T) {
 	if resp.StatusCode != http.StatusMovedPermanently {
 		t.Fatalf("expected 301, got %d", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/ui/" {
-		t.Fatalf("expected Location=/ui/, got %q", loc)
+	if loc := resp.Header.Get("Location"); loc != "/ui/v2/" {
+		t.Fatalf("expected Location=/ui/v2/, got %q", loc)
 	}
 }
 

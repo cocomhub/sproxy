@@ -7,10 +7,10 @@ const assert = require('node:assert');
 const m = require('./config-console.js');
 
 test('diffConfig：只保留变化的可写字段', () => {
-  const orig = { log_level: 'info', max_upload_bytes: 100, web_tunnel: false, addr: ':1' };
-  assert.deepStrictEqual(m.diffConfig(orig, { log_level: 'info', max_upload_bytes: 100, web_tunnel: false }), {});
-  assert.deepStrictEqual(m.diffConfig(orig, { log_level: 'debug', max_upload_bytes: 200, web_tunnel: true }),
-    { log_level: 'debug', max_upload_bytes: 200, web_tunnel: true });
+  const orig = { log_level: 'info', max_upload_bytes: 100, rate_limit_window: '1m', addr: ':1' };
+  assert.deepStrictEqual(m.diffConfig(orig, { log_level: 'info', max_upload_bytes: 100, rate_limit_window: '1m' }), {});
+  assert.deepStrictEqual(m.diffConfig(orig, { log_level: 'debug', max_upload_bytes: 200, rate_limit_window: '2m' }),
+    { log_level: 'debug', max_upload_bytes: 200, rate_limit_window: '2m' });
   assert.deepStrictEqual(m.diffConfig(orig, { addr: ':2' }), {});
 });
 

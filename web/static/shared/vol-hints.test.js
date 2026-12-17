@@ -25,20 +25,15 @@ test('disabledVolumeTip：未知/空原因不编造建议', () => {
   assert.equal(disabledVolumeTip(undefined), '');
 });
 
-test('两个 UI 共用同一实现（源码契约）', () => {
+test('v2 控制台复用共享实现（源码契约）', () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const oldUi = fs.readFileSync(path.join(__dirname, 'user-volumes.js'), 'utf8');
-  const v2 = fs.readFileSync(path.join(__dirname, 'v2', 'console.js'), 'utf8');
-  // 老 UI 的 resolveTip 必须委托共享模块（不得自带规则）。
-  assert.match(oldUi, /volHints\.disabledVolumeTip|require\('\.\/vol-hints\.js'\)/, '老 UI 必须复用 volHints');
-  // v2 也必须用共享模块（此前只显示原始 reason）。
+  const v2 = fs.readFileSync(path.join(__dirname, '..', 'v2', 'console.js'), 'utf8');
+  // v2 必须用共享模块（此前只显示原始 reason），不得自带规则。
   assert.match(v2, /volHints\.disabledVolumeTip/, 'v2 必须复用 volHints');
-  // 两个页面都必须加载该脚本。
-  const v1Html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  const v2Html = fs.readFileSync(path.join(__dirname, 'v2', 'index.html'), 'utf8');
-  assert.match(v1Html, /vol-hints\.js/, '老 UI 页面必须加载 vol-hints.js');
-  assert.match(v2Html, /\.\.\/vol-hints\.js/, 'v2 页面必须加载 vol-hints.js');
+  // v2 页面必须加载该脚本。
+  const v2Html = fs.readFileSync(path.join(__dirname, '..', 'v2', 'index.html'), 'utf8');
+  assert.match(v2Html, /\.\.\/shared\/vol-hints\.js/, 'v2 页面必须加载 vol-hints.js');
 });
 
 test('deleteUserVolumeConfirmMessage：文案必须与服务端语义一致', () => {
@@ -51,14 +46,12 @@ test('deleteUserVolumeConfirmMessage：文案必须与服务端语义一致', ()
   assert.match(msg, /解除封印/);
 });
 
-test('两个 UI 的删除确认都走共享文案（源码契约）', () => {
+test('v2 删除确认走共享文案（源码契约）', () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const v2 = fs.readFileSync(path.join(__dirname, 'v2', 'volumes-console.js'), 'utf8');
-  const v1 = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const v2 = fs.readFileSync(path.join(__dirname, '..', 'v2', 'volumes-console.js'), 'utf8');
   // 必须断言**调用点**（`typeof x.y === 'function'` 的类型检查不算使用）。
   assert.match(v2, /\?\s*volHints\.deleteUserVolumeConfirmMessage\(name\)/, 'v2 必须真的调用共享文案');
-  assert.match(v1, /volHints\.deleteUserVolumeConfirmMessage\(name\)/, 'v1 必须真的调用共享文案');
   // 旧错误文案不得**作为提示使用**（注释里引用说明不算）。
   assert.doesNotMatch(v2, /message:\s*'[^']*会一并移除/, 'v2 旧文案必须删除');
 });

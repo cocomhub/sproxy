@@ -576,8 +576,8 @@ type Conn interface {
 `RegisterRoutes` 在 `cmd/sproxy/root.go` 中挂到 `http.NewServeMux`。支持两层认证：主 mux 走 SproxySig 请求签名（`authMiddleware`，凭据 Ring 非空时启用；`api_keys` 仍走独立 Bearer 多用户模式），`localMux` 走隧道密钥（`POST /tunnel` 内部路由时跳过认证）。
 
 ### 基础
-- `GET /` — 301 重定向到 `/ui/`
-- `GET /ui/` — 嵌入式 Web UI 静态文件（CSP: default-src 'self'）
+- `GET /` — 301 重定向到 `/ui/v2/`
+- `GET /ui/` — 嵌入式 Web UI 静态文件（CSP: default-src 'self'）；`GET /ui/{$}`（精确 `/ui/`）301 到 `/ui/v2/`
 - `GET /healthz` — 文本 `OK`
 - `GET /version` — 文本 `Version: x\nBuildAt: y`
 - `GET /metrics` — Prometheus 风格的 metrics

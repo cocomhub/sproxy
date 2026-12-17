@@ -3,8 +3,8 @@
 
 // csv_wiring_gate.test.js —— 门禁：导出的字段转义必须走 `shared/csv.js`（唯一实现）。
 //
-// 为什么（2026-12-05）：仓里原有**三份**导出实现，各漏了不同的东西：
-//   · `web/static/issues.js`（v1）：有条件加引号，**不防公式注入**；
+// 为什么（2026-12-05）：仓里原有**三份**导出实现，各漏了不同的东西（其中 v1 `web/static/issues.js`
+// 的实现已随旧页移除）：
 //   · `v2/console.js#exportIssues`：总是加引号，**不防公式注入**；
 //   · `v2/console.js#exportTasks`：**完全没转义**（文件名含 TAB/换行 ⇒ 整表错列/错行）。
 // 单测只能守住 `shared/csv.js` 自身的语义；**有没有被用上**必须靠本门禁（否则回退成裸插也不会红）。
@@ -15,7 +15,6 @@ const path = require('node:path');
 const test = require('node:test');
 
 const V2 = path.join(__dirname);
-const WEB = path.join(__dirname, '..');
 
 const read = (p) => fs.readFileSync(p, 'utf8');
 
@@ -38,14 +37,6 @@ test('v2 任务导出（TSV）逐字段 tsvCell', () => {
   assert.equal(hits, 2, '表头与每行都必须逐字段转义（实际 ' + hits + ' 处）');
 });
 
-test('v1 事项导出（CSV）走 sharedCsv.cell', () => {
-  const src = read(path.join(WEB, 'issues.js'));
-  assert.match(src, /window\.sharedCsv\.cell\(v\)/, '优先委托 sharedCsv');
-  // 回退分支也必须做公式防护（否则加载顺序异常时又裸插）。
-  assert.match(src, /first === '=' \|\| first === '\+'/, '回退分支必须有公式触发字符检查');
-});
-
-test('两个页面都必须加载 shared/csv.js（否则导出按钮点了没反应）', () => {
+test('v2 页面必须加载 shared/csv.js（否则导出按钮点了没反应）', () => {
   assert.match(read(path.join(V2, 'index.html')), /<script src="\.\.\/shared\/csv\.js"><\/script>/, 'v2 页面');
-  assert.match(read(path.join(WEB, 'index.html')), /<script src="shared\/csv\.js"><\/script>/, 'v1 页面');
 });

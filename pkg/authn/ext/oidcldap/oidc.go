@@ -411,9 +411,9 @@ func (a *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		http.Error(w, msgOIDCLoginFail, http.StatusInternalServerError)
 		return
 	}
-	// 登录成功：审计 + 跳回 Web UI。
+	// 登录成功：审计 + 跳回 Web UI（v2 为唯一入口）。
 	a.logger.Info("oidc: 登录成功", "ak", ak, "owner", owner)
-	http.Redirect(w, r, "/ui/", http.StatusFound)
+	http.Redirect(w, r, "/ui/v2/", http.StatusFound)
 }
 
 // verify 校验 id_token（iss/aud/exp + 签名）。默认实现走 JWKS 验签（jwks.go）；

@@ -62,29 +62,36 @@ BuildAt: 2026-06-01T12:00:00Z
 
 ### GET /
 
-301 重定向到 `/ui/`。
+301 重定向到 `/ui/v2/`（v2 为默认入口；`{$}` 仅精确匹配根路径，未知路径返回 404）。
 
 ### GET /ui/
 
-嵌入式 Web UI（**旧版，稳定可用**）。静态文件来源 `web/static/`。
+嵌入式 Web UI 静态资源。静态文件来源 `web/static/`；`/ui/` 为挂载前缀，v2 页面经相对路径
+`../shared/…` / `../sclient/…` / `../vendor/…` 引用同一静态树下的共享层与第三方库。
+
+### GET /ui/{$}
+
+301 重定向到 `/ui/v2/`（旧版根级页面已下线；`{$}` 仅精确匹配 `/ui/`，不吞 `/ui/v2/`、
+`/ui/shared/…` 等真实静态资源）。
 
 ### /ui/v2/（新版 Web UI，灰度）
 
 `/ui/v2/` 是**新版 Web UI**。静态文件来源 `web/static/v2/` + 共用 `web/static/shared/` 与
 `web/static/sclient/*.js`（不复制实现）。要点：
 
-- **入口与回退**：旧页顶栏「试用新版」→ `/ui/v2/`；v2 顶栏「旧版」→ `/ui/`。两套 UI 共用同一后端
-  与同一凭据契约（`sessionStorage` 三键），互不影响。
-- **前端分层**：`shared/`（格式化/凭据等纯逻辑，唯一来源）← `v2/`（视图与壳层）；v2 **不 import** 旧页
-  `app.js`；新增 JS 必须登记 `make web-test`（门禁 R10）。
+- **入口**：`/ui/v2/` 为**唯一入口**（`GET /` 与 `GET /ui/{$}` 均 301 至此；旧页根级页面已下线）。
+  与 sclient/`sig.js` 共用同一凭据契约（`sessionStorage` 三键）。
+- **前端分层**：`shared/`（格式化/凭据等纯逻辑，唯一来源）← `v2/`（视图与壳层）；新增 JS 必须登记
+  `make web-test`（门禁 R10）。
 - **能力覆盖**：文件（列表/卷过滤+按卷记忆目录/搜索/上传含指定卷与断点续传/预览/检查器含 Meta 编辑、
   版本、分享）、回收站、传输（云端任务含筛选排序分页深链与 TSV 导入导出、任务组、同步任务含载体列）、
   控制台 11 个分区（概览/任务/事项/审计/配置/通知/巡检/接入/卷/Mesh/Hub）、连接设置（AK 校验、TOTP
   登录与注册含二维码、隧道开关）、键盘（⌘K / g 前缀 / j k x / ? / 密度）。
 - **对照与下线**：功能对照见 `docs/designs/webui-parity-matrix.md`，旧页 e2e 的等价映射见
-  `docs/designs/webui-e2e-migration-map.md`；旧页在门禁全绿前不删除。
+  `docs/designs/webui-e2e-migration-map.md`；旧页静态资源与用例已随 v2 切换完成删除
+  （2026-12-17，见 `docs/designs/webui-v2-cutover-readiness.md`）。
 
-- **多语言（i18n，roadmap 11.10-H1）**：内置 zh/en 双语（`web/static/i18n.js`）——静态文案经
+- **多语言（i18n，roadmap 11.10-H1）**：内置 zh/en 双语（`web/static/v2/i18n.js`）——静态文案经
   `data-i18n` / `data-i18n-placeholder` 批量替换，动态文案经 `I18N.t(key, vars)` 插值；语言解析
   优先级 `localStorage['sproxy_lang']` > `navigator.language` > 默认 `zh`（**zh 为默认与兜底**，
   缺 key 回落 zh，仍缺则返回 key 原文便于定位漏译）；auth-bar 的语言切换器持久化选择并派发
@@ -1269,7 +1276,7 @@ CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-o
 
 ### Web UI：云端任务面板
 
-`/ui/` → 监控弹窗 → **云端任务** tab（`web/static/cloud-tasks.js`）：
+`/ui/v2/` → 控制台 → **云端任务** tab（`web/static/shared/cloud-tasks.js`）：
 - 列表显示 状态 / 文件 / 进度 / 阶段 / **失败原因（类别 + 次数）** / 已下载字节；
 - 顶部汇总（总数、进行中、完成、失败、取消）并按失败类别聚合；
 - 操作：失败/取消行 **一键重试**（`POST /api/cloud/tasks/retry`，body 含 task_id）、进行中行 **取消**、
@@ -1597,7 +1604,7 @@ OIDC 授权码回调。
 
 - 校验 `state`（**单次使用**，用完即删）→ 用 `code` + `code_verifier` 向 `token_endpoint` 换取
   `id_token` → 验签与 claims（iss/aud/exp）→ 按 `claim_owner`（缺省 `email`，回退 `sub`）映射 owner
-  → 发会话 cookie → `302 Found` 到 `/ui/`
+  → 发会话 cookie → `302 Found` 到 `/ui/v2/`
 - AK 由 `sub` 稳定派生（`oidc-<sha256(sub)[:16hex]>`）
 - 错误：`400` 缺 `code`/`state`；`401` state 无效或过期 / token 交换失败 / id_token 校验失败；
   `503` discovery 不可用；`500` 会话签发失败
@@ -2839,7 +2846,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ### Web UI
 
-卷面板（`/ui/` → 卷 tab）内置「我的用户卷」区：创建表单（卷名 / 类型下拉 / 容量 / extra JSON）
+卷面板（`/ui/v2/` → 卷 tab）内置「我的用户卷」区：创建表单（卷名 / 类型下拉 / 容量 / extra JSON）
 + 列表（卷名/类型/容量 + 删除按钮）。创建/删除即调上述 API，删除前确认，409 时提示先取消同步任务。
 类型下拉经 `GET /api/backends` 动态填充（未来任何新 backend 自动出现，无需改前端）。
 

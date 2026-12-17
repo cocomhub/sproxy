@@ -29,7 +29,7 @@ test('FIELD_LABELS 覆盖全部可编辑字段（避免摘要里出现英文 key
   const editable = /var EDITABLE = \[([\s\S]*?)\];/.exec(src);
   assert.ok(editable, '找不到 EDITABLE');
   const keys = [...editable[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
-  assert.ok(keys.length >= 8, `EDITABLE 解析异常：${keys.length}`);
+  assert.ok(keys.length >= 7, `EDITABLE 解析异常：${keys.length}`);
   for (const k of keys) {
     assert.ok(mod.FIELD_LABELS[k], `字段 ${k} 缺中文名（摘要会掉出英文 key）`);
   }

@@ -76,8 +76,8 @@
 
 ## 关键路由
 
-- `GET /`：自动 301 重定向到 `/ui/`（嵌入式 Web UI）
-- `GET /ui/`：Web 文件管理界面
+- `GET /`：自动 301 重定向到 `/ui/v2/`（嵌入式 Web UI，默认入口）
+- `GET /ui/v2/`：Web 文件管理界面；`GET /ui/{$}`（精确 `/ui/`）301 到 `/ui/v2/`
 - `GET /livez`：存活探针（liveness），纯进程存活检查，返回 200 OK 与文本 `OK`
 - `GET /readyz`：就绪探针（readiness），per-tenant UploadStore 全部健康才 200，否则 503
 - `GET /healthz`：健康检查（兼容别名，语义等同 `/readyz`），返回 200 OK 与文本 `OK`

@@ -55,8 +55,7 @@
     ].concat(sectionCommandItems()).concat([
       { id: 'act-theme', label: '切换主题（亮/暗）', kind: 'action', act: 'theme', keys: 'theme 主题 亮色 暗色' },
       { id: 'act-density', label: '切换表格密度', kind: 'action', act: 'density', keys: 'density 密度 紧凑' },
-      { id: 'act-help', label: '快捷键帮助', kind: 'action', act: 'help', keys: 'help 帮助 快捷键' },
-      { id: 'act-legacy', label: '打开旧版界面', kind: 'action', act: 'legacy', keys: 'legacy 旧版' }
+      { id: 'act-help', label: '快捷键帮助', kind: 'action', act: 'help', keys: 'help 帮助 快捷键' }
     ]);
   }
 
@@ -278,7 +277,6 @@
     } else if (it.act === 'theme') { toggleTheme(); }
     else if (it.act === 'density') { toggleDensity(); }
     else if (it.act === 'help') { toggleHelp(true); }
-    else if (it.act === 'legacy') { window.location.href = '../index.html'; }
     closePalette();
   }
 

@@ -16,7 +16,7 @@
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./vendor/qrcode-generator.js'));
+    module.exports = factory(require('../vendor/qrcode-generator.js'));
   } else {
     root.sproxyQR = factory(root.qrcode);
   }

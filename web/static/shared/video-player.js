@@ -14,14 +14,19 @@
 //
 // 纯函数可 node --test；浏览器隐式全局（非 UMD），底部 module.exports 供 node 加载。
 //
-// 跨文件引用：appRender（app-render.js）——仅借其 escHtml 做文件名/URL 转义防 XSS；
+// 跨文件引用：sharedHtml（shared/html.js）——借其 esc 做文件名/URL 转义防 XSS；
 // sclientSig（sclient/sig.js）——URL 票签名计算（async，登录会话持 SK）。
 // 浏览器由 index.html script 顺序保证先于本文件加载。
 
 /* global module */
-// global: appRender（app-render.js）、sclientSig（sclient/sig.js）
+// global: sharedHtml（shared/html.js）、sclientSig（sclient/sig.js）
 
 'use strict';
+
+// HTML 转义唯一实现（shared/html.js）。原先经 appRender.escHtml（app-render.js，v1 根级）
+// 间接引用；迁入 shared/ 后直接依赖同层 sharedHtml，解除对 v1 根级文件的耦合。
+var htmlEsc = (typeof window !== 'undefined' && window.sharedHtml)
+  ? window.sharedHtml.esc : require('./html.js').esc;
 
 // URL 票 TTL（ms）：前端**期望**的有效期上限（3h，用户裁定 2026-10-29）。
 //
@@ -89,10 +94,10 @@ function videoPlayerModalHtml(opts) {
   const title = o.filename == null ? '' : String(o.filename);
   return '<div class="video-modal">' +
     '<div class="video-modal-header">' +
-    '<span class="video-modal-title">' + appRender.escHtml(title) + '</span>' +
+    '<span class="video-modal-title">' + htmlEsc(title) + '</span>' +
     '<button type="button" class="video-modal-close" data-close="1" title="关闭" aria-label="关闭">&times;</button>' +
     '</div>' +
-    '<video controls autoplay playsinline src="' + appRender.escHtml(src) + '"></video>' +
+    '<video controls autoplay playsinline src="' + htmlEsc(src) + '"></video>' +
     '</div>';
 }
 
@@ -128,15 +133,15 @@ function unsupportedPlayerModalHtml(opts) {
   const url = o.url == null ? '' : String(o.url);
   return '<div class="video-modal video-modal-unsupported">' +
     '<div class="video-modal-header">' +
-    '<span class="video-modal-title">' + appRender.escHtml(title) + '</span>' +
+    '<span class="video-modal-title">' + htmlEsc(title) + '</span>' +
     '<button type="button" class="video-modal-close" data-close="1" title="关闭" aria-label="关闭">&times;</button>' +
     '</div>' +
     '<div class="video-unsupported-body">' +
     '<p class="video-unsupported-tip">浏览器不支持该视频格式（AVI/RMVB/WMV/FLV/MKV 等），请用本地播放器打开或下载观看。</p>' +
     '<div class="video-unsupported-actions">' +
-    '<button type="button" class="btn btn-primary" data-open-local-player="1" data-url="' + appRender.escHtml(url) + '">用本地播放器打开</button>' +
-    '<button type="button" class="btn" data-copy-stream-url="1" data-url="' + appRender.escHtml(url) + '">复制直链</button>' +
-    '<a class="btn" href="' + appRender.escHtml(url) + '" download>下载原文件</a>' +
+    '<button type="button" class="btn btn-primary" data-open-local-player="1" data-url="' + htmlEsc(url) + '">用本地播放器打开</button>' +
+    '<button type="button" class="btn" data-copy-stream-url="1" data-url="' + htmlEsc(url) + '">复制直链</button>' +
+    '<a class="btn" href="' + htmlEsc(url) + '" download>下载原文件</a>' +
     '</div>' +
     '<p class="video-unsupported-hint" data-player-hint="1">未安装本地播放器？推荐安装 VLC（或 PotPlayer）。</p>' +
     '</div>' +

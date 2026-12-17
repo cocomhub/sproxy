@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const FILE = path.join(__dirname, '..', 'cache-pools.js');
+const FILE = path.join(__dirname, '..', 'shared', 'cache-pools.js');
 
 test('cache-pools.js：只用 confirmUI，且优先 v2confirm', () => {
   const src = fs.readFileSync(FILE, 'utf8');

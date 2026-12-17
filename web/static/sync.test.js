@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * sync.test.js —— 文件同步（sync_task）领域 API + 前端纯函数单元测试。
+ * sync.test.js —— 文件同步（sync_task）领域 API（sclient/api/sync.js）单元测试。
  *
  * 运行：node --test web/static/sync.test.js（已并入 make web-test）。
  *
- * 覆盖：
- *   - sc.sync 领域 API（sclient/api/sync.js）的 URL/方法/body 映射（mock coreRequest）
- *   - app-render.js 的 syncStatusText / buildSyncRowMeta 纯函数
+ * 覆盖：sc.sync 领域 API（sclient/api/sync.js）的 URL/方法/body 映射（mock coreRequest）。
+ *   （旧版另覆盖 app-render.js 的 syncStatusText / buildSyncRowMeta 纯函数；该文件随旧页退役。）
  */
 'use strict';
 
@@ -16,7 +15,6 @@ const path = require('node:path');
 
 const apiIndex = require(path.join(__dirname, 'sclient/api/index.js'));
 const apiUtil = require(path.join(__dirname, 'sclient/util.js'));
-const r = require(path.join(__dirname, 'app-render.js'));
 
 // ---- mock 传输层（与 sclient.test.js 同形） ----
 // _throwStatus 模拟真实 coreRequest（transport.js directRun/tunnelRun）对非 2xx 抛
@@ -117,57 +115,6 @@ test('sc.sync 携带全部可选字段（include/exclude/sync_empty_dirs/follow_
     recursive: false, include: ['*.go'], exclude: ['*.tmp'],
     conflict_policy: 'overwrite', delete_policy: 'propagate', sync_empty_dirs: true, follow_symlinks: false,
   });
-});
-
-// ---- app-render sync 纯函数 ----
-
-test('syncStatusText 映射 sync 状态（含 syncing），未知回落原值', () => {
-  assert.strictEqual(r.syncStatusText('pending'), '⏳ 等待中');
-  assert.strictEqual(r.syncStatusText('syncing'), '🔄 同步中');
-  assert.strictEqual(r.syncStatusText('completed'), '✅ 已完成');
-  assert.strictEqual(r.syncStatusText('failed'), '❌ 失败');
-  assert.strictEqual(r.syncStatusText('cancelled'), '🚫 已取消');
-  assert.strictEqual(r.syncStatusText('weird'), 'weird');
-  assert.strictEqual(r.syncStatusText(''), '');
-  assert.strictEqual(r.syncStatusText(undefined), undefined);
-});
-
-test('buildSyncRowMeta 字节进度优先：title/direction/progressText/hasBytes', () => {
-  const m = r.buildSyncRowMeta({
-    filename: 'a', src: 'a', dst: 'b', loaded: 10, total: 100,
-    meta: { sync: { direction: 'push', files_done: 1, files_total: 3 } },
-  });
-  assert.strictEqual(m.title, 'a');
-  assert.strictEqual(m.direction, 'push');
-  assert.strictEqual(m.src, 'a');
-  assert.strictEqual(m.dst, 'b');
-  assert.strictEqual(m.hasBytes, true);
-  assert.strictEqual(m.bytesPct, 10);
-  assert.strictEqual(m.hasFiles, true);
-  assert.strictEqual(m.filesDone, 1);
-  assert.strictEqual(m.filesTotal, 3);
-  assert.ok(m.progressText.indexOf('10 B / 100 B') >= 0, '字节进度文案: ' + m.progressText);
-});
-
-test('buildSyncRowMeta 无字节时回落文件进度；标题回退 "同步任务"', () => {
-  const m = r.buildSyncRowMeta({ id: 's', kind: 'sync_task', meta: { sync: { files_done: 2, files_total: 5 } } });
-  assert.strictEqual(m.title, '同步任务');
-  assert.strictEqual(m.hasBytes, false);
-  assert.strictEqual(m.hasFiles, true);
-  assert.strictEqual(m.bytesPct, 0);
-  assert.strictEqual(m.filesPct, 40);
-  assert.ok(m.progressText.indexOf('2/5') >= 0, '文件进度文案: ' + m.progressText);
-  assert.ok(m.progressText.indexOf('40%') >= 0);
-});
-
-test('buildSyncRowMeta 全缺省：不抛错，progressText 空串', () => {
-  const m = r.buildSyncRowMeta(null);
-  assert.strictEqual(m.title, '同步任务');
-  assert.strictEqual(m.hasBytes, false);
-  assert.strictEqual(m.hasFiles, false);
-  assert.strictEqual(m.progressText, '');
-  const m2 = r.buildSyncRowMeta({ id: 'x' });
-  assert.strictEqual(m2.title, '同步任务');
 });
 
 // 审查 M-2：错误路径（非 2xx）抛带 status 的错误（对齐 transport.js SclientError 语义），

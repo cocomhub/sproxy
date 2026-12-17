@@ -76,7 +76,6 @@
         title="切换表格密度" data-i18n="density">密度</button>
       <button class="btn btn-ghost" id="v2-cmdk-open" type="button" title="命令面板（⌘K / Ctrl+K）" data-i18n="cmdk">⌘K</button>
       <button class="btn btn-ghost" id="v2-settings-open" type="button" title="连接设置" data-i18n="settings">设置</button>
-      <a class="btn btn-ghost legacy-link" href="/ui/" title="旧版界面（仅兼容，功能不再更新）" data-i18n="legacy">旧版</a>
       <button class="icon-btn" id="v2-theme-toggle" type="button" title="切换亮/暗" aria-label="切换亮/暗">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
       </button>
@@ -967,8 +966,6 @@
                   <label>限流窗口
                     <input id="v2-cfg-rl-win" placeholder="如 1m">
                   </label>
-                  <label class="check"><input type="checkbox" id="v2-cfg-web-tunnel"> Web 域方法默认走加密隧道</label>
-                  <div class="muted fs-xs">只影响旧版页面（/ui/）；v2 页面始终直连 + SproxySig 签名。</div>
                 </div>
               </div>
               <div class="card">
@@ -1165,16 +1162,8 @@
       </div>
       <div id="v2-reg-result"></div>
     </div>
-    <div class="card-title">加密隧道</div>
-    <label class="dr-check"><input type="checkbox" id="v2-set-tunnel"> Web 域方法默认走加密隧道</label>
-    <div class="muted fs-xs mt-4">
-      只影响旧版页面（/ui/ 的页面内数据面默认是否走隧道）；v2 页面始终直连 + SproxySig 签名。
-    </div>
-    <div class="toolbar">
-      <button class="btn btn-ghost" id="v2-set-tunnel-save" type="button">保存隧道开关</button>
-    </div>
     <div class="muted fs-xs mt-8">
-      凭据写入与旧版相同的 sessionStorage 键；刷新/关闭浏览器后需重新登录。
+      凭据写入浏览器会话存储（sessionStorage）；刷新/关闭浏览器后需重新登录。
     </div>
     <div class="card-title">删除默认方式</div>
     <label class="muted fs-md">页面删除（单条/批量）默认怎么做；显式传 soft 的调用不受影响，
@@ -1245,8 +1234,8 @@
 <script src="refresh.js"></script>
 <script src="drop-upload.js"></script>
 <script src="../vendor/qrcode-generator.js"></script>
-<script src="../qrcode.js"></script>
-<script src="../login.js"></script>
+<script src="../shared/qrcode.js"></script>
+<script src="../shared/login.js"></script>
 <script src="auth.js"></script>
 <script src="files.js"></script>
 <script src="../sclient/util.js"></script>
@@ -1259,23 +1248,23 @@
 <script src="upload-pool.js"></script>
 <script src="toast.js"></script>
 <script src="files-actions.js"></script>
-<script src="../video-player.js"></script>
+<script src="../shared/video-player.js"></script>
 <script src="files-inspector.js"></script>
-<script src="../cloud-tasks.js"></script>
+<script src="../shared/cloud-tasks.js"></script>
 <script src="focus-trap.js"></script>
 <script src="confirm.js"></script>
 <script src="cloud-table.js"></script>
 <script src="cloud-ops.js"></script>
 <script src="chain-download.js"></script>
-<script src="../vol-hints.js"></script>
+<script src="../shared/vol-hints.js"></script>
 <script src="issue-labels.js"></script>
 <script src="audit-console.js"></script>
 <script src="config-console.js"></script>
 <script src="notify-console.js"></script>
 <script src="verify-console.js"></script>
 <script src="access-console.js"></script>
-<script src="../progress-grid.js"></script>
-<script src="../cache-pools.js"></script>
+<script src="../shared/progress-grid.js"></script>
+<script src="../shared/cache-pools.js"></script>
 <script src="volume-settings.js"></script>
 <script src="volume-drawer.js"></script>
 <script src="volumes-console.js"></script>
