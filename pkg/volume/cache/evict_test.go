@@ -242,8 +242,6 @@ func TestEvict_GroupsPartsByPath(t *testing.T) {
 	mustFileExist(t, p, other)
 }
 
-// TestEvict_GroupSkippedWhenMemberProtected 锁定成组原子性：组内任一条目不可淘汰
-// （此处部分条目为 awaiting_upload）⇒ 整组跳过，clean 的完整条目也不得删除。
 // TestEvict_GroupKeepsOnlyProtectedMembers 锁定淘汰单位是**条目**：组内 clean 成员照常淘汰，
 // 受保护成员（`awaiting_upload` 唯一副本 / `unverified` 待核对）保留。
 //

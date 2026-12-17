@@ -6,8 +6,11 @@
 // 三条不可协商的语义（设计 §11）：
 //  1. **只有 clean 可淘汰**：awaiting_upload（尚未上传远端）与 unverified（未与远端核对）
 //     以及被读保护 pin 的条目永不因容量被删除。
-//  2. **成组淘汰**：淘汰单元是同一 (Owner, Volume, Path) 的全部条目（完整条目 + 全部部分
-//     条目）。组内任一条目不可淘汰（非 clean 或被 pin）⇒ 整组跳过，绝不删一半。
+//  2. **成组淘汰（成员级）**：淘汰单元是同一 (Owner, Volume, Path) 的一组条目（完整条目 +
+//     全部部分条目），但**只淘汰组内的 clean 成员**；awaiting_upload/unverified 成员（唯一
+//     本地副本 / 待核对）与被 pin 组一律保留，绝不因同组有受保护成员就「连坐」clean 成员
+//     （见 evictGroupEligible）。两条组级约束仍然成立：组内任一成员指向池外盘 ⇒ 整组跳过；
+//     指定盘淘汰要求整组同盘。
 //  3. **物理删除在池锁外执行**：锁内只摘状态库记录并回填记账（Selector.SetUsage，
 //     available 回传最近探测值），物理删除交给锁外经盘根句柄的 Remove；删除前复核大小/mtime，
 //     **尽力**避免误删并发写入刚转正的新文件（大小与 mtime 都完全一致时无法区分；
@@ -479,9 +482,6 @@ func (p *Pool) detachGroupSlice(ctx context.Context, groups []evictionGroup, ove
 		// 整组都被摘除才 Unbind；有受保护成员保留时绑定仍被引用（它的亲和盘还有条目）。
 		if len(evictableEntries(entries)) == len(entries) {
 			evictedFiles[g.key] = struct{}{}
-		} else {
-			partially := true
-			_ = partially
 		}
 	}
 	for idx := range touched {
