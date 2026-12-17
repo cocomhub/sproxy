@@ -99,6 +99,35 @@ func TestDownloadChunk_LengthTruncatedToEOF(t *testing.T) {
 	}
 }
 
+// TestServeExternalChunk_EmptyFileNoContentRange 锁定**外部卷**分块下载的零字节文件契约与
+// 本地路径一致：200 + `Content-Length: 0` + **不发 Content-Range**。
+//
+// 回归来源（2026-12-04 同批缺陷的另一半）：`chunkReadParams`（本地路径）已改用
+// setEmptyChunkHeaders，但 serveExternalChunk（外部卷路径）仍调
+// `setChunkResponseHeaders(…,0,0,0)` ⇒ `Content-Range: bytes 0--1/0`（first>last 且 /0，
+// RFC 7233 非法）。同一批修复只覆盖了一条路径，另一条被漏掉。
+func TestServeExternalChunk_EmptyFileNoContentRange(t *testing.T) {
+	t.Parallel()
+	src := &fakeShortSource{size: 0, avail: 0}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/download/chunk", nil)
+	s := &Service{}
+	dp := DownloadPath{Filename: "empty.bin", Source: src}
+	s.serveExternalChunk(rec, req, dp, 0, 4096)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("外部卷空文件分块应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Range"); got != "" {
+		t.Fatalf("外部卷空文件不得发 Content-Range（历史值 %q 非法：first>last 且 /0）", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "0" {
+		t.Fatalf("外部卷空文件 Content-Length 应为 0, got %q", got)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("外部卷空文件不得有响应体, got %d 字节", rec.Body.Len())
+	}
+}
+
 // TestDownloadChunk_InvalidParams400 非法 offset/length ⇒ 400。
 func TestDownloadChunk_InvalidParams400(t *testing.T) {
 	t.Parallel()

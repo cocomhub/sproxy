@@ -127,7 +127,11 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 	fileSize := info.Size()
 	if offset >= fileSize {
 		if fileSize == 0 && offset == 0 {
-			setChunkResponseHeaders(w, dp.Filename, 0, 0, 0)
+			// 空文件：200 + 0 字节，**不发 Content-Range**（与本地路径 chunkReadParams 同口径）。
+			// 历史缺陷（2026-12-04 同一批）：这里曾调 `setChunkResponseHeaders(…,0,0,0)` ⇒
+			// `Content-Range: bytes 0--1/0`（first>last 且 /0，RFC 7233 非法）；本地路径已改用
+			// setEmptyChunkHeaders，外部卷路径被漏掉。
+			setEmptyChunkHeaders(w, dp.Filename)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
