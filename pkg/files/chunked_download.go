@@ -180,14 +180,31 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 	chunkHash := sha256.Sum256(data)
 	setChunkResponseHeaders(w, dp.Filename, offset, length, fileSize)
 	w.Header().Set("X-Chunk-Checksum", hex.EncodeToString(chunkHash[:]))
+	s.writeExternalChunkBody(w, r, dp, data, start)
+}
+
+// writeExternalChunkBody 写出外部卷分块响应体（限速 + 字节计数）并按与整文件 /download
+// 同口径记成功计量：全局字节 + **per-owner 字节**（计量报告 owner 维度，roadmap 11.10-⑩
+// 片 2）+ 卷 IO。
+//
+// 独立成函数（其一为收敛 serveExternalChunk 的 gocognit）：per-owner 归属是成功计量的
+// 一部分，此前本条路径只记全局 + 卷 IO ⇒ 经 `/download/chunk` 拉取外部卷（secretdata 加密
+// 卷 / 私密外部卷）的字节在 owner 维度被整段漏计。
+func (s *Service) writeExternalChunkBody(w http.ResponseWriter, r *http.Request, dp DownloadPath, data []byte, start time.Time) {
 	cw := &countingWriter{ResponseWriter: w}
 	limited := limitResponseWriter(s.rt.bandwidthLimiter(), normalizeOwner(s.rt.actorOf(r)), cw)
 	w.WriteHeader(http.StatusOK)
 	_, _ = limited.Write(data)
-	if mr := s.rt.metricsRecorder(); mr != nil {
-		mr.RecordDownload(cw.count.Load())
-		mr.RecordVolumeIO(dp.VolumeName, "download", time.Since(start), true)
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
+		return
 	}
+	written := cw.count.Load()
+	mr.RecordDownload(written)
+	if owner := s.rt.actorOf(r); owner != "" {
+		mr.RecordDownloadForOwner(owner, written)
+	}
+	mr.RecordVolumeIO(dp.VolumeName, "download", time.Since(start), true)
 }
 
 // setChunkResponseHeaders 设置分块下载的响应头。
