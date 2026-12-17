@@ -233,6 +233,51 @@ func TestBlockWrite_AbortReleasesQuota(t *testing.T) {
 	}
 }
 
+// TestBlockWrite_ExpireRemovesSessionEntry 超时清理（expireBlockSession）除归还预留、删 tmp
+// 外，还必须把会话从 blockSessions.m 摘除——否则每个超时会话永久残留一条表项（无界增长/内存
+// 泄漏，且拖住已关闭的文件句柄与 root 引用）。CloseBlockWrite 正常结束会摘除，超时路径此前
+// 只 abort 不摘除。
+// 变异：expireBlockSession 只 abort 不 delete → 表项残留（红）。
+func TestBlockWrite_ExpireRemovesSessionEntry(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+	scope := blockWriteScope(t, env, "docs/a.bin")
+
+	id, err := env.svc.OpenBlockWrite(context.Background(), "alice", "docs/a.bin", "main", 8, 0)
+	if err != nil {
+		t.Fatalf("OpenBlockWrite: %v", err)
+	}
+	blockSessions.Lock()
+	sess := blockSessions.m[id]
+	blockSessions.Unlock()
+	if sess == nil {
+		t.Fatal("会话应已登记")
+	}
+	if got := scope.Reserved(); got != 8 {
+		t.Fatalf("打开后 Reserved=%d want 8", got)
+	}
+
+	expireBlockSession(id, sess)
+
+	blockSessions.Lock()
+	_, still := blockSessions.m[id]
+	blockSessions.Unlock()
+	if still {
+		t.Fatal("超时清理后会话表项应被摘除（否则无界泄漏）")
+	}
+	if got := scope.Reserved(); got != 0 {
+		t.Fatalf("超时清理后 Reserved=%d want 0（预留须归还）", got)
+	}
+	if got := scope.Usage(); got != 0 {
+		t.Fatalf("超时清理后 Usage=%d want 0", got)
+	}
+	tnt := env.tenantFor("alice")
+	if _, serr := tnt.Root().Stat("user/docs/a.bin.block-tmp"); !os.IsNotExist(serr) {
+		t.Fatalf("超时清理后 tmp 应已删除: %v", serr)
+	}
+}
+
 // TestBlockWrite_OpenFailureReleasesReservation 打开失败（加密卷显式拒绝）不得留下幽灵预留。
 func TestBlockWrite_OpenFailureReleasesReservation(t *testing.T) {
 	t.Parallel()

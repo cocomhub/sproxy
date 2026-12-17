@@ -110,16 +110,27 @@ func (s *Service) OpenBlockWrite(ctx context.Context, owner, rel, volume string,
 	blockSessions.Lock()
 	blockSessions.m[id] = sess
 	blockSessions.Unlock()
-	// 超时自动清理（孤儿 tmp 防护）。
-	time.AfterFunc(blockSessionTTL, func() {
-		blockSessions.Lock()
-		cur, ok := blockSessions.m[id]
-		blockSessions.Unlock()
-		if ok && cur == sess {
-			_ = sess.abort()
-		}
-	})
+	// 超时自动清理（孤儿 tmp 防护 + 会话表摘除）。
+	time.AfterFunc(blockSessionTTL, func() { expireBlockSession(id, sess) })
 	return id, nil
+}
+
+// expireBlockSession 是块写会话的**超时清理**（TTL 到期）：先从会话表摘除、再放弃会话。
+//
+// 摘除与 abort 必须**成对**：`CloseBlockWrite` 正常结束会摘除表项，而超时路径此前只 abort、
+// 不摘除 ⇒ 每个超时会话在 `blockSessions.m` 永久残留一条（无界增长/内存泄漏，且拖住已关闭
+// 的文件句柄与 root 引用）。摘除按「当前表项仍指向本会话」判定，避免误删同 id 的新会话
+// （id 为 48 位随机，正常不会复用）。
+func expireBlockSession(id string, sess *blockSession) {
+	blockSessions.Lock()
+	cur, ok := blockSessions.m[id]
+	if ok && cur == sess {
+		delete(blockSessions.m, id)
+	}
+	blockSessions.Unlock()
+	if ok && cur == sess {
+		_ = sess.abort()
+	}
 }
 
 // WriteBlock 往会话写一个差异块（offset 写；越界校验）。
