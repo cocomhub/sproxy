@@ -268,6 +268,46 @@ func TestChunkedUpload_LocalVolume_RecordsUploadMetricsOnce(t *testing.T) {
 	}
 }
 
+// TestChunkedUpload_LocalVolume_RenameFailure_RecordsFailedVolumeIO 钉住「本地卷分块上传最终
+// rename（落位）失败这一**真实卷 IO 失败**恰好记一次 ok=false 卷 IO，且**不**计全局/per-owner
+// 上传字节（那些只在成功落盘时计）」这条不变量。缺陷背景同外部卷用例：complete 此前只在成功
+// 路径记卷 IO，真实落位失败在 metrics/告警中完全不可见。
+// 构造：分块全部到齐后、complete 前，在目标相对路径上**预置一个目录**（user 桶内）⇒
+// 文件→已存在目录的 rename 在 Windows/Linux 均确定性失败（EISDIR / ERROR_ACCESS_DENIED），
+// 无需 hook 或 sleep。（目录必须**后于** init 创建，否则 init 的「同名文件已存在」检查会先 409。）
+func TestChunkedUpload_LocalVolume_RenameFailure_RecordsFailedVolumeIO(t *testing.T) {
+	t.Parallel()
+	env := newChunkedTestEnv(t)
+	env.metrics = &fakeMetrics{}
+	h := env.handlers(4)
+
+	content := []byte("0123456789")
+	uploadID := "rename-fail-1"
+	filename := "dir/fail.bin"
+
+	_ = initChunkedFlow(t, h, env, uploadID, filename, content)
+	uploadChunksFlow(t, h, uploadID, content)
+
+	rel, ok := env.tnt.UserRel(filename)
+	if !ok {
+		t.Fatal("目标相对路径派生失败")
+	}
+	if err := env.tnt.Root().MkdirAll(rel, 0o755); err != nil {
+		t.Fatalf("预置目标目录失败: %v", err)
+	}
+
+	rec := env.doJSON(t, h, http.MethodPost, "/upload/complete", h.UploadComplete, map[string]any{"upload_id": uploadID})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("落位失败应 500, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if env.metrics.volumeIOUploadCalls != 1 || env.metrics.volumeIOUploadFailures != 1 || env.metrics.volumeIOUploadOK != 0 {
+		t.Fatalf("rename 失败应恰好记一次失败卷 IO, got %+v", env.metrics)
+	}
+	if env.metrics.uploadCalls != 0 || env.metrics.uploadOwnerCalls != 0 {
+		t.Fatalf("失败上传不得计全局/per-owner 上传字节, got %+v", env.metrics)
+	}
+}
+
 // initChunkedFlow 发起 init（含在途临时文件按 TotalSize 预占断言），返回 TempPath 的落盘绝对路径。
 func initChunkedFlow(t *testing.T, h *Service, env *chunkedTestEnv, uploadID, filename string, content []byte) string {
 	t.Helper()

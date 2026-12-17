@@ -571,6 +571,35 @@ func TestChunkedUpload_ExternalVolume_RecordsUploadMetricsOnce(t *testing.T) {
 	}
 }
 
+// TestChunkedUpload_ExternalVolume_TransferExhausted_RecordsFailedVolumeIO 钉住「外部卷分块上传
+// 转存重试耗尽（**真实卷 IO 失败**）恰好记一次 ok=false 卷 IO（卷名=目标外部卷），且**不**计
+// 全局/per-owner 上传字节（那些只在成功落盘时计）」这条不变量。
+// 缺陷背景：complete 此前只在**成功**路径记卷 IO ⇒ 真实失败（转存耗尽）在 metrics/告警中
+// 完全不可见，与单次上传（write.go 失败 defer 记 ok=false）口径不一致。
+func TestChunkedUpload_ExternalVolume_TransferExhausted_RecordsFailedVolumeIO(t *testing.T) {
+	t.Parallel()
+	env := newExternalChunkEnv(t)
+	env.metrics = &fakeMetrics{}
+	h := env.handlers(4)
+	// 所有转存尝试恒失败（failWriteTimes<0 ⇒ 无限次失败）⇒ 有界重试预算耗尽 ⇒ 500。
+	env.sink.failWrite = fmt.Errorf("远端写入持续失败")
+	env.sink.failWriteTimes = -1
+
+	out := env.uploadToExternal(t, h, "ext-fail-1", "dir/m.bin", []byte("0123456789abc"), 4)
+	if out.Code != http.StatusInternalServerError {
+		t.Fatalf("转存重试耗尽应 500, got %d body=%s", out.Code, out.Body.String())
+	}
+	if env.metrics.volumeIOUploadCalls != 1 || env.metrics.volumeIOUploadFailures != 1 || env.metrics.volumeIOUploadOK != 0 {
+		t.Fatalf("转存重试耗尽应恰好记一次失败卷 IO, got %+v", env.metrics)
+	}
+	if env.metrics.volumeIOUploadFailVolume != "v-ext" {
+		t.Fatalf("失败卷 IO 应归属目标外部卷 v-ext, got %q", env.metrics.volumeIOUploadFailVolume)
+	}
+	if env.metrics.uploadCalls != 0 || env.metrics.uploadOwnerCalls != 0 {
+		t.Fatalf("失败上传不得计全局/per-owner 上传字节, got %+v", env.metrics)
+	}
+}
+
 // TestChunkedUpload_ExternalVolume_FallsBackWithoutStagedCtx 锁定 C1 的回退分支：写面不支持
 // `WriteFromStagedPath`（ErrUnsupported）⇒ 回落流式 `WriteFile`，且**不带**任何 staged ctx。
 func TestChunkedUpload_ExternalVolume_FallsBackWithoutStagedCtx(t *testing.T) {

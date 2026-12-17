@@ -48,10 +48,13 @@ type fakeMetrics struct {
 	downloadOwnerBytes int64
 	downloadOwner      string
 	// volumeIOUploadCalls/volumeIOUploadOK/volumeIOUploadVolume 记 op=upload 的
-	// RecordVolumeIO 落点（卷 IO 指标用，断言成功/失败与落盘卷名）。
-	volumeIOUploadCalls  int
-	volumeIOUploadOK     int
-	volumeIOUploadVolume string
+	// RecordVolumeIO 落点（卷 IO 指标用，断言成功/失败与落盘卷名）；
+	// volumeIOUploadFailures/volumeIOUploadFailVolume 记其中 ok=false 的失败落点。
+	volumeIOUploadCalls      int
+	volumeIOUploadOK         int
+	volumeIOUploadVolume     string
+	volumeIOUploadFailures   int
+	volumeIOUploadFailVolume string
 }
 
 func (m *fakeMetrics) RecordUpload(bytes int64) { m.uploadBytes += bytes; m.uploadCalls++ }
@@ -68,6 +71,9 @@ func (m *fakeMetrics) RecordVolumeIO(volume, op string, _ time.Duration, ok bool
 	if ok {
 		m.volumeIOUploadOK++
 		m.volumeIOUploadVolume = volume
+	} else {
+		m.volumeIOUploadFailures++
+		m.volumeIOUploadFailVolume = volume
 	}
 }
 func (m *fakeMetrics) RecordUploadForOwner(owner string, bytes int64) {
