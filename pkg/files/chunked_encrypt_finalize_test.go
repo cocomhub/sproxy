@@ -68,11 +68,9 @@ func TestEncryptFinalizeRoot(t *testing.T) {
 func TestOpenBlockWrite_EncryptedRefused(t *testing.T) {
 	t.Parallel()
 	env := newDirsEnv(t)
+	env.enableWriteDefaults()
 	// 先以明文卷建立租户（懒建），再给租户根注入 at-rest 加密态。
-	if _, err := env.svc.OpenBlockWrite(context.Background(), "alice", "docs/a.bin", "main", 8, 0); err != nil {
-		t.Fatalf("明文卷建会话应成功: %v", err)
-	}
-	tnt := env.tenants["alice"]
+	tnt := env.tenantFor("alice")
 	if tnt == nil || tnt.Root() == nil {
 		t.Fatal("租户应已建立")
 	}
