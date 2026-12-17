@@ -155,6 +155,20 @@ func (s *Service) recordCompleteUploadMetrics(owner string, session *ChunkedUplo
 	mr.RecordVolumeIO(session.Volume, "upload", time.Since(start), true)
 }
 
+// recordCompleteUploadIOFailure 记分块上传 complete 的**真实卷 IO 失败**（ok=false 卷 IO），
+// 与单次上传处理器（`write.go` 的 `Upload` 失败 defer）同口径。**仅**用于「分块内容已全文件
+// 校验通过、落位/转存这一步真实失败」的两条路径：本地 rename/加密落位失败、外部卷转存重试
+// 耗尽。幂等早返（已完成）、全文件校验拒绝（mismatch 400）、409 文件锁/合并冲突等**非 IO**
+// 结果一律不计——那些是客户端可自愈/重试的正常协商，计进去会把它们误报成卷 IO 故障。
+// 计量卷取**目标卷** session.Volume（空 = 默认卷），与成功口径一致。
+func (s *Service) recordCompleteUploadIOFailure(session *ChunkedUploadSession, start time.Time) {
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
+		return
+	}
+	mr.RecordVolumeIO(session.Volume, "upload", time.Since(start), false)
+}
+
 // acquireCompleteTargets 取 complete 的 staging 租户、user 桶相对路径，并取 rel 文件级
 // 互斥锁（T6c move 锁架构延伸：complete 原子 rename 与并发 move 共用同 rel 锁，无锁时
 // move 删源后 complete 仍可把文件落回源卷 ⇒ 与目标卷副本并存）。返回 ok=false 表示已回包
@@ -232,7 +246,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	if session.ExternalTarget {
 		sink := s.externalSinkForSession(session, owner)
 		if sink != nil {
-			finalChecksum, ok := s.completeExternalTransfer(mergeCtx, w, session, owner, rel, tnt, sink, wd)
+			finalChecksum, ok := s.completeExternalTransfer(mergeCtx, w, session, owner, rel, tnt, sink, wd, start)
 			if !ok {
 				return
 			}
@@ -270,6 +284,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	if ferr != nil {
 		s.rt.logger().Error("最终文件落位失败", "upload_id", uploadID, "file_name", session.Filename, "error", ferr)
+		s.recordCompleteUploadIOFailure(session, start)
 		s.sendJSON(w, ChunkCompleteResponse{Success: false, Message: "重命名文件失败"}, http.StatusInternalServerError)
 		return
 	}
@@ -371,7 +386,7 @@ func (s *Service) resolveExternalTransferSrc(w http.ResponseWriter, session *Chu
 //
 // 语义对齐普通上传外部卷（writeExternalSettle）：MakeDir + WriteFile 整流写 + 写后大小复核
 // （不符 → 删除产物 + 500）+ 双账本结算。内容正确性由转存前的 staging 全文件校验保证。
-func (s *Service) completeExternalTransfer(ctx context.Context, w http.ResponseWriter, session *ChunkedUploadSession, owner string, rel string, tnt *storage.Tenant, sink UploadSink, wd writeDigest) (finalChecksum string, ok bool) {
+func (s *Service) completeExternalTransfer(ctx context.Context, w http.ResponseWriter, session *ChunkedUploadSession, owner string, rel string, tnt *storage.Tenant, sink UploadSink, wd writeDigest, start time.Time) (finalChecksum string, ok bool) {
 	if sink == nil || tnt == nil || tnt.Root() == nil {
 		s.sendJSON(w, ChunkCompleteResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
 		return "", false
@@ -428,6 +443,7 @@ func (s *Service) completeExternalTransfer(ctx context.Context, w http.ResponseW
 	}
 	// 重试耗尽：会话与 staging 保留（可再 complete 重试），回 5xx。
 	s.rt.logger().Error("外部卷保存文件失败（重试耗尽）", "file_name", session.Filename)
+	s.recordCompleteUploadIOFailure(session, start)
 	s.sendJSON(w, ChunkCompleteResponse{Success: false, Message: errMsgSaveFailed}, http.StatusInternalServerError)
 	return "", false
 }
