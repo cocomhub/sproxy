@@ -361,13 +361,10 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 	start := time.Now()
 	if werr := a.route.Sink.WriteFile(ctx, a.rel, limitedSrc, a.input.ClientSize, a.input.Mtime); werr != nil {
 		a.route.Release()
-		logger.ErrorContext(ctx, "外部卷保存文件失败", "error", werr.Error(), "file_name", a.remotePath)
-		// 卷**能力边界**（如 secretdata 不支持 0 字节）⇒ 400 + 明确原因，不要伪装成服务器故障
-		// （2026-12-11 真机：用户/运维看到 500「保存文件失败」无从判断）。
-		if he := unsupportedOnVolumeHTTPError(werr); he != nil {
-			return WriteFileResult{}, he
-		}
-		return WriteFileResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+		// 统一错误映射（writeTargetError 是**唯一收口**）：能力边界 → 400（如 secretdata 不支持
+		// 0 字节）、后端不可达 → 502、目标不可写 → 500+原因、封印 → 409。此前只映射了 unsupported
+		// ⇒ 后端不可达（网盘/WebDAV 连不上）仍是 500「保存文件失败」，用户与运维无从判断。
+		return WriteFileResult{}, writeTargetError(logger, ctx, a.remotePath, false, werr)
 	}
 	shaHex, md5Hex, blockMD5s, _ := dg.Result()
 	serverChecksum := shaHex

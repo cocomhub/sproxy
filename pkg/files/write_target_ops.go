@@ -556,8 +556,10 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 	start := time.Now()
 	if werr := route.Sink.WriteFile(ctx, rel, limitedSrc, input.ClientSize, input.Mtime); werr != nil {
 		route.Release()
-		logger.ErrorContext(ctx, "外部卷保存文件失败", "error", werr.Error(), "file_name", remotePath)
-		return WriteTargetResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+		// 统一错误映射（writeTargetError 是**唯一收口**）：能力边界 → 400、后端不可达 → 502、
+		// 目标不可写 → 500+原因、封印 → 409。此前本分支直返 500「保存文件失败」⇒ 经统一内核
+		// 写外部卷（S3/DAV/版本恢复/跨卷复制）丢失全部归类（#2285 只覆盖了两条漏网中的另外两条）。
+		return WriteTargetResult{}, writeTargetError(logger, ctx, remotePath, false, werr)
 	}
 	shaHex, md5Hex, blockMD5s, _ := dg.Result()
 	serverChecksum := shaHex
@@ -593,10 +595,11 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 // errArchiveExistsHTTPError 是 O_EXCL 同名已存在 → 409（对齐归档既有语义）。
 var errArchiveExistsHTTPError = &HTTPError{Status: http.StatusConflict, Message: "归档文件已存在", Reason: reasonConflict}
 
-// unsupportedOnVolumeHTTPError 把「卷能力边界」错误映射为 400（**唯一实现**，两条写路径共用：
-// 外部卷 sink 直写 / writeTarget 收口路径）。
+// unsupportedOnVolumeHTTPError 把「卷能力边界」错误映射为 400（**唯一实现**，供
+// `writeTargetError`——所有写面失败的**唯一收口**——调用：本地卷写、统一内核外部卷写、
+// HTTP 上传的 sink 直写三条路径都经它归类）。
 //
-// 2026-12-11 真机：secretdata 不支持 0 字节文件，但映射只覆盖了其中一条路径 ⇒ 另一条仍是
+// 2026-12-11 真机：secretdata 不支持 0 字节文件，但映射起初只覆盖了一条路径 ⇒ 其余仍是
 // 500「保存文件失败」，用户与运维都无从判断。
 func unsupportedOnVolumeHTTPError(err error) *HTTPError {
 	if !errors.Is(err, syncpkg.ErrUnsupported) {
