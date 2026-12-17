@@ -137,6 +137,24 @@ func (s *Service) finishSessionAfterComplete(owner, uploadID string) {
 	store.CleanupSessionAfter(uploadID, 5*time.Second)
 }
 
+// recordCompleteUploadMetrics 记分块上传 complete **成功**的计量（全局 uploadBytes +
+// per-owner 上传字节 + 成功卷 IO）。分块内容经 init/chunk 多次写请求到达（均不计），
+// `POST /upload/complete` 是分块上传请求的**唯一**计量落点——与单次上传处理器
+// （`write.go` 的 `Upload` 尾部）同口径：Prometheus BytesUploaded/FilesUploaded 与
+// per-owner `GET /api/usage/report` 的 upload_bytes 此前**完全遗漏全部分块上传**。
+// 计量卷取**目标卷** session.Volume（空 = 默认卷）。
+func (s *Service) recordCompleteUploadMetrics(owner string, session *ChunkedUploadSession, start time.Time) {
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
+		return
+	}
+	mr.RecordUpload(session.TotalSize)
+	if owner != "" {
+		mr.RecordUploadForOwner(owner, session.TotalSize)
+	}
+	mr.RecordVolumeIO(session.Volume, "upload", time.Since(start), true)
+}
+
 // acquireCompleteTargets 取 complete 的 staging 租户、user 桶相对路径，并取 rel 文件级
 // 互斥锁（T6c move 锁架构延伸：complete 原子 rename 与并发 move 共用同 rel 锁，无锁时
 // move 删源后 complete 仍可把文件落回源卷 ⇒ 与目标卷副本并存）。返回 ok=false 表示已回包
@@ -162,6 +180,7 @@ func (s *Service) acquireCompleteTargets(w http.ResponseWriter, owner string, se
 
 // UploadComplete 合并所有分块完成上传。
 func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	owner, uploadID, store, session, ok := s.parseCompleteRequest(w, r)
 	if !ok {
 		return
@@ -218,6 +237,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.recordCompleteMetadata(owner, uploadID, session, finalChecksum)
+			s.recordCompleteUploadMetrics(owner, session, start)
 			s.sendJSON(w, ChunkCompleteResponse{
 				Success:      true,
 				Filename:     session.Filename,
@@ -270,6 +290,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.recordCompleteMetadata(owner, uploadID, session, finalChecksum)
+	s.recordCompleteUploadMetrics(owner, session, start)
 
 	s.rt.logger().Info("文件合并完成", "file_name", session.Filename, "checksum", shortid.ShortHash(finalChecksum), "size", session.TotalSize)
 	// 成功语义：`overwrote` 在合并前已由版本检查得出（同一事实也用于覆盖写审计）。

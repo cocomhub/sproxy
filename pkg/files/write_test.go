@@ -34,6 +34,11 @@ type fakeMetrics struct {
 	uploadBytes int64
 	uploadCalls int
 	deleteCalls int
+	// uploadOwnerCalls/uploadOwnerBytes/uploadOwner 记 per-owner RecordUploadForOwner 落点
+	// （owner 维度计量报告用，写路径用例断言）。
+	uploadOwnerCalls int
+	uploadOwnerBytes int64
+	uploadOwner      string
 	// downloadCalls/downloadBytes 记全局 RecordDownload 落点；downloadOwnerCalls/
 	// downloadOwnerBytes/downloadOwner 记 per-owner RecordDownloadForOwner 落点
 	// （owner 维度计量报告用，读路径用例断言）。
@@ -42,6 +47,11 @@ type fakeMetrics struct {
 	downloadOwnerCalls int
 	downloadOwnerBytes int64
 	downloadOwner      string
+	// volumeIOUploadCalls/volumeIOUploadOK/volumeIOUploadVolume 记 op=upload 的
+	// RecordVolumeIO 落点（卷 IO 指标用，断言成功/失败与落盘卷名）。
+	volumeIOUploadCalls  int
+	volumeIOUploadOK     int
+	volumeIOUploadVolume string
 }
 
 func (m *fakeMetrics) RecordUpload(bytes int64) { m.uploadBytes += bytes; m.uploadCalls++ }
@@ -49,9 +59,22 @@ func (m *fakeMetrics) RecordDownload(bytes int64) {
 	m.downloadBytes += bytes
 	m.downloadCalls++
 }
-func (m *fakeMetrics) RecordDelete()                                      { m.deleteCalls++ }
-func (m *fakeMetrics) RecordVolumeIO(string, string, time.Duration, bool) {}
-func (m *fakeMetrics) RecordUploadForOwner(string, int64)                 {}
+func (m *fakeMetrics) RecordDelete() { m.deleteCalls++ }
+func (m *fakeMetrics) RecordVolumeIO(volume, op string, _ time.Duration, ok bool) {
+	if op != "upload" {
+		return
+	}
+	m.volumeIOUploadCalls++
+	if ok {
+		m.volumeIOUploadOK++
+		m.volumeIOUploadVolume = volume
+	}
+}
+func (m *fakeMetrics) RecordUploadForOwner(owner string, bytes int64) {
+	m.uploadOwnerCalls++
+	m.uploadOwnerBytes += bytes
+	m.uploadOwner = owner
+}
 func (m *fakeMetrics) RecordDownloadForOwner(owner string, bytes int64) {
 	m.downloadOwnerCalls++
 	m.downloadOwnerBytes += bytes
