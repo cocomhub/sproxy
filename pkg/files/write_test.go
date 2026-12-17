@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // fakeMetrics 是 Metrics 接缝的替身：记录写面调用次数/字节，供用例断言计量落点。
@@ -244,6 +245,33 @@ func TestService_Upload_SuccessWritesFileAndHeaders(t *testing.T) {
 	}
 	if env.metrics.uploadCalls != 1 || env.metrics.uploadBytes != int64(len(body)) {
 		t.Fatalf("Metrics=%+v want {uploadCalls:1 uploadBytes:%d}", env.metrics, len(body))
+	}
+}
+
+// TestService_Upload_ExternalVolume_RecordsUploadMetricOnce 钉住「一次成功上传只计一次全局
+// 上传计量」这条不变量：HTTP `POST /upload` 的**唯一**计量落点是处理器成功尾部（write.go 的
+// RecordUpload/RecordUploadForOwner），域内 `writeExternalSettle` 不得再记一次——否则上传到
+// **外部卷**（route.Sink 非 nil）时全局 BytesUploaded/FilesUploaded 恒翻倍。
+// 本地卷不经该分支（走 writeTargetLocalSettle，不计量），故此前无用例覆盖这条重复计数。
+func TestService_Upload_ExternalVolume_RecordsUploadMetricOnce(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.metrics = &fakeMetrics{}
+	// 路由到外部卷写面：Sink 非 nil ⇒ WriteFile 走 writeExternalSettle（HTTP 上传外部卷分支）。
+	sink := &metaCaptureSink{metaFS: syncpkg.NewLocalFS(t.TempDir(), nil)}
+	env.routeUpload = func(context.Context, string, string, string, int64, string) (UploadRoute, error) {
+		return UploadRoute{VolumeName: "ext", Sink: sink, Release: func() {}}, nil
+	}
+	env.enableWriteDefaults()
+
+	body := []byte("external upload body")
+	rr := env.upload(t, "alice", "f.bin", body, sha256Hex(body), 0)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("外部卷上传应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if env.metrics.uploadCalls != 1 || env.metrics.uploadBytes != int64(len(body)) {
+		t.Fatalf("外部卷上传全局计量应恰好 1 次/%d 字节（处理器与域内不得双重计数）, got %+v",
+			len(body), env.metrics)
 	}
 }
 
