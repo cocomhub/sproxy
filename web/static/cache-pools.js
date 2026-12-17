@@ -814,8 +814,7 @@ function cacheTp(tpl, params) {
     box.hidden = false;
     items.forEach(function (d) {
       var line = document.createElement('div');
-      line.className = 'mono';
-      line.style.fontSize = '11.5px';
+      line.className = 'mono fs-xs';
       line.textContent = String(d.name || '') + '：（已禁用，未生效）' + String(d.reason || '');
       box.appendChild(line);
     });

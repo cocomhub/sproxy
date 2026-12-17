@@ -19,9 +19,50 @@
     return '部分卷读取失败，结果可能不完整：' + names.join('、') + '（可稍后点「刷新」重试）';
   }
 
+  /**
+   * KIND_BY_EXT：扩展名 → 类型分组（唯一事实源；只影响名称前「类型方块」的配色）。
+   *
+   * 为什么按扩展名：服务端列表不返回 MIME，扩展名是客户端唯一可用信号。只做**分组**，
+   * 不做真实性判断（`.png` 里装什么无所谓，用户看的是「这行大概是张图」）。
+   */
+  var KIND_BY_EXT = {
+    png: 'img', jpg: 'img', jpeg: 'img', gif: 'img', webp: 'img', svg: 'img', bmp: 'img', ico: 'img', avif: 'img', heic: 'img',
+    mp4: 'vid', mkv: 'vid', mov: 'vid', avi: 'vid', webm: 'vid', m4v: 'vid', flv: 'vid', wmv: 'vid', mpg: 'vid',
+    mp3: 'aud', wav: 'aud', flac: 'aud', aac: 'aud', ogg: 'aud', m4a: 'aud', opus: 'aud',
+    pdf: 'doc', doc: 'doc', docx: 'doc', txt: 'doc', md: 'doc', rst: 'doc', rtf: 'doc', odt: 'doc', tex: 'doc',
+    csv: 'sheet', tsv: 'sheet', xls: 'sheet', xlsx: 'sheet', ods: 'sheet',
+    zip: 'arch', tar: 'arch', gz: 'arch', tgz: 'arch', bz2: 'arch', xz: 'arch', '7z': 'arch', rar: 'arch', zst: 'arch',
+    js: 'code', ts: 'code', jsx: 'code', tsx: 'code', go: 'code', py: 'code', rs: 'code', java: 'code',
+    c: 'code', cpp: 'code', h: 'code', hpp: 'code', cs: 'code', rb: 'code', php: 'code', sh: 'code', ps1: 'code',
+    html: 'code', css: 'code', scss: 'code', json: 'code', yaml: 'code', yml: 'code', toml: 'code', xml: 'code', sql: 'code'
+  };
+
+  /**
+   * fileBadge：名称 → 名称列前「类型方块」的 `{ text, cls }`（纯函数，便于单测）。
+   *
+   * 为什么需要（2026-12-17 实测，审计 C2）：名称列此前是裸文本，一整列文件只能靠逐个读扩展名
+   * 分辨类型，图片/视频/文档在视觉上完全一样。方块显示 2~4 字符的扩展名并按大类着色：
+   * 零字体依赖（不引图标字体 / SVG sprite ⇒ 不加 CSP 负担与体积），扩展名本身也是用户认识的信息。
+   *
+   * 边界：`.bashrc` 这类点开头的隐藏文件 **不是**扩展名（点在第 0 位 ⇒ 视为无扩展名）；
+   * 超过 5 字符的「扩展名」多半是文件名的一部分（`archive.20261217`）⇒ 同样按无扩展名处理。
+   */
+  function fileBadge(name, isDir) {
+    if (isDir) { return { text: 'DIR', cls: 'ftile ftile-dir' }; }
+    var s = String(name == null ? '' : name);
+    var dot = s.lastIndexOf('.');
+    var ext = (dot > 0 && dot < s.length - 1) ? s.slice(dot + 1).toLowerCase() : '';
+    if (!ext || ext.length > 5) { return { text: 'FILE', cls: 'ftile ftile-file' }; }
+    return { text: ext.slice(0, 4).toUpperCase(), cls: 'ftile ftile-' + (KIND_BY_EXT[ext] || 'file') };
+  }
+
   // 纯函数导出（node --test）：放在 document 守卫之前，无 DOM 环境也能测。
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { partialHintText: partialHintText, truncatedHintText: truncatedHintText };
+    module.exports = {
+      partialHintText: partialHintText,
+      truncatedHintText: truncatedHintText,
+      fileBadge: fileBadge
+    };
   }
 
   if (typeof document === 'undefined') { return; }
@@ -275,7 +316,9 @@
   function actionBtn(label, name, action) {
     var b = document.createElement('button');
     b.type = 'button';
-    b.className = 'btn btn-ghost btn-sm';
+    // 破坏性动作（删除）用语义色区分：此前 4 个动作逐像素相同地排在行尾，
+    // 「删除」紧挨「重命名」，全靠读文字才能确认点对了（2026-12-17 实测）。
+    b.className = 'btn btn-ghost btn-sm' + (action === 'delete' ? ' btn-danger' : '');
     b.textContent = label;
     b.setAttribute('data-file', name);
     b.setAttribute('data-action', action);
@@ -353,6 +396,14 @@
       // `clip`：超长文件名/路径必须换行（`overflow-wrap:anywhere`），否则整张表被撑宽、
       // 右侧操作列被推到屏幕外（`.clip` 样式早就有、但此前**没有任何视图用它**）。
       nameTd.className = 'clip name';
+      // 类型方块：装饰性（扩展名已在文件名里）⇒ `aria-hidden`；目录例外，方块是行内唯一的
+      // 「这是目录」标志（服务端目录名不带斜杠），必须能被读屏读到（见 fileBadge 注释）。
+      var badge = fileBadge(file.name, file.isDir);
+      var tile = document.createElement('span');
+      tile.className = badge.cls;
+      tile.textContent = badge.text;
+      if (file.isDir) { tile.title = '目录'; } else { tile.setAttribute('aria-hidden', 'true'); }
+      nameTd.appendChild(tile);
       var link = document.createElement('a');
       link.href = file.isDir ? hashForSubdir(state.query ? file.name : f.joinSubdir(subdir, file.name)) : '#';
       if (!file.isDir) { link.setAttribute('data-preview', file.name); }
@@ -362,12 +413,6 @@
       link.title = file.name;
       link.setAttribute('data-i18n-skip', '');
       nameTd.appendChild(link);
-      if (file.isDir) {
-        var tag = document.createElement('span');
-        tag.className = 'pill pill-mute';
-        tag.textContent = '目录';
-        nameTd.appendChild(tag);
-      }
       tr.appendChild(nameTd);
 
       var volTd = document.createElement('td');

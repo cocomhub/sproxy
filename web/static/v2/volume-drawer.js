@@ -243,7 +243,7 @@
 
     if (sec.read_only) {
       var ro = document.createElement('div');
-      ro.className = 'banner banner-warn';
+      ro.className = 'banner banner-info';
       ro.textContent = '该卷未装配设置持久化后端（state_store），规则只读。';
       card.appendChild(ro);
     }
@@ -369,7 +369,7 @@
 
     if (sec.read_only) {
       var ro = document.createElement('div');
-      ro.className = 'banner banner-warn';
+      ro.className = 'banner banner-info';
       ro.textContent = '该卷未装配设置持久化后端（state_store），开关只读。';
       card.appendChild(ro);
     }
