@@ -58,6 +58,9 @@ type externalChunkEnv struct {
 	sink *fakeExternalSink
 	// routeCalls 记录 Route 被调用的次数（断言 init 走了一次定卷）。
 	routeCalls int
+	// metrics 是计量器替身接缝（默认 nil = 不计量，既有用例零变化）；读路径用例经此断言
+	// RecordDownload / RecordDownloadForOwner 落点。
+	metrics *fakeMetrics
 }
 
 // fakeExternalSink 实现 UploadSink：内容留在内存（模拟远端后端），可断言「写完的内容 == 源」。
@@ -378,7 +381,7 @@ func (e *externalChunkEnv) Resolve(r *http.Request) (DownloadPath, error) {
 func (e *externalChunkEnv) Record(context.Context, string, string, string, string) {}
 
 func (e *externalChunkEnv) handlers(chunkSize int64) *Service {
-	svc, err := New(e,
+	opts := []Option{
 		WithLogger(func() *slog.Logger { return e.logger }),
 		WithActor(e),
 		WithVolumes(e),
@@ -392,7 +395,13 @@ func (e *externalChunkEnv) handlers(chunkSize int64) *Service {
 		WithChunkSize(func() int64 { return chunkSize }),
 		// 转存重试退避注入 0 等待（重试循环瞬时完成；生产走 time.Sleep）。
 		WithRetrySleep(func(time.Duration) {}),
-	)
+	}
+	// metrics 只在用例显式注入时才接线（nil 时不 append，避免装箱成「非 nil 接口 + nil 指针」
+	// 让 metricsRecorder 误判为已装配）。
+	if e.metrics != nil {
+		opts = append(opts, WithMetrics(e.metrics))
+	}
+	svc, err := New(e, opts...)
 	if err != nil {
 		panic("测试装配 files.New 失败: " + err.Error())
 	}
@@ -749,4 +758,44 @@ func sinkKeys(f *fakeExternalSink) map[string]struct{} {
 // containsStr 报告 ss 是否含 s（测试断言辅助）。
 func containsStr(ss []string, s string) bool {
 	return slices.Contains(ss, s)
+}
+
+// TestServeExternalChunk_RecordsOwnerDownloadBytes 钉住**外部卷分块下载成功也必须按请求主体
+// 记 per-owner 下载字节**（计量报告 owner 维度，roadmap 11.10-⑩ 片 2）。
+//
+// 回归来源（2026-12-17）：`serveExternalChunk` 成功路径只调 `RecordDownload`（全局）+
+// `RecordVolumeIO`，**漏调** `RecordDownloadForOwner`——而整文件 `/download`
+// （`finishDownload`）与本地 `/download/chunk`（`writeChunkSuccess`）两条成功路径都记了。
+// 后果：经 `/download/chunk` 拉取外部卷（secretdata 加密卷 / 私密外部卷）的字节在 owner
+// 维度计量被**整段漏计**（usageStore per-owner 用量少算、按量计费偏低），且三条下载成功
+// 路径口径不一致。本用例以「全局 + per-owner 落点」双断言钉住一致性。
+func TestServeExternalChunk_RecordsOwnerDownloadBytes(t *testing.T) {
+	t.Parallel()
+	env := newExternalChunkEnv(t)
+	env.metrics = &fakeMetrics{}
+	h := env.handlers(4096)
+
+	// fakeShortSource 只提供 avail 字节；avail==size ⇒ 本次为**成功**读取（n == length）。
+	payload := int64(1234)
+	src := &fakeShortSource{size: payload, avail: payload}
+	dp := DownloadPath{Filename: "movie.bin", VolumeName: "v-ext", Source: src}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/download/chunk", nil)
+
+	h.serveExternalChunk(rec, req, dp, 0, payload)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("外部卷分块成功读应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if env.metrics.downloadCalls != 1 || env.metrics.downloadBytes != payload {
+		t.Fatalf("全局 RecordDownload 落点不符: calls=%d bytes=%d want calls=1 bytes=%d",
+			env.metrics.downloadCalls, env.metrics.downloadBytes, payload)
+	}
+	if env.metrics.downloadOwnerCalls != 1 {
+		t.Fatalf("外部卷分块下载成功必须记 per-owner 下载字节（RecordDownloadForOwner calls=%d）",
+			env.metrics.downloadOwnerCalls)
+	}
+	if env.metrics.downloadOwner != "alice" || env.metrics.downloadOwnerBytes != payload {
+		t.Fatalf("per-owner 落点不符: owner=%q bytes=%d want owner=alice bytes=%d",
+			env.metrics.downloadOwner, env.metrics.downloadOwnerBytes, payload)
+	}
 }

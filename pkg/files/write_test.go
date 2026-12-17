@@ -33,14 +33,29 @@ type fakeMetrics struct {
 	uploadBytes int64
 	uploadCalls int
 	deleteCalls int
+	// downloadCalls/downloadBytes 记全局 RecordDownload 落点；downloadOwnerCalls/
+	// downloadOwnerBytes/downloadOwner 记 per-owner RecordDownloadForOwner 落点
+	// （owner 维度计量报告用，读路径用例断言）。
+	downloadCalls      int
+	downloadBytes      int64
+	downloadOwnerCalls int
+	downloadOwnerBytes int64
+	downloadOwner      string
 }
 
-func (m *fakeMetrics) RecordUpload(bytes int64)                           { m.uploadBytes += bytes; m.uploadCalls++ }
-func (m *fakeMetrics) RecordDownload(int64)                               {}
+func (m *fakeMetrics) RecordUpload(bytes int64) { m.uploadBytes += bytes; m.uploadCalls++ }
+func (m *fakeMetrics) RecordDownload(bytes int64) {
+	m.downloadBytes += bytes
+	m.downloadCalls++
+}
 func (m *fakeMetrics) RecordDelete()                                      { m.deleteCalls++ }
 func (m *fakeMetrics) RecordVolumeIO(string, string, time.Duration, bool) {}
 func (m *fakeMetrics) RecordUploadForOwner(string, int64)                 {}
-func (m *fakeMetrics) RecordDownloadForOwner(string, int64)               {}
+func (m *fakeMetrics) RecordDownloadForOwner(owner string, bytes int64) {
+	m.downloadOwnerCalls++
+	m.downloadOwnerBytes += bytes
+	m.downloadOwner = owner
+}
 
 // locateOwnerFileDefault 复刻生产 locateOwnerFile 的单卷/默认卷快路径：stat 命中即定位
 // （默认卷名 = 卷集合默认卷；VolSet 未装配时为空串）。多卷下的逐卷探测不在替身范围。
