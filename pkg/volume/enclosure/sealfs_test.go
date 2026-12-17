@@ -187,3 +187,48 @@ type directURLFS struct {
 func (d *directURLFS) DirectURL(_ context.Context, relPath string) (string, bool, error) {
 	return "https://cdn.example/" + relPath, true, nil
 }
+
+// sealMetaRecorder 记录 meta 写是否触达底层（证明封印路径的 meta 写既不落底层、也不谎报成功）。
+type sealMetaRecorder struct {
+	syncpkg.FS
+	registerCalls int
+	updateCalls   int
+}
+
+func (r *sealMetaRecorder) RegisterMeta(_ context.Context, _ string, _ int64, _ string, _ int64, _ map[string]any) error {
+	r.registerCalls++
+	return nil
+}
+
+func (r *sealMetaRecorder) UpdateMetaExtra(_ context.Context, _ string, _ map[string]any) error {
+	r.updateCalls++
+	return nil
+}
+
+// TestSealFS_MetaWritesRejected 钉住「meta 写面同样受封印约束」（RegisterMeta / UpdateMetaExtra）。
+//
+// 回归来源（PR #2015 装饰器转发收敛）：`if err := s.writeErr(rel); err != nil { return nil }`
+// —— 把 `ErrSealed` 吞成成功 ⇒ 调用方无法归因（HTTP 409 丢失），且与同批次的
+// FileMeta/ChecksumAndSize（保留 `return err`）及本文件头部契约（写面命中 ⇒ ErrSealed）矛盾。
+// 变异：把 `return err` 改回 `return nil` ⇒ 本用例红（assertSealedWrite 命中 nil）。
+func TestSealFS_MetaWritesRejected(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rec := &sealMetaRecorder{FS: syncpkg.NewLocalFS(t.TempDir(), nil)}
+	sf := NewSealFS(rec, []storage.SealRule{{Path: "private/vault", Wrapper: "vault", Mode: storage.SealHidden}})
+	assertSealedWrite(t, sf.RegisterMeta(ctx, "private/vault/f.bin", 1, "s", 0, nil), "RegisterMeta")
+	assertSealedWrite(t, sf.UpdateMetaExtra(ctx, "private/vault/f.bin", map[string]any{"k": "v"}), "UpdateMetaExtra")
+	if rec.registerCalls != 0 || rec.updateCalls != 0 {
+		t.Fatalf("封印路径的 meta 写必须被拦在装饰层（不得触达底层）: register=%d update=%d", rec.registerCalls, rec.updateCalls)
+	}
+	// 非封印路径照常转发（零回归）。
+	if err := sf.RegisterMeta(ctx, "private/other/f.bin", 1, "s", 0, nil); err != nil {
+		t.Fatalf("非封印路径 RegisterMeta 应放行: %v", err)
+	}
+	if err := sf.UpdateMetaExtra(ctx, "private/other/f.bin", map[string]any{"k": "v"}); err != nil {
+		t.Fatalf("非封印路径 UpdateMetaExtra 应放行: %v", err)
+	}
+	if rec.registerCalls != 1 || rec.updateCalls != 1 {
+		t.Fatalf("非封印路径 meta 写应触达底层: register=%d update=%d", rec.registerCalls, rec.updateCalls)
+	}
+}
