@@ -22,8 +22,9 @@ import (
 // writeFaceNonTablePatterns 是不经 Route 声明、因此不可能出现在写面索引里的模式：
 // 子树挂载（/dav/、/s3/、/ui/）与直接注册的极少数端点（根重定向、健康检查、隧道传输面、
 // 动态插件登录面）。S3 的写方法由 isWriteFaceRoute 显式判定（前缀 + 方法）。
+// `/ui/{$}` 是 `/ui/` 旧页精确路径的 301 重定向端点（与 `/{$}` 同为只读重定向）。
 var writeFaceNonTablePatterns = map[string]bool{
-	"/s/{token}": true, "/tunnel": true, "/ui/": true, "/{$}": true,
+	"/s/{token}": true, "/tunnel": true, "/ui/": true, "/ui/{$}": true, "/{$}": true,
 	"/healthz": true, "/version": true, "/metrics": true, "/livez": true, "/readyz": true,
 	"/dav/": true, "/s3/": true,
 }
