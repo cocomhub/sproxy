@@ -7,6 +7,7 @@ package volumestate
 // ——单个 10 万文件的目录也能吃掉全部内存，故超预算的单目录快照直接不缓存。
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -87,5 +88,32 @@ func TestCache_StoreOversizedDoesNotNukeOthers(t *testing.T) {
 	}
 	if got := c.totalEntries; got != 3 {
 		t.Fatalf("totalEntries 应仍为 3，got %d", got)
+	}
+}
+
+// TestCache_RefreshAllResetsTotalEntries：RefreshAll 直接清空 LRU ⇒ 必须把 totalEntries 一并归零。
+//
+// 否则计量残留为「幽灵占用」：evictLocked 按 totalEntries 判预算，残留让可用容量被**永久压缩**
+// （清空后 lru 为空，任何 removeElemLocked 都无从扣减 ⇒ 残留永不收敛）。RefreshAll 是用户显式
+// 重建入口（`POST /api/volumes/refresh` 无 volume / `sclient volume refresh` 无参）。
+//
+// 变异：RefreshAll 不归零 totalEntries（历史缺陷）⇒ 本用例红。
+func TestCache_RefreshAllResetsTotalEntries(t *testing.T) {
+	t.Parallel()
+	c := New(Options{MaxEntries: 100, MaxTotalEntries: 10})
+	c.store("vol", "a", &DirSnapshot{Entries: mkEntries(6), Volume: "vol"})
+	if got := c.totalEntries; got != 6 {
+		t.Fatalf("前置：totalEntries 应为 6，got %d", got)
+	}
+	if err := c.RefreshAll(context.Background()); err != nil {
+		t.Fatalf("RefreshAll: %v", err)
+	}
+	if got := c.totalEntries; got != 0 {
+		t.Fatalf("RefreshAll 后 totalEntries 必须归零，got %d（残留会永久压缩可用容量）", got)
+	}
+	// 预算应完整可用：再写入恰好占满预算的快照必须保留，不被残留计量挤掉。
+	c.store("vol", "b", &DirSnapshot{Entries: mkEntries(10), Volume: "vol"})
+	if snap, _ := c.lookup(cacheKey("vol", "b")); snap == nil {
+		t.Fatal("RefreshAll 后预算应完整可用，新快照不应被残留计量挤掉")
 	}
 }

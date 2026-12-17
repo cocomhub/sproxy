@@ -400,6 +400,9 @@ func (c *Cache) RefreshAll(_ context.Context) error {
 	dropped := c.lru.Len()
 	c.lru.Init()
 	c.items = make(map[string]*list.Element, c.maxItems)
+	// 直接清空 LRU 绕过了 removeElemLocked ⇒ 必须显式归零计量，否则 totalEntries 残留为
+	// 「幽灵占用」：evictLocked 按 totalEntries 判预算，可用容量被永久压缩（且永不收敛）。
+	c.totalEntries = 0
 	c.mu.Unlock()
 	if c.opts.Store != nil {
 		c.opts.Store.RemoveAll()
