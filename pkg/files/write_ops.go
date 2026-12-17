@@ -388,9 +388,9 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 	// 双账本结算：覆盖写 Adjust(prev, written) + Release；新文件 Commit(written)。
 	// 口径：**实测物理足迹**优先（卷自报；secretdata 含 parity/meta pad）⇒ 与释放侧同口径。
 	a.route.Commit(prev, s.settleSize(a.route, a.input.Owner, a.remotePath, a.input.ClientSize))
-	if mr := s.rt.metricsRecorder(); mr != nil {
-		mr.RecordUpload(a.input.ClientSize)
-	}
+	// **不在此记全局上传计量**：本函数只从 HTTP `POST /upload`（`WriteFile` 外部卷分支）到达，
+	// 该请求的**唯一**计量落点是处理器成功尾部（write.go 的 RecordUpload/RecordUploadForOwner）。
+	// 此处若再记一次，上传到外部卷时全局 BytesUploaded/FilesUploaded 恒翻倍（本地卷不经本分支）。
 	// **meta 跟随数据**（2026-12 用户裁定）：外部卷上传成功后同卷写侧车 meta，
 	// 否则文件在远端而元数据只在服务器本地 ⇒ 本地数据清理/重建后元数据（含标签）即丢失。
 	// 复用上面**已算好的整文件 SHA-256**（单块 meta，零额外哈希）；失败只 Warn
