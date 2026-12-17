@@ -234,15 +234,7 @@ func (c *Cache) lookup(key string) (*DirSnapshot, *list.Element) {
 func (c *Cache) store(vol, fsPath string, snap *DirSnapshot) {
 	key := cacheKey(vol, fsPath)
 	c.mu.Lock()
-	if elem, ok := c.items[key]; ok {
-		if ce, _ := elem.Value.(*cacheEntry); ce != nil {
-			ce.snap = snap
-		}
-		c.lru.MoveToFront(elem)
-	} else {
-		c.items[key] = c.lru.PushFront(&cacheEntry{key: key, vol: vol, path: fsPath, snap: snap})
-	}
-	c.evictLocked()
+	c.putLocked(key, vol, fsPath, snap)
 	c.mu.Unlock()
 	if c.opts.Store != nil && c.persistAllowed(vol) {
 		c.opts.Store.Save(vol, fsPath, snap)
@@ -261,9 +253,16 @@ func (c *Cache) persistAllowed(vol string) bool {
 func (c *Cache) pushFront(key, vol, fsPath string, snap *DirSnapshot) *list.Element {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.putLocked(key, vol, fsPath, snap)
+}
+
+// putLocked 插入/更新快照并维护 totalEntries —— **唯一记账点**（store 与 pushFront 共用，
+// 避免两处各写一份导致计量漂移）。返回元素；单目录快照超总预算 ⇒ 不入场并丢弃旧快照
+// （返回 nil：淘汰循环也放不下，且单条巨型条目会挤占全部预算）。调用方持锁。
+func (c *Cache) putLocked(key, vol, fsPath string, snap *DirSnapshot) *list.Element {
 	size := len(snap.Entries)
-	// 单目录快照超过总预算 ⇒ 不缓存（否则淘汰循环也放不下，且单条巨型条目会挤占全部预算）。
 	if size > c.maxTotalEntries {
+		c.removeElemLocked(c.items[key])
 		return nil
 	}
 	if elem, ok := c.items[key]; ok {
@@ -282,6 +281,18 @@ func (c *Cache) pushFront(key, vol, fsPath string, snap *DirSnapshot) *list.Elem
 	return elem
 }
 
+// removeElemLocked 摘除元素并同步 items/totalEntries（调用方持锁；nil 安全）。
+func (c *Cache) removeElemLocked(elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	c.lru.Remove(elem)
+	if ce, _ := elem.Value.(*cacheEntry); ce != nil {
+		delete(c.items, ce.key)
+		c.totalEntries -= len(ce.snap.Entries)
+	}
+}
+
 // evictLocked 超容淘汰（调用方持锁）：目录数 + **总条目预算** 双上限。
 func (c *Cache) evictLocked() {
 	for c.lru.Len() > c.maxItems || c.totalEntries > c.maxTotalEntries {
@@ -289,11 +300,7 @@ func (c *Cache) evictLocked() {
 		if back == nil {
 			return
 		}
-		c.lru.Remove(back)
-		if ce, _ := back.Value.(*cacheEntry); ce != nil {
-			delete(c.items, ce.key)
-			c.totalEntries -= len(ce.snap.Entries)
-		}
+		c.removeElemLocked(back)
 	}
 }
 
@@ -318,11 +325,7 @@ func (c *Cache) drop(key string, elem *list.Element) {
 		if ce, _ := elem.Value.(*cacheEntry); ce != nil {
 			vol, p = ce.vol, ce.path
 		}
-		c.lru.Remove(elem)
-		delete(c.items, key)
-		if ce, _ := elem.Value.(*cacheEntry); ce != nil {
-			c.totalEntries -= len(ce.snap.Entries)
-		}
+		c.removeElemLocked(elem)
 	}
 	c.mu.Unlock()
 	if c.opts.Store != nil && vol != "" {
@@ -372,13 +375,11 @@ func (c *Cache) Invalidate(ref ObjectRef) {
 func (c *Cache) Refresh(_ context.Context, vol string) error {
 	c.mu.Lock()
 	var dropped []string
-	for key, elem := range c.items {
+	for _, elem := range c.items {
 		ce, _ := elem.Value.(*cacheEntry)
 		if ce != nil && ce.vol == vol {
 			dropped = append(dropped, ce.path)
-			c.lru.Remove(elem)
-			delete(c.items, key)
-			c.totalEntries -= len(ce.snap.Entries)
+			c.removeElemLocked(elem)
 		}
 	}
 	c.mu.Unlock()
