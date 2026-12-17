@@ -1509,6 +1509,7 @@
     "秒": "seconds",
     "第": "Page ",
     "系统": "System",
+    "运维": "Operations",
     "紧凑": "Compact",
     "统计读取中…": "Reading stats...",
     "统计读取失败：": "Stats read failed: ",

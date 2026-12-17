@@ -74,6 +74,45 @@ body {
 
 .content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px 18px 40px; }
 
+/* ---------- 工具类（跨分区复用的最小集合） ----------
+   2026-12-17 实测：index.html 有 278 处内联样式，其中最高频的几类其实**已有类名或已有语义**，
+   只是类没定义 / 作用域太窄，于是每处都补了一遍 `style="…"`。下面把这几类收成工具类，
+   内联样式随之删除（视觉保持不变，仅把「各写各的」变成「一处定义」）。 */
+/* 撑开器：工具条 / 卡片标题行里把右侧动作推到底（`.topbar .spacer` 之外的地方此前写了无效）。 */
+.spacer { flex: 1 1 auto; }
+/* 次要说明文字（11.5px 灰）：`.card-h .hint` 的作用域版在，卡片外此前一律 `muted` + 内联字号。 */
+.hint { font-size: var(--fs-xs); color: var(--text-3); }
+/* 横幅 / 卡片内的一行「说明 + 撑开 + 动作」布局（`.banner` 里 7 处手写同一串 flex 属性）。 */
+.banner-row { display: flex; gap: var(--sp-4); align-items: center; flex-wrap: wrap; }
+/* 相邻卡片自动 14px 间距：此前每张卡手写 `style="margin-top:14px"`（11 处）。
+   `.kpis + .card` 是唯一的例外：概览页「KPI 网格」与随后的卡片之间没有卡片兄弟，
+   靠 `.card + .card` 匹配不到，于是那一张单独写了内联 —— 一并收进来。 */
+.card + .card, .kpis + .card { margin-top: var(--sp-6); }
+/* 字号工具类：值即 tokens 的 --fs-*（11/11.5/12px…），用于 `.muted` 这类
+   「已有颜色类、仍需显式字号」的静态文本，替代 `style="font-size:Npx"`。
+
+   `!important` 是刻意的，不是随手加：这些类**替换的正是内联样式**，而内联样式天然压过一切
+   非重要作者规则；可组件类（`.mono` 12px、`.ct-json` 的 margin、`.banner` 的 margin-bottom…）
+   在本文件里**定义得更晚** ⇒ 不加 !important 就会被它们反压。2026-12-17 实测踩到 2 处静默失效：
+   `#v2-cp-disabled` 的 `mb-8`、`details.ct-json` 的 `mt-8`（改前是内联样式，改后 8px 被组件默认值吞掉）。
+   语义与 `[hidden] { display:none !important }` 相同：这是「必须赢」的工具类，而非普通组件类。 */
+.fs-2xs { font-size: var(--fs-2xs) !important; } /* 11px */
+.fs-xs { font-size: var(--fs-xs) !important; }   /* 11.5px */
+.fs-sm { font-size: var(--fs-sm) !important; }   /* 12px */
+.fs-md { font-size: var(--fs-md) !important; }   /* 12.5px */
+/* 间距工具类：名字里的数字就是 px（= 改造前的现状值），便于与旧内联样式逐条核对。
+   只登记实际出现过的值，不新造体系。`!important` 同字号类，保证压过组件默认 margin。 */
+.mt-2 { margin-top: 2px !important; } .mt-4 { margin-top: 4px !important; } .mt-6 { margin-top: 6px !important; }
+.mt-8 { margin-top: 8px !important; } .mt-10 { margin-top: 10px !important; } .mt-12 { margin-top: 12px !important; } .mt-14 { margin-top: 14px !important; }
+.mb-2 { margin-bottom: 2px !important; } .mb-4 { margin-bottom: 4px !important; } .mb-6 { margin-bottom: 6px !important; }
+.mb-8 { margin-bottom: 8px !important; } .mb-10 { margin-bottom: 10px !important; } .mb-12 { margin-bottom: 12px !important; }
+.my-8 { margin: 8px 0 !important; } .my-10 { margin: 10px 0 !important; }
+/* `.row`：卡片内「标签 + 控件」横排行。2026-12-17 实测：HTML 里 6 处 `class="row"` 配
+   内联 flex，但类**没有定义**（同 `.card-title` 那类死类）⇒ 把排布收进类里。
+   默认底部对齐（贴合标签里带 `<br>` + 输入的基线），需要垂直居中时加 `.row-center`。 */
+.row { display: flex; gap: var(--sp-3); flex-wrap: wrap; align-items: flex-end; }
+.row-center { align-items: center; }
+
 /* ---------- 组件 ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -100,7 +139,11 @@ body {
   outline: none; box-shadow: var(--ring);
 }
 
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+/* 卡片用最轻的一级阴影（`--shadow-1`）代替「纯描边」：`--border` 在浅色主题只有 1.1:1，
+   白卡叠在 `--bg` 上几乎看不出「这是一块」。阴影仅 4% 透明，只提供一层极浅的抬升，
+   不引入「浮起来」的观感（浮层统一用 `--shadow-2`）。此前 `--shadow-1` 定义了却没人用。 */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1); }
 .card-h {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; row-gap: 6px;
   padding: 12px 14px; border-bottom: 1px solid var(--border);
@@ -132,6 +175,13 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .banner-warn {
   border-color: color-mix(in srgb, var(--warn) 34%, transparent);
   background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+/* 信息型横幅：**中性说明**（「该卷未装配 state_store，规则只读」这类状态提示）此前一律借用了
+   `banner-warn`，于是米黄底 + 警示边框把「只是说明」渲染成「出事了」。
+   2026-12-17 实测：卷抽屉 2 处、缓存池 1 处属此列。语义色用 `--info`。 */
+.banner-info {
+  border-color: color-mix(in srgb, var(--info) 30%, transparent);
+  background: color-mix(in srgb, var(--info) 7%, transparent);
 }
 
 .table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
@@ -205,6 +255,26 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .table a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .table tr.is-dir a { font-weight: 600; }
 
+/* 名称列前的**类型方块**（2026-12-17，审计 C2）：名称列此前是裸文本，一整列文件只能靠逐个
+   读扩展名分辨，图片/视频/文档在视觉上完全一样。方块显示 2~4 字符扩展名 + 大类语义色，
+   零字体依赖（不引图标字体 / SVG sprite ⇒ 不加 CSP 与体积负担）。
+   `inline-grid` + 固定宽高：方块宽度一致 ⇒ 名称列左边缘对齐（这是「到位」与「凑合」的分界）。 */
+.ftile {
+  flex: 0 0 auto; display: inline-grid; place-items: center;
+  width: 30px; height: 17px; margin-right: 8px; border-radius: 4px;
+  font-family: var(--mono); font-size: 9px; font-weight: 700; letter-spacing: .02em;
+  vertical-align: middle; color: var(--text-3); background: var(--surface-3);
+}
+.ftile-img { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ftile-vid { color: var(--bad-text); background: color-mix(in srgb, var(--bad) 13%, transparent); }
+.ftile-aud { color: var(--warn-text); background: color-mix(in srgb, var(--warn) 15%, transparent); }
+.ftile-doc { color: var(--info-text); background: color-mix(in srgb, var(--info) 13%, transparent); }
+.ftile-sheet { color: var(--ok-text); background: color-mix(in srgb, var(--ok) 13%, transparent); }
+/* 目录 / 代码 / 压缩包 / 未知类型统一中性底：语义色只有 5 个，硬凑会撞车（`--accent` 已被图片占用）。
+   显式列出而不依赖基类兜底：本仓 `css-class-gate` 吃过「类名存在但没规则」的亏，宁可多一行选择器。 */
+.ftile-dir, .ftile-file, .ftile-code, .ftile-arch { color: var(--text-3); background: var(--surface-3); }
+.ftile-dir { color: var(--text); }
+
 .pill {
   display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px;
   border: 1px solid transparent; border-radius: 999px;
@@ -242,13 +312,23 @@ body.pv-open, body.dr-open { overflow: hidden; }
   width: 24px; height: 24px; margin: -4.5px; cursor: pointer; }
 .cb:checked { background: var(--accent); border-color: var(--accent); }
 .btn-sm { height: 26px; padding: 0 8px; font-size: 12px; }
-.btn-danger { background: var(--bad); border-color: transparent; color: #fff; }
+/* 危险按钮前景用 `--bad-fg`（浅色 = 白、深色 = 近黑）：深色主题的 `--bad`(#f16a72) 偏亮，
+   白字只有 2.98:1（WCAG AA 小字需 4.5）；近黑文字约 6.1:1。浅色主题下与原 `#fff` 等价。 */
+.btn-danger { background: var(--bad); border-color: transparent; color: var(--bad-fg); }
 .btn[disabled] { opacity: .45; cursor: not-allowed; }
 /* 动作列**允许换行**：按钮 `nowrap` + 数量多（任务行最多 6 个）时，auto 布局会把
    「任务/名称」列压成竖条 —— 实测 1400px 下任务名只剩 64px、1024px 下 36px 且整表溢出。
    允许动作列内部折行后，主信息列能拿到应有的宽度（行高略增，可接受）。 */
 .table .actions { white-space: normal; }
 .table td.actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; min-width: 220px; }
+/* 行内动作按钮的**可点暗示**（2026-12-17 实测，审计 C1）：动作是 `btn btn-ghost btn-sm`，
+   ghost = 无边框无底色 ⇒ 在密集表格里看起来就是 4 个并列的词，看不出可点。
+   只加暗示、不加常驻边框噪声：默认次级文字色（不与名称抢注意力），悬停给底色 + 边框。
+   破坏性动作（删除）用语义色区分，避免与「重命名」逐像素相同导致误点。 */
+.table td.actions .btn-ghost { color: var(--text-2); border-color: transparent; }
+.table td.actions .btn-ghost:hover { color: var(--text); background: var(--surface-3); border-color: var(--border); }
+.table td.actions .btn-danger { background: transparent; border-color: transparent; color: var(--bad-text); }
+.table td.actions .btn-danger:hover { background: var(--bad); border-color: transparent; color: var(--bg); }
 /* 名称列最小宽度：再窄也要能读出文件名/任务名（配合上面的动作列折行）。 */
 .table td.name { min-width: 180px; }
 
@@ -389,10 +469,20 @@ body.pv-open, body.dr-open { overflow: hidden; }
   .rail-toggle .cs-cur { font-weight: 600; }
 }
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px 14px; }
+.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: 12px 14px; box-shadow: var(--shadow-1); }
 .kpi .k { font-size: 12px; color: var(--text-2); }
-.kpi .v { font-size: 24px; font-weight: 680; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.kpi .v { font-size: 24px; font-weight: 680; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .kpi .d { font-size: 11.5px; color: var(--text-3); }
+/* KPI 网格窄屏重排（2026-12-17 实测 390×844）：4 列固定时每格仅 ~80px，
+   `38.00 KB` 在 24px 字号下折成两行、`10 files · 38.00 KB` 截断、卡片高度参差。
+   900px 起降到 2 列（值不再折行），560px 起单列（手机上横向也读得顺）。
+   与「下一步」网格（#v2-cs-next）同一断点，避免中间出现没人测过的宽度。 */
+@media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) {
+  .kpis { grid-template-columns: 1fr; }
+  .kpi .v { font-size: 20px; }
+}
 @media (max-width: 900px) {
   /* 窄屏不再需要「横滚 + 渐隐提示」：分区栏已是覆盖面板，宽度自适应视口。 */
   .cs-nav { width: min(300px, 92vw); }

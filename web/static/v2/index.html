@@ -42,7 +42,7 @@
       <div class="who" id="v2-account">
         <div class="avatar" id="v2-account-initial" aria-hidden="true">?</div>
         <div><div id="v2-account-name" style="font-size:12.5px;font-weight:600">匿名</div>
-          <div class="muted" id="v2-account-sub" style="font-size:11px">只读模式</div></div>
+          <div class="muted fs-2xs" id="v2-account-sub">只读模式</div></div>
       </div>
     </div>
   </aside>
@@ -100,7 +100,7 @@
           <div class="card-h">
             <div class="crumbs" id="v2-crumbs"></div>
             <span class="hint" id="v2-count"></span>
-            <span class="spacer" style="flex:1"></span>
+            <span class="spacer"></span>
             <button class="btn btn-ghost" id="v2-onboarding-open" type="button" hidden>首次引导</button>
             <button class="btn btn-ghost" id="v2-vol-refresh" type="button" title="清卷状态缓存" data-i18n="volRefresh">清缓存</button>
             <button class="btn" id="v2-refresh" type="button" data-i18n="refresh">刷新</button>
@@ -111,7 +111,7 @@
               style="width:190px">
             <button class="btn btn-ghost" id="v2-search-btn" type="button" data-i18n="searchBtn">搜索</button>
             <button class="btn btn-ghost" id="v2-search-clear" type="button" hidden data-i18n="clear">清除</button>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <!-- 上传触发器必须是**真实按钮**：`<label for>` 不在 Tab 序列里，而 file input 是 hidden
                  ⇒ 键盘用户此前**完全无法上传**（2026-12-13 逐路由 Tab 实测）。 -->
             <button class="btn btn-primary" id="v2-upload-open" type="button" data-i18n="upload">上传</button>
@@ -130,18 +130,18 @@
             </span>
           </div>
           <div class="banner" id="v2-onboarding-verify-hint" hidden role="status">
-            <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <span class="banner-row">
               <span>首次引导：上传任意文件即可完成配置。</span>
-              <span style="flex:1"></span>
+              <span class="spacer"></span>
               <button class="btn btn-sm" id="v2-onboarding-verify-open" type="button">打开引导</button>
             </span>
           </div>
           <div id="v2-files-state" class="banner" hidden role="status">
             <!-- 失败可恢复：外部卷不可达 / 会话过期时，用户必须有一条原地重试的出路
                  （此前只有一行红字，刷新整页才行 —— 而整页刷新又会再跑一次失败的卷状态前置）。 -->
-            <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <span class="banner-row">
               <span id="v2-files-state-text"></span>
-              <span style="flex:1"></span>
+              <span class="spacer"></span>
               <button class="btn btn-sm" id="v2-files-retry" type="button" hidden>重试</button>
               <!-- 搜索 0 匹配时的**可执行出路**：搜索走内存索引，刚上传/非正常退出后索引可能落后
                    （列表是实时扫描，能看见；搜索看不见）⇒ 给「重建索引并重试」而不是让用户以为文件没了。 -->
@@ -154,18 +154,18 @@
             </span>
           </div>
           <div id="v2-pending" class="banner" hidden role="status">
-            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <div class="banner-row">
               <span id="v2-pending-text"></span>
-              <span style="flex:1"></span>
+              <span class="spacer"></span>
               <button class="btn btn-sm" id="v2-pending-continue" type="button">自动续传 / 选择文件</button>
               <button class="btn btn-ghost btn-sm" id="v2-pending-ignore" type="button">忽略</button>
             </div>
           </div>
           <!-- 选择工具条：Ctrl+A / 全选框勾选后，用户**必须**能一键清空
                （v1 有「取消选择」按钮，v2 此前只能逐个取消或取消全选框——全选框在小屏常被表头挤走）。 -->
-          <div class="toolbar" id="v2-sel-bar" hidden style="margin:6px 0">
+          <div class="toolbar mt-6 mb-6" id="v2-sel-bar" hidden>
             <span class="muted" id="v2-sel-count"></span>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <button class="btn btn-ghost btn-sm" id="v2-sel-clear" type="button">取消选择</button>
           </div>
           <table class="table cards-narrow">
@@ -181,7 +181,7 @@
           </table>
           <div class="load-more" id="v2-load-more-wrap" hidden>
             <button class="btn" id="v2-load-more" type="button">加载更多</button>
-            <span class="muted" id="v2-load-more-hint" style="font-size:12px"></span>
+            <span class="muted fs-sm" id="v2-load-more-hint"></span>
           </div>
         </div>
       </section>
@@ -193,7 +193,7 @@
             <button class="chip" data-tf="running" aria-pressed="false" id="v2-tf-running-chip">进行中 <span class="num" id="v2-tf-running">0</span></button>
             <button class="chip" data-tf="failed" aria-pressed="false" id="v2-tf-failed-chip">失败 <span class="num" id="v2-tf-failed">0</span></button>
             <button class="chip" data-tf="completed" aria-pressed="false" id="v2-tf-completed-chip">已完成 <span class="num" id="v2-tf-completed">0</span></button>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <span class="pill pill-ok" id="v2-tf-auto" role="button" tabindex="0" aria-pressed="true"><span class="dot"></span>自动刷新 5s</span>
             <button class="btn" id="v2-tf-refresh" type="button">刷新</button>
           </div>
@@ -201,7 +201,7 @@
           <!-- 任务表由控制台的同一引擎渲染（唯一实现）：筛选/排序/分页/跨页选择/批量动作都在这里，
                不再有「控制台·云端任务」第二套入口（2026-12-09 信息架构重构，片 4）。 -->
             <div class="cspane" data-cspane="tasks">
-              <div class="toolbar" style="margin-bottom:10px">
+              <div class="toolbar mb-10">
                 <b>云端任务</b>
                 <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" data-page-search style="width:200px">
                 <select id="v2-cs-tasks-sort" aria-label="排序">
@@ -229,8 +229,8 @@
                   <option value="completed">已完成</option>
                   <option value="cancelled">已取消</option>
                 </select>
-                <span style="flex:1"></span>
-                <span class="muted" id="v2-cs-tasks-sel" style="font-size:12px" hidden></span>
+                <span class="spacer"></span>
+                <span class="muted fs-sm" id="v2-cs-tasks-sel" hidden></span>
                 <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-sel-clear" type="button" hidden>清空选择</button>
                 <button class="btn btn-ghost" id="v2-cs-tasks-retry" type="button" disabled>重试所选</button>
                 <button class="btn btn-ghost" id="v2-cs-tasks-cancel" type="button" disabled>取消所选</button>
@@ -240,12 +240,12 @@
                 <input id="v2-cs-tasks-import" type="file" accept=".tsv,text/tab-separated-values" hidden>
                 <button class="btn" id="v2-cs-tasks-refresh" type="button">刷新</button>
               </div>
-              <div class="toolbar" id="v2-cs-tasks-groups" style="margin-bottom:8px"></div>
-              <div class="muted" id="v2-cs-tasks-recent" style="font-size:11.5px;margin-bottom:8px" hidden></div>
-              <div id="v2-cs-tasks-detail" class="card" hidden style="margin-bottom:10px">
+              <div class="toolbar mb-8" id="v2-cs-tasks-groups"></div>
+              <div class="muted fs-xs mb-8" id="v2-cs-tasks-recent" hidden></div>
+              <div id="v2-cs-tasks-detail" class="card mb-10" hidden>
                 <div class="card-title">任务详情</div>
                 <div id="v2-cs-tasks-detail-body"></div>
-                <details class="ct-json" style="margin-top:8px">
+                <details class="ct-json mt-8">
                   <summary>原始 JSON</summary>
                   <pre class="json" id="v2-cs-tasks-detail-json"></pre>
                 </details>
@@ -263,7 +263,7 @@
                 <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
                   <div class="muted">提交下载链接后在此查看。</div></div>
                 <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
-                  <span class="muted" id="v2-cs-tasks-page" style="font-size:12px"></span>
+                  <span class="muted fs-sm" id="v2-cs-tasks-page"></span>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-prev" type="button">上一页</button>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-next" type="button">下一页</button>
                 </div>
@@ -271,10 +271,10 @@
             </div>
         </div>
 
-        <div class="card" style="margin-top:14px">
+        <div class="card">
           <div class="card-h">
             <h2>任务组</h2><span class="hint">组内任务共享来源与目标卷；组链式即按组批量下载</span>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <button class="btn" id="v2-grp-refresh" type="button">刷新</button>
             <button class="btn" id="v2-chain-open" type="button">链式下载</button>
             <button class="btn btn-primary" id="v2-grp-create" type="button">创建组</button>
@@ -289,13 +289,13 @@
             <div class="muted">创建组后可整组取消/重试。</div></div>
           <div class="load-more" id="v2-grp-more-wrap" hidden>
             <button class="btn" id="v2-grp-more" type="button">加载更多组</button>
-            <span class="muted" id="v2-grp-loaded" style="font-size:12px"></span>
+            <span class="muted fs-sm" id="v2-grp-loaded"></span>
           </div>
         </div>
-        <div class="card" style="margin-top:14px">
+        <div class="card">
           <div class="card-h">
             <h2>同步任务</h2><span class="hint">push / pull / both；冲突与删除策略按任务独立</span>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <button class="btn" id="v2-sync-refresh" type="button">刷新</button>
             <button class="btn btn-primary" id="v2-sync-create" type="button">新建同步</button>
           </div>
@@ -312,10 +312,10 @@
 
         <!-- 同步冲突：v1 有（`/api/sync/conflicts` 面板 + 采用我方/对方），v2 此前**整块缺失**。
              冲突是 merge3 自动合并失败后**必须人工裁决**的状态，看不到就等于同步静默卡住。 -->
-        <div class="card" style="margin-top:14px">
+        <div class="card">
           <div class="card-h">
             <h2>同步冲突</h2><span class="hint">自动合并失败的文件，需要人工选择采用哪一侧</span>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <button class="btn" id="v2-cf-refresh" type="button">刷新</button>
           </div>
           <div id="v2-cf-state" class="banner" hidden role="status"></div>
@@ -381,7 +381,7 @@
         <div class="card">
           <div class="card-h">
             <b>回收站</b><span class="hint" id="v2-trash-count"></span>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <select id="v2-trash-volume" aria-label="按卷筛选回收站" hidden></select>
             <button class="btn btn-ghost" id="v2-trash-refresh" type="button">刷新</button>
             <button class="btn" id="v2-trash-empty" type="button">清空全部</button>
@@ -422,9 +422,9 @@
           </button>
           <div class="section-body">
             <div data-cspane="overview">
-            <div class="toolbar" style="margin-bottom:12px">
+            <div class="toolbar mb-12">
               <b>概览</b><span class="hint muted" title="数据来自 /api/stats 与各分区接口的只读聚合">系统当前状态一览</span>
-              <span style="flex:1"></span>
+              <span class="spacer"></span>
               <button class="btn" id="v2-cs-refresh" type="button">刷新</button>
             </div>
             <div id="v2-cs-state" class="banner" hidden role="status"></div>
@@ -435,12 +435,12 @@
               <div class="card-b" id="v2-cs-next"></div>
             </div>
             <div class="kpis" id="v2-cs-kpis"></div>
-            <div class="card" style="margin-top:14px">
+            <div class="card">
               <div class="card-h"><h2>存储水位</h2><span class="hint" title="口径：配额层（quota）为权威；不含回收站与历史版本">已用 / 上限</span></div>
               <div class="card-b" id="v2-cs-storage">加载中…</div>
-              <div class="muted" id="v2-cs-scanned" style="font-size:11.5px;margin-top:6px" hidden></div>
+              <div class="muted fs-xs mt-6" id="v2-cs-scanned" hidden></div>
             </div>
-            <div class="card" style="margin-top:14px">
+            <div class="card">
               <div class="card-h"><h2>卷</h2><span class="hint">名称 / 类型 / 模式 / 容量</span></div>
               <table class="table cards-narrow">
                 <thead><tr><th scope="col">名称</th><th scope="col" style="width:110px">类型</th><th scope="col" style="width:90px">模式</th>
@@ -451,7 +451,7 @@
             </div>
 
               <!-- 「最近审计」卡片：此前误放在 pane 之外 ⇒ 每个控制台分区都会显示；归位到概览。 -->
-            <div class="card" style="margin-top:14px" id="v2-cs-audit-card">
+            <div class="card" id="v2-cs-audit-card">
               <div class="card-h"><h2>最近审计</h2><span class="hint">仅管理员可读</span></div>
               <table class="table cards-narrow">
                 <thead><tr><th scope="col" style="width:120px">时间</th><th scope="col">操作</th><th scope="col" style="width:110px">Actor</th>
@@ -462,8 +462,8 @@
             </div>
             </div>
             <div class="cspane" data-cspane="shares" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>分享链接</b><span class="muted" style="font-size:12px">全部链接（含口令/一次性/水印状态）</span>
+              <div class="toolbar mb-10">
+                <b>分享链接</b><span class="muted fs-sm">全部链接（含口令/一次性/水印状态）</span>
                 <select id="v2-sh-state" aria-label="按状态筛选">
                   <option value="">全部</option>
                   <option value="active">有效</option>
@@ -471,7 +471,7 @@
                   <option value="ot">一次性</option>
                   <option value="pw">有口令</option>
                 </select>
-                <span style="flex:1"></span>
+                <span class="spacer"></span>
                 <button class="btn" id="v2-sh-refresh" type="button">刷新</button>
               </div>
               <div id="v2-sh-banner" class="banner" hidden role="status"></div>
@@ -486,8 +486,8 @@
               </div>
             </div>
             <div class="cspane" data-cspane="issues" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>待处理事项</b><span class="muted" style="font-size:12px">人工处置需填写说明（写入审计）</span>
+              <div class="toolbar mb-10">
+                <b>待处理事项</b><span class="muted fs-sm">人工处置需填写说明（写入审计）</span>
                 <select id="v2-cs-issues-status" aria-label="按状态筛选">
                   <option value="">全部状态</option>
                   <option value="needs_human">需人工</option>
@@ -495,7 +495,7 @@
                   <option value="resolved">已解决</option>
                 </select>
                 <input id="v2-cs-issues-q" placeholder="关键字（路径/说明）" aria-label="筛选待处理事项" style="width:180px">
-                <span style="flex:1"></span>
+                <span class="spacer"></span>
                 <button class="btn btn-ghost" id="v2-cs-issues-export" type="button">导出 CSV</button>
                 <button class="btn btn-ghost" id="v2-cs-issues-scan" type="button">立即扫描</button>
                 <button class="btn" id="v2-cs-issues-refresh" type="button">刷新</button>
@@ -513,7 +513,7 @@
                 <div class="empty" id="v2-cs-issues-empty" hidden><b>暂无待处理事项</b>
                   <div class="muted">存储审查与上传/重命名会自动登记。</div></div>
                 <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
-                  <span class="muted" id="v2-cs-issues-page" style="font-size:12px"></span>
+                  <span class="muted fs-sm" id="v2-cs-issues-page"></span>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-issues-prev" type="button">上一页</button>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-issues-next" type="button">下一页</button>
                 </div>
@@ -558,9 +558,9 @@
           </button>
           <div class="section-body">
             <div class="cspane" data-cspane="volumes">
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>卷</b><span class="muted" style="font-size:12px">只读展示 + 刷新卷状态</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mb-10">
+                <b>卷</b><span class="muted fs-sm">只读展示 + 刷新卷状态</span>
+                <span class="spacer"></span>
                 <button class="btn" id="v2-vl-refresh" type="button">刷新全部卷</button>
               </div>
               <div id="v2-vl-state" class="banner" hidden role="status"></div>
@@ -574,10 +574,10 @@
                 <div class="empty" id="v2-vl-empty" hidden><b>没有可用卷</b>
                   <div class="muted">检查服务端卷配置或 ACL。</div></div>
               </div>
-              <div class="card" style="margin-top:14px">
-                <div class="toolbar" style="margin-bottom:8px">
-                  <b>我的配额</b><span class="muted" style="font-size:12px">按卷明细（未知值不显示成 0）</span>
-                  <span style="flex:1"></span>
+              <div class="card">
+                <div class="toolbar mb-8">
+                  <b>我的配额</b><span class="muted fs-sm">按卷明细（未知值不显示成 0）</span>
+                  <span class="spacer"></span>
                   <button class="btn btn-ghost" id="v2-qt-refresh" type="button">刷新</button>
                 </div>
                 <div id="v2-qt-state" class="banner" hidden role="status"></div>
@@ -592,12 +592,12 @@
                   <div class="muted">该账号在所有可访问卷上都没有每用户配额权威。</div></div>
                 <!-- 等待队列（后端 `/api/quota` 的 `wait` 块，S4 可观测）：
                      `wait.volumes=0` ⇒ 无可观测面（**不伪造零等待**，用专门文案说明）。 -->
-                <div id="v2-qt-wait" class="muted" style="margin-top:12px;font-size:12px" hidden></div>
+                <div id="v2-qt-wait" class="muted mt-12 fs-sm" hidden></div>
               </div>
-              <div class="card" style="margin-top:14px">
-                <div class="toolbar" style="margin-bottom:8px">
-                  <b>用户卷</b><span class="muted" style="font-size:12px">建/删卷请用 CLI 或 API（页面只读）</span>
-                  <span style="flex:1"></span>
+              <div class="card">
+                <div class="toolbar mb-8">
+                  <b>用户卷</b><span class="muted fs-sm">建/删卷请用 CLI 或 API（页面只读）</span>
+                  <span class="spacer"></span>
                   <button class="btn btn-ghost" id="v2-vl-user-refresh" type="button">刷新</button>
                 </div>
                 <table class="table cards-narrow">
@@ -608,14 +608,14 @@
                 </table>
                 <div class="empty" id="v2-vl-user-empty" hidden><b>没有用户卷</b>
                   <div class="muted">sclient volume create 可创建外部后端卷。</div></div>
-                <div class="toolbar" style="margin-top:8px">
+                <div class="toolbar mt-8">
                   <button class="btn btn-ghost" id="v2-vl-create" type="button">创建用户卷…</button>
                 </div>
               </div>
-              <div class="card" style="margin-top:14px">
-                <div class="toolbar" style="margin-bottom:8px">
-                  <b>Secret 卷</b><span class="muted" style="font-size:12px">密钥只显示一次，请立即备份</span>
-                  <span style="flex:1"></span>
+              <div class="card">
+                <div class="toolbar mb-8">
+                  <b>Secret 卷</b><span class="muted fs-sm">密钥只显示一次，请立即备份</span>
+                  <span class="spacer"></span>
                   <button class="btn btn-ghost" id="v2-sec-refresh" type="button">刷新</button>
                   <button class="btn" id="v2-sec-create" type="button">创建随机密钥</button>
                 </div>
@@ -629,9 +629,9 @@
               </div>
             </div>
             <div class="cspane" data-cspane="cache" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b data-i18n="cs.cache">缓存池</b><span class="muted" style="font-size:12px">远程卷本地缓存：池/盘水位、条目统计、待补传积压</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mb-10">
+                <b data-i18n="cs.cache">缓存池</b><span class="muted fs-sm">远程卷本地缓存：池/盘水位、条目统计、待补传积压</span>
+                <span class="spacer"></span>
                 <button class="btn" id="v2-cp-refresh" type="button" data-i18n="refresh">刷新</button>
               </div>
               <div id="v2-cp-state" class="banner" hidden role="status"></div>
@@ -644,62 +644,62 @@
                 </table>
                 <div class="empty" id="v2-cp-empty" hidden><b data-i18n="cp.none">没有缓存池</b>
                   <div class="muted">还没有缓存池：点「新建缓存池」创建（立即生效，无需重启；也可在配置文件 cache_pools 里静态声明）。</div></div>
-                <div class="muted" style="font-size:11px;margin-top:6px">
+                <div class="muted fs-2xs mt-6">
                   卷级开关、清空与切换缓存池在对应卷的「详情」抽屉（本地缓存分区，运行期切换立即生效并持久化）；建卷时也可声明 extra.cache.pool，运行期可建/删池。
                 </div>
-                <div id="v2-cp-hit" class="muted" style="font-size:11.5px;margin-top:2px">命中率读取中…</div>
+                <div id="v2-cp-hit" class="muted fs-xs mt-2">命中率读取中…</div>
               </div>
 
-              <div class="toolbar" style="margin:14px 0 8px">
-                <b>缓存池管理</b><span class="muted" style="font-size:12px">创建 / 删除池（管理员）；条目浏览器可查看内容片段</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mt-14 mb-8">
+                <b>缓存池管理</b><span class="muted fs-sm">创建 / 删除池（管理员）；条目浏览器可查看内容片段</span>
+                <span class="spacer"></span>
                 <button class="btn" id="v2-cp-new" type="button" data-i18n="cp.new">新建缓存池</button>
               </div>
               <div id="v2-cp-ro-note" class="muted" hidden style="font-size:11.5px;margin:-4px 0 8px"></div>
-              <div id="v2-cp-disabled" class="banner banner-warn" hidden role="status" style="margin-bottom:8px"></div>
+              <div id="v2-cp-disabled" class="banner banner-warn mb-8" hidden role="status"></div>
               <div id="v2-cp-create-box" class="card" hidden>
-                <div class="muted" data-i18n="cp.createNote" style="font-size:11.5px;margin-bottom:2px">新建的池立即生效（Open → Rebuild → 淘汰 worker），并写入 meta/cache-pools.ui.yaml；同名 YAML 声明优先。</div>
-                <div class="muted" data-i18n="cp.createNote2" style="font-size:11.5px;margin-bottom:8px">盘路径不得与 storage_root 或卷根重叠。</div>
-                <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.fName">池名</span><br>
+                <div class="muted fs-xs mb-2" data-i18n="cp.createNote">新建的池立即生效（Open → Rebuild → 淘汰 worker），并写入 meta/cache-pools.ui.yaml；同名 YAML 声明优先。</div>
+                <div class="muted fs-xs mb-8" data-i18n="cp.createNote2">盘路径不得与 storage_root 或卷根重叠。</div>
+                <div class="row">
+                  <label class="muted fs-2xs"><span data-i18n="cp.fName">池名</span><br>
                     <input class="input mono" id="v2-cp-f-name" placeholder="mydisk-cipher" size="16"></label>
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.fPath">缓存目录（绝对路径）</span><br>
+                  <label class="muted fs-2xs"><span data-i18n="cp.fPath">缓存目录（绝对路径）</span><br>
                     <input class="input mono" id="v2-cp-f-path" placeholder="/var/cache/sproxy" size="30"></label>
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.fMax">容量上限（MiB，0=按物理可用）</span><br>
+                  <label class="muted fs-2xs"><span data-i18n="cp.fMax">容量上限（MiB，0=按物理可用）</span><br>
                     <input class="input mono" id="v2-cp-f-max" type="number" min="0" step="1" value="512" size="10"></label>
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.fAction">未命中默认动作</span><br>
+                  <label class="muted fs-2xs"><span data-i18n="cp.fAction">未命中默认动作</span><br>
                     <select class="input" id="v2-cp-f-action">
                       <option value="cache" data-i18n="cp.optCache">cache（缓存）</option>
                       <option value="nocache" data-i18n="cp.optNoCache">nocache（不缓存）</option>
                     </select></label>
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.fMatch">仅缓存匹配路径（RE2 子串，可空）</span><br>
+                  <label class="muted fs-2xs"><span data-i18n="cp.fMatch">仅缓存匹配路径（RE2 子串，可空）</span><br>
                     <input class="input mono" id="v2-cp-f-match" placeholder="^s/" size="14"></label>
                   <button class="btn btn-primary" id="v2-cp-create-submit" type="button" data-i18n="cp.create">创建</button>
                   <button class="btn" id="v2-cp-create-cancel" type="button" data-i18n="cp.cancel">取消</button>
                 </div>
-                <div id="v2-cp-create-state" class="banner" hidden role="status" style="margin-top:8px"></div>
+                <div id="v2-cp-create-state" class="banner mt-8" hidden role="status"></div>
               </div>
 
               <div id="v2-cp-entries-box" class="card" hidden style="margin-top:10px">
-                <div class="toolbar" style="margin-bottom:8px">
+                <div class="toolbar mb-8">
                   <b>条目</b><span class="mono" id="v2-cp-entries-pool"></span>
-                  <span class="muted" style="font-size:11.5px">窗口条目是区间读产生的片段；awaiting_upload 为尚未补传远端的唯一副本（不可淘汰）</span>
-                  <span style="flex:1"></span>
+                  <span class="muted fs-xs">窗口条目是区间读产生的片段；awaiting_upload 为尚未补传远端的唯一副本（不可淘汰）</span>
+                  <span class="spacer"></span>
                   <button class="btn" id="v2-cp-entries-close" type="button" data-i18n="cp.close">关闭</button>
                 </div>
-                <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.vol">卷</span><br>
+                <div class="row mb-8">
+                  <label class="muted fs-2xs"><span data-i18n="cp.vol">卷</span><br>
                     <input class="input mono" id="v2-cp-e-volume" placeholder="全部" size="12"></label>
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.state">状态</span><br>
+                  <label class="muted fs-2xs"><span data-i18n="cp.state">状态</span><br>
                     <select class="input" id="v2-cp-e-state">
                       <option value="" data-i18n="cp.all">全部</option>
                       <option value="clean" data-i18n="cp.optClean">clean（已与远端一致）</option>
                       <option value="awaiting_upload" data-i18n="cp.optAwaiting">awaiting_upload（待上传）</option>
                       <option value="unverified" data-i18n="cp.optUnverified">unverified（待核对）</option>
                     </select></label>
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.prefix">路径前缀</span><br>
+                  <label class="muted fs-2xs"><span data-i18n="cp.prefix">路径前缀</span><br>
                     <input class="input mono" id="v2-cp-e-prefix" placeholder="alice/user" size="18"></label>
-                  <label class="muted" style="font-size:11px"><span data-i18n="cp.sort">排序</span><br>
+                  <label class="muted fs-2xs"><span data-i18n="cp.sort">排序</span><br>
                     <select class="input" id="v2-cp-e-sort">
                       <option value="" selected data-i18n="cp.sortVolPath">卷 + 路径</option>
                       <option value="access" data-i18n="cp.sortLru">最久未访问在前</option>
@@ -714,49 +714,49 @@
                     <th scope="col" style="width:150px" data-i18n="cp.access">最近访问</th><th scope="col" style="width:150px" data-i18n="cp.actions">操作</th></tr></thead>
                   <tbody id="v2-cp-e-body"></tbody>
                 </table>
-                <div class="row" style="display:flex;gap:8px;align-items:center;margin-top:6px">
+                <div class="row row-center mt-6">
                   <button class="btn" id="v2-cp-e-prev" type="button" data-i18n="cp.prev">上一页</button>
                   <button class="btn" id="v2-cp-e-next" type="button" data-i18n="cp.next">下一页</button>
-                  <span class="muted" id="v2-cp-e-page" style="font-size:11.5px"></span>
+                  <span class="muted fs-xs" id="v2-cp-e-page"></span>
                 </div>
                 <div id="v2-cp-entry-detail" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
-                  <div class="toolbar" style="margin-bottom:6px">
+                  <div class="toolbar mb-6">
                     <b class="mono" id="v2-cp-d-path"></b>
-                    <span class="muted" id="v2-cp-d-meta" style="font-size:11.5px"></span>
-                    <span style="flex:1"></span>
+                    <span class="muted fs-xs" id="v2-cp-d-meta"></span>
+                    <span class="spacer"></span>
                     <button class="btn" id="v2-cp-d-close" type="button" data-i18n="cp.closeSnippet">关闭片段</button>
                   </div>
-                  <div class="row" style="display:flex;gap:8px;align-items:flex-end;margin-bottom:6px">
-                    <label class="muted" style="font-size:11px"><span data-i18n="cp.offset">offset（字节）</span><br>
+                  <div class="row mb-6">
+                    <label class="muted fs-2xs"><span data-i18n="cp.offset">offset（字节）</span><br>
                       <input class="input mono" id="v2-cp-d-offset" type="number" min="0" step="1" value="0" size="10"></label>
-                    <label class="muted" style="font-size:11px">length（≤65536）<br>
+                    <label class="muted fs-2xs">length（≤65536）<br>
                       <input class="input mono" id="v2-cp-d-length" type="number" min="1" max="65536" step="1" value="4096" size="8"></label>
                     <button class="btn" id="v2-cp-d-load" type="button" data-i18n="cp.read">读取</button>
                     <button class="btn" id="v2-cp-d-prev" type="button" data-i18n="cp.prevChunk">上一段</button>
                     <button class="btn" id="v2-cp-d-next" type="button" data-i18n="cp.nextChunk">下一段</button>
                     <button class="btn btn-danger" id="v2-cp-d-delete" type="button" data-i18n="cp.delEntry">删除该条目</button>
                   </div>
-                  <div class="muted" style="font-size:11.5px;margin-bottom:4px">
+                  <div class="muted fs-xs mb-4">
                     内容为本地缓存副本的原始字节；密文卷（secretdata）此处即密文。ASCII 视图不可打印字节显示为「.」。
                   </div>
                   <pre class="mono" id="v2-cp-d-dump" style="max-height:320px;overflow:auto;font-size:11.5px;background:var(--bg2);padding:8px;border-radius:6px"></pre>
-                  <div id="v2-cp-d-state" class="banner" hidden role="status" style="margin-top:6px"></div>
+                  <div id="v2-cp-d-state" class="banner mt-6" hidden role="status"></div>
                 </div>
               </div>
 
               <div id="v2-cp-files-box" class="card" hidden style="margin-top:10px">
-                <div class="toolbar" style="margin-bottom:8px">
+                <div class="toolbar mb-8">
                   <b>按原始文件</b><span class="mono" id="v2-cp-files-pool"></span>
-                  <span class="muted" style="font-size:11.5px">secretdata 卷的密文条目映射回原始文件；点行查看分块进度网格（不是内容）</span>
-                  <span style="flex:1"></span>
+                  <span class="muted fs-xs">secretdata 卷的密文条目映射回原始文件；点行查看分块进度网格（不是内容）</span>
+                  <span class="spacer"></span>
                   <button class="btn" id="v2-cp-files-close" type="button" data-i18n="cp.close">关闭</button>
                 </div>
-                <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
-                  <label class="muted" style="font-size:11px">物理卷<br>
+                <div class="row mb-8">
+                  <label class="muted fs-2xs">物理卷<br>
                     <input class="input mono" id="v2-cp-f-volume" placeholder="全部" size="12"></label>
-                  <label class="muted" style="font-size:11px">路径前缀<br>
+                  <label class="muted fs-2xs">路径前缀<br>
                     <input class="input mono" id="v2-cp-f-prefix" placeholder="s/" size="14"></label>
-                  <label class="muted" style="font-size:11px">排序<br>
+                  <label class="muted fs-2xs">排序<br>
                     <select class="input" id="v2-cp-f-sort">
                       <option value="" selected data-i18n="cp.path">路径</option>
                       <option value="coverage" data-i18n="cp.sortCoverage">覆盖率最低在前</option>
@@ -771,26 +771,26 @@
                     <th scope="col" style="width:70px" class="r" data-i18n="cp.entries">条目</th><th scope="col" style="width:80px" class="r" data-i18n="cp.unresolved">未解析</th></tr></thead>
                   <tbody id="v2-cp-files-body"></tbody>
                 </table>
-                <div class="toolbar" style="margin-top:8px">
+                <div class="toolbar mt-8">
                   <button class="btn" id="v2-cp-f-prev" type="button" data-i18n="cp.prev">上一页</button>
                   <button class="btn" id="v2-cp-f-next" type="button" data-i18n="cp.next">下一页</button>
-                  <span class="muted" id="v2-cp-f-page" style="font-size:11.5px"></span>
+                  <span class="muted fs-xs" id="v2-cp-f-page"></span>
                 </div>
-                <div id="v2-cp-files-state" class="banner" hidden role="status" style="margin-top:8px"></div>
+                <div id="v2-cp-files-state" class="banner mt-8" hidden role="status"></div>
 
                 <div id="v2-cp-grid-box" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
-                  <div class="toolbar" style="margin-bottom:6px">
+                  <div class="toolbar mb-6">
                     <b class="mono" id="v2-cp-grid-title" style="overflow-wrap:anywhere"></b>
-                    <span class="muted" id="v2-cp-grid-summary" style="font-size:11.5px"></span>
-                    <span style="flex:1"></span>
+                    <span class="muted fs-xs" id="v2-cp-grid-summary"></span>
+                    <span class="spacer"></span>
                     <button class="btn" id="v2-cp-grid-close" type="button" data-i18n="cp.closeGrid">关闭网格</button>
                   </div>
-                  <div class="row" style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+                  <div class="row row-center mb-6">
                     <label class="muted" style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px">
                       <input type="checkbox" id="v2-cp-grid-missing-only">
                       <span data-i18n="cp.onlyMissing">只看缺失（隐藏「已缓存区间」摘要）</span>
                     </label>
-                    <label class="muted" style="font-size:11.5px"><span data-i18n="cp.minGap">最小缺失段</span>
+                    <label class="muted fs-xs"><span data-i18n="cp.minGap">最小缺失段</span>
                       <select class="input" id="v2-cp-grid-missing-min">
                         <option value="4194304" selected>4 MiB</option>
                         <option value="16777216">16 MiB</option>
@@ -800,26 +800,26 @@
                       </select></label>
                   </div>
                   <div class="pg-legend" id="v2-cp-grid-legend"></div>
-                  <div id="v2-cp-grid" class="pg-grid" style="margin-top:6px"></div>
-                  <div class="muted" style="font-size:11px;margin-top:6px">
+                  <div id="v2-cp-grid" class="pg-grid mt-6"></div>
+                  <div class="muted fs-2xs mt-6">
                     <span data-i18n="cp.gridNote">每格 = 4 MiB 逻辑区间（超出上限时服务端自动放大并标注）；格内填充条 = 已缓存比例；悬停查看逻辑区间与物理落点，点击查看明细。</span>
                   </div>
                   <div id="v2-cp-grid-ranges" style="margin-top:8px;font-size:11.5px;overflow-wrap:anywhere"></div>
                   <div id="v2-cp-grid-detail" class="muted" hidden
                        style="margin-top:8px;font-size:11.5px;overflow-wrap:anywhere"></div>
-                  <div id="v2-cp-grid-unresolved" hidden style="margin-top:8px">
-                    <b style="font-size:12px">未解析条目</b>
+                  <div id="v2-cp-grid-unresolved" class="mt-8" hidden>
+                    <b class="fs-sm">未解析条目</b>
                     <ul class="mono" id="v2-cp-grid-unresolved-list"
                         style="margin:4px 0 0;padding-left:16px;font-size:11px;overflow-wrap:anywhere"></ul>
                   </div>
-                  <div id="v2-cp-grid-state" class="banner" hidden role="status" style="margin-top:6px"></div>
+                  <div id="v2-cp-grid-state" class="banner mt-6" hidden role="status"></div>
                 </div>
               </div>
             </div>
             <div class="cspane" data-cspane="mesh" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>Mesh 状态</b><span class="muted" style="font-size:12px">只读：面启用/监听地址/pin 数/角色</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mb-10">
+                <b>Mesh 状态</b><span class="muted fs-sm">只读：面启用/监听地址/pin 数/角色</span>
+                <span class="spacer"></span>
                 <button class="btn" id="v2-mesh-refresh" type="button">刷新</button>
               </div>
               <div id="v2-mesh-state" class="banner" hidden role="status"></div>
@@ -832,13 +832,13 @@
               </div>
             </div>
             <div class="cspane" data-cspane="hub" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>Hub 节点</b><span class="muted" style="font-size:12px">注册节点与转发统计；「踢出」仅管理员可见</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mb-10">
+                <b>Hub 节点</b><span class="muted fs-sm">注册节点与转发统计；「踢出」仅管理员可见</span>
+                <span class="spacer"></span>
                 <button class="btn" id="v2-hub-refresh" type="button">刷新</button>
               </div>
               <div id="v2-hub-state" class="banner" hidden role="status"></div>
-              <div class="muted" id="v2-hub-stats" style="font-size:12px;margin-bottom:8px" hidden></div>
+              <div class="muted fs-sm mb-8" id="v2-hub-stats" hidden></div>
               <div class="card">
                 <table class="table cards-narrow">
                   <thead><tr><th scope="col">节点</th><th scope="col">服务</th><th scope="col" style="width:90px">质量</th>
@@ -853,14 +853,14 @@
               </div>
             </div>
             <div class="cspane" data-cspane="verify" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
+              <div class="toolbar mb-10">
                 <b>checksum 巡检</b>
                 <input id="v2-vf-volume" placeholder="卷（留空 = 全部）" aria-label="按卷筛选巡检结果" style="width:180px">
-                <span style="flex:1"></span>
+                <span class="spacer"></span>
                 <button class="btn" id="v2-vf-run" type="button">开始巡检</button>
               </div>
               <div id="v2-vf-state" class="banner" hidden role="status"></div>
-              <div class="kpis" id="v2-vf-kpis" style="margin-bottom:12px"></div>
+              <div class="kpis mb-12" id="v2-vf-kpis"></div>
               <!-- 空态：首次进入且未跑巡检时，此前是**一片空白**（只有一行说明文字），
                    用户不知道「是没数据、还是没开始、还是没权限」。 -->
               <div class="empty" id="v2-vf-empty" hidden><b>尚未运行巡检</b>
@@ -868,12 +868,12 @@
               <div class="card">
                 <div class="card-title">问题明细（只隔离不删除）</div>
                 <div id="v2-vf-detail" class="kv-list" hidden></div>
-                <div class="muted" id="v2-vf-note" style="font-size:12px">巡检会重算每个台账文件的 SHA-256；
+                <div class="muted fs-sm" id="v2-vf-note">巡检会重算每个台账文件的 SHA-256；
                   不符的文件被隔离到租户 meta/quarantine/。</div>
               </div>
             </div>
             <div class="cspane" data-cspane="audit" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
+              <div class="toolbar mb-10">
                 <input id="v2-au-action" placeholder="动作（ai. 为前缀族）" aria-label="按动作筛选审计" style="width:200px">
                 <input id="v2-au-actor" placeholder="主体" aria-label="按主体筛选审计" style="width:140px">
                 <input id="v2-au-volume" placeholder="卷" aria-label="按卷筛选审计" style="width:120px">
@@ -885,7 +885,7 @@
                 </select>
                 <button class="btn" id="v2-au-apply" type="button">查询</button>
                 <button class="btn btn-ghost" id="v2-au-reset" type="button">重置</button>
-                <span style="flex:1"></span>
+                <span class="spacer"></span>
                 <button class="btn btn-ghost" id="v2-au-export" type="button">导出 JSON</button>
               </div>
               <div id="v2-au-state" class="banner" hidden role="status"></div>
@@ -901,9 +901,9 @@
               </div>
             </div>
             <div class="cspane" data-cspane="access" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>凭据</b><span class="muted" style="font-size:12px">仅管理员可见 AK 摘要（不下发明文 SK）</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mb-10">
+                <b>凭据</b><span class="muted fs-sm">仅管理员可见 AK 摘要（不下发明文 SK）</span>
+                <span class="spacer"></span>
                 <button class="btn btn-ghost" id="v2-ac-refresh" type="button">刷新</button>
               </div>
               <div id="v2-ac-state" class="banner" hidden role="status"></div>
@@ -916,15 +916,15 @@
                 <div class="empty" id="v2-ac-empty" hidden><b>暂无凭据</b>
                   <div class="muted">用 sclient trust 或 POST /api/credentials/register 登记。</div></div>
               </div>
-              <div class="card" style="margin-top:14px">
+              <div class="card">
                 <div class="card-title">接入指引</div>
                 <div id="v2-ac-guide" class="kv-list"></div>
               </div>
             </div>
             <div class="cspane" data-cspane="config" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>运行时配置</b><span class="muted" style="font-size:12px">仅提交变更字段</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mb-10">
+                <b>运行时配置</b><span class="muted fs-sm">仅提交变更字段</span>
+                <span class="spacer"></span>
                 <!-- 编辑后必须立刻可见「有未保存改动」（2026-12-11 实测：此前只有「刷新被阻断」时才出横幅，
                      用户改完不知道到底存没存）。与设置面板/卷规则的同一语义，单一来源在 config-console.js。 -->
                 <span class="pill pill-warn" id="v2-cfg-dirty" hidden>未保存的改动</span>
@@ -947,19 +947,19 @@
                   </label>
                   <label>日志落盘路径
                     <input id="v2-cfg-log-file" placeholder="空 = 仅 stdout（服务端重启后仍按配置文件）">
-                    <span class="muted" style="font-size:11px">运行期切换立即生效；重启后以配置文件 logging.file 为准</span>
+                    <span class="muted fs-2xs">运行期切换立即生效；重启后以配置文件 logging.file 为准</span>
                   </label>
                   <label>存储上限（字节）
                     <input id="v2-cfg-max-storage" inputmode="numeric" placeholder="0 = 不限制">
-                    <span class="muted" id="v2-cfg-max-storage-hint" style="font-size:11px"></span>
+                    <span class="muted fs-2xs" id="v2-cfg-max-storage-hint"></span>
                   </label>
                   <label>上传上限（字节）
                     <input id="v2-cfg-max-upload" inputmode="numeric">
-                    <span class="muted" id="v2-cfg-max-upload-hint" style="font-size:11px"></span>
+                    <span class="muted fs-2xs" id="v2-cfg-max-upload-hint"></span>
                   </label>
                   <label>Meta 上限（字节）
                     <input id="v2-cfg-max-meta" inputmode="numeric">
-                    <span class="muted" id="v2-cfg-max-meta-hint" style="font-size:11px"></span>
+                    <span class="muted fs-2xs" id="v2-cfg-max-meta-hint"></span>
                   </label>
                   <label>限流请求数
                     <input id="v2-cfg-rl-req" inputmode="numeric" placeholder="0 = 关闭">
@@ -968,18 +968,18 @@
                     <input id="v2-cfg-rl-win" placeholder="如 1m">
                   </label>
                   <label class="check"><input type="checkbox" id="v2-cfg-web-tunnel"> Web 域方法默认走加密隧道</label>
-                  <div class="muted" style="font-size:11.5px">只影响旧版页面（/ui/）；v2 页面始终直连 + SproxySig 签名。</div>
+                  <div class="muted fs-xs">只影响旧版页面（/ui/）；v2 页面始终直连 + SproxySig 签名。</div>
                 </div>
               </div>
-              <div class="card" style="margin-top:14px">
+              <div class="card">
                 <div class="card-title">只读信息</div>
                 <div id="v2-cfg-facts" class="kv-list"></div>
               </div>
             </div>
             <div class="cspane" data-cspane="notify" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>通知历史</b><span class="muted" style="font-size:12px">渠道自检会真实外发一条测试消息</span>
-                <span style="flex:1"></span>
+              <div class="toolbar mb-10">
+                <b>通知历史</b><span class="muted fs-sm">渠道自检会真实外发一条测试消息</span>
+                <span class="spacer"></span>
                 <button class="btn btn-ghost" id="v2-nt-refresh" type="button">刷新</button>
                 <button class="btn" id="v2-nt-test" type="button">渠道自检</button>
               </div>
@@ -1038,7 +1038,7 @@
         <button class="btn btn-primary btn-sm" id="v2-meta-save" type="button">保存</button>
       </div>
       <textarea id="v2-meta-edit" rows="6" aria-label="Meta JSON" placeholder='{"code":"EXAMPLE-001","label":"EXAMPLE"}'></textarea>
-      <div class="muted" style="font-size:11.5px">仅编辑 extra（自定义键/字段白名单由服务端校验）；值类型 JSON。
+      <div class="muted fs-xs">仅编辑 extra（自定义键/字段白名单由服务端校验）；值类型 JSON。
         删除模式只需列出键名（值任意）。</div>
     </div>
     <div data-drpane="ver" role="tabpanel" id="v2-drpane-ver" aria-labelledby="v2-drtab-ver" tabindex="0" hidden><div id="v2-ver-list">加载中…</div></div>
@@ -1054,9 +1054,9 @@
         <input id="v2-share-watermark" placeholder="可选，如 user-42"></label>
       <label class="dr-check"><input id="v2-share-one" type="checkbox"> 一次性链接（下载后失效）</label>
       <button class="btn btn-primary btn-sm" id="v2-share-create" type="button">创建分享</button>
-      <div id="v2-share-result" class="muted" style="font-size:12px"></div>
+      <div id="v2-share-result" class="muted fs-sm"></div>
       <div class="dr-sep"></div>
-      <div class="muted" style="font-size:12px">已有链接</div>
+      <div class="muted fs-sm">已有链接</div>
       <div id="v2-share-list">加载中…</div>
     </div>
   </div>
@@ -1142,7 +1142,7 @@
       <label>Secret<input id="v2-set-sk" type="password" autocomplete="off"></label>
       <label>Key ID（手动 AK/SK 登录必填；TOTP 登录自动回填）<input id="v2-set-id" autocomplete="off"></label>
     </div>
-    <div class="toolbar" style="margin:10px 0">
+    <div class="toolbar my-10">
       <button class="btn btn-primary" id="v2-set-save" type="button">保存并校验</button>
       <button class="btn btn-ghost" id="v2-set-signout" type="button">退出登录</button>
     </div>
@@ -1151,7 +1151,7 @@
       <label>AccessKey 或用户名<input id="v2-set-totp-ak" autocomplete="off"></label>
       <label>动态码<input id="v2-set-totp-code" inputmode="numeric" autocomplete="one-time-code"></label>
     </div>
-    <div class="toolbar" style="margin:10px 0">
+    <div class="toolbar my-10">
       <button class="btn" id="v2-set-login" type="button">登录</button>
       <button class="btn btn-ghost" id="v2-set-register-toggle" type="button">注册新账号</button>
     </div>
@@ -1160,26 +1160,26 @@
       <div class="form-grid">
         <label>用户名 / AccessKey（可选）<input id="v2-reg-owner" autocomplete="off" placeholder="留空 = 自动生成"></label>
       </div>
-      <div class="toolbar" style="margin:10px 0">
+      <div class="toolbar my-10">
         <button class="btn" id="v2-reg-submit" type="button">注册并获取凭据</button>
       </div>
       <div id="v2-reg-result"></div>
     </div>
     <div class="card-title">加密隧道</div>
     <label class="dr-check"><input type="checkbox" id="v2-set-tunnel"> Web 域方法默认走加密隧道</label>
-    <div class="muted" style="font-size:11.5px;margin-top:4px">
+    <div class="muted fs-xs mt-4">
       只影响旧版页面（/ui/ 的页面内数据面默认是否走隧道）；v2 页面始终直连 + SproxySig 签名。
     </div>
     <div class="toolbar">
       <button class="btn btn-ghost" id="v2-set-tunnel-save" type="button">保存隧道开关</button>
     </div>
-    <div class="muted" style="font-size:11.5px;margin-top:8px">
+    <div class="muted fs-xs mt-8">
       凭据写入与旧版相同的 sessionStorage 键；刷新/关闭浏览器后需重新登录。
     </div>
     <div class="card-title">删除默认方式</div>
-    <label class="muted" style="font-size:12.5px">页面删除（单条/批量）默认怎么做；显式传 soft 的调用不受影响，
+    <label class="muted fs-md">页面删除（单条/批量）默认怎么做；显式传 soft 的调用不受影响，
       回收站内的删除恒为彻底删除。</label>
-    <div class="toolbar" style="margin:8px 0">
+    <div class="toolbar my-8">
       <select id="v2-set-delete-mode" aria-label="默认删除方式">
         <option value="soft">软删（进回收站，可恢复）</option>
         <option value="hard">直接删除（不可恢复）</option>
@@ -1189,7 +1189,7 @@
       </label>
       <button class="btn btn-ghost" id="v2-set-delete-save" type="button">保存</button>
     </div>
-    <div class="toolbar" style="margin-top:8px">
+    <div class="toolbar mt-8">
       <button class="btn btn-ghost" id="v2-onboarding-reopen" type="button">打开首次使用引导</button>
     </div>
   </div>
@@ -1198,7 +1198,7 @@
 <div class="drop-zone" id="v2-drop-zone" hidden aria-hidden="true">
   <div class="drop-zone-inner">
     <b>松开即上传</b>
-    <div class="muted" id="v2-drop-hint" style="font-size:12px"></div>
+    <div class="muted fs-sm" id="v2-drop-hint"></div>
   </div>
 </div>
 

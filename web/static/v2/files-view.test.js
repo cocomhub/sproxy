@@ -7,6 +7,43 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const m = require('./files-view.js');
+const fs = require('node:fs');
+const path = require('node:path');
+
+test('fileBadge：扩展名 → 类型方块（大小写不敏感；按大类着色）', () => {
+  assert.deepStrictEqual(m.fileBadge('photo.PNG', false), { text: 'PNG', cls: 'ftile ftile-img' });
+  assert.deepStrictEqual(m.fileBadge('clip.mp4', false), { text: 'MP4', cls: 'ftile ftile-vid' });
+  assert.deepStrictEqual(m.fileBadge('readme.md', false), { text: 'MD', cls: 'ftile ftile-doc' });
+  assert.deepStrictEqual(m.fileBadge('data.csv', false), { text: 'CSV', cls: 'ftile ftile-sheet' });
+  assert.deepStrictEqual(m.fileBadge('backup.tar.gz', false), { text: 'GZ', cls: 'ftile ftile-arch' });
+  assert.deepStrictEqual(m.fileBadge('main.go', false), { text: 'GO', cls: 'ftile ftile-code' });
+});
+
+test('fileBadge：目录/无扩展名/超长「扩展名」都不得编造类型', () => {
+  assert.deepStrictEqual(m.fileBadge('docs', true), { text: 'DIR', cls: 'ftile ftile-dir' });
+  assert.deepStrictEqual(m.fileBadge('Makefile', false), { text: 'FILE', cls: 'ftile ftile-file' });
+  // `.bashrc`：点在第 0 位 ⇒ 不是扩展名（否则会显示成「BASHRC」）。
+  assert.deepStrictEqual(m.fileBadge('.bashrc', false), { text: 'FILE', cls: 'ftile ftile-file' });
+  // `archive.20261217`：5 位以上多半是文件名的一部分。
+  assert.deepStrictEqual(m.fileBadge('archive.20261217', false), { text: 'FILE', cls: 'ftile ftile-file' });
+  assert.deepStrictEqual(m.fileBadge('name.', false), { text: 'FILE', cls: 'ftile ftile-file' });
+  assert.deepStrictEqual(m.fileBadge(null, false), { text: 'FILE', cls: 'ftile ftile-file' });
+});
+
+test('fileBadge：未知扩展名照常显示扩展名但用中性色（不猜分类）', () => {
+  assert.deepStrictEqual(m.fileBadge('report.xyz', false), { text: 'XYZ', cls: 'ftile ftile-file' });
+});
+
+test('fileBadge 的每个类型方块类都必须在 components.css 有定义（防只加类不写样式）', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'components.css'), 'utf8');
+  const samples = ['a.png', 'a.mp4', 'a.mp3', 'a.pdf', 'a.csv', 'a.zip', 'a.go', 'a.xyz', 'a'];
+  for (const n of samples) {
+    for (const c of m.fileBadge(n, false).cls.split(/\s+/)) {
+      assert.ok(css.includes('.' + c), `components.css 缺少 .${c}（类名会被静默忽略，只能在真机看出来）`);
+    }
+  }
+  assert.ok(css.includes('.ftile-dir'), 'components.css 缺少 .ftile-dir');
+});
 
 test('partialHintText：点名失败卷（去空/去重/保序）', () => {
   assert.strictEqual(

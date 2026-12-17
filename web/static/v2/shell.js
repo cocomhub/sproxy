@@ -26,13 +26,17 @@
     return '#/' + (ROUTES.indexOf(name) === -1 ? DEFAULT_ROUTE : name);
   }
 
-  /** 侧栏导航项（单一事实源，测试与 DOM 共用）。 */
+  /** 侧栏导航项（与 index.html 的 `.rail` 实际渲染保持一致；测试用这份断言分组与入口）。
+   *  注意：**渲染的真源是 index.html 的静态 DOM**（本函数不参与渲染）。此前这里写成
+   *  「4 项 / 控制台归『系统』」，与真实侧栏（5 项 / 控制台与系统同属『运维』）漂移，
+   *  改这里不会改到页面 —— 属误导性注释，2026-12-17 对齐。 */
   function navItems() {
     return [
       { group: '工作区', id: 'files', label: '文件' },
       { group: '工作区', id: 'transfer', label: '传输' },
       { group: '工作区', id: 'trash', label: '回收站' },
-      { group: '系统', id: 'console', label: '控制台' }
+      { group: '运维', id: 'console', label: '控制台' },
+      { group: '运维', id: 'system', label: '系统' }
     ];
   }
 

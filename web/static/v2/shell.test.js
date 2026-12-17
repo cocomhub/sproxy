@@ -21,10 +21,11 @@ test('routeHref：稳定输出且非法值回落', () => {
   assert.strictEqual(m.routeHref('nope'), '#/files');
 });
 
-test('navItems：四个入口与分组（计数改由运行时广播，不再硬编码）', () => {
+test('navItems：五个入口与分组（对齐 index.html 侧栏；计数由运行时广播）', () => {
   const items = m.navItems();
-  assert.deepStrictEqual(items.map((x) => x.id), ['files', 'transfer', 'trash', 'console']);
-  assert.deepStrictEqual(items.map((x) => x.group), ['工作区', '工作区', '工作区', '系统']);
+  assert.deepStrictEqual(items.map((x) => x.id), ['files', 'transfer', 'trash', 'console', 'system']);
+  assert.deepStrictEqual(items.map((x) => x.group),
+    ['工作区', '工作区', '工作区', '运维', '运维']);
   // 假数据回归守卫：导航项不得内置计数（曾硬编码 128/3/4，永不更新）。
   items.forEach((it) => assert.strictEqual(it.count, undefined, it.id));
 });
