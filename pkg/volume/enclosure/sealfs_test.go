@@ -80,6 +80,9 @@ func TestSealFS_WriteOperationsRejected(t *testing.T) {
 	if _, werr := sf.WriteIfAbsent(ctx, sealed, strings.NewReader("x"), 1, 0); !errors.Is(werr, storage.ErrSealed) {
 		t.Fatalf("WriteIfAbsent 应被拒（不得返回 false,nil——会被读成「已存在」）, got %v", werr)
 	}
+	// sidecar 写面（RegisterMeta / UpdateMetaExtra）同属写面，必须同样拒绝；返回 nil 会被读成「已成功」。
+	assertSealedWrite(t, sf.RegisterMeta(ctx, sealed, 1, "sha", 0, nil), "RegisterMeta")
+	assertSealedWrite(t, sf.UpdateMetaExtra(ctx, sealed, map[string]any{"k": "v"}), "UpdateMetaExtra")
 	// 非封印路径不受影响（零回归）。
 	if werr := sf.WriteFile(ctx, syncpkg.LogicalKey{}, "private/other/ok.bin", strings.NewReader("ok"), 2, 0); werr != nil {
 		t.Fatalf("非封印路径写应放行, got %v", werr)
