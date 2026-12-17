@@ -37,8 +37,8 @@ test('`.table td.clip` 不再是死样式：四张表的「用户长文本」单
 
 test('事项表：动作列收缩到内容宽，路径列拿剩余空间（否则路径被压到 223px、行高 312px）', () => {
   const seg = html.slice(html.indexOf('id="v2-cs-issues"') - 900, html.indexOf('id="v2-cs-issues"'));
-  assert.match(seg, /<th scope="col" style="width:1%"><\/th>/, '动作列必须 width:1%（nowrap 收缩到内容宽）');
-  assert.ok(!/width:150px"><\/th>/.test(seg), '动作列不得再写死 150px（实际要 ~310px）');
+  assert.match(seg, /<th class="w-shrink" scope="col"><\/th>/, '动作列必须 .w-shrink（= width:1%，nowrap 收缩到内容宽）');
+  assert.ok(!/<th class="w-\d+" scope="col"><\/th>/.test(seg), '动作列不得再写死固定宽度（实际要 ~310px）');
 });
 
 test('事项说明最多 3 行，完整内容走 title（不再把行撑到 300px+）', () => {
