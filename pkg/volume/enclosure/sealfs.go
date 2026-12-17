@@ -266,7 +266,7 @@ func (s *SealFS) ReserveSpace(ctx context.Context, relPath string, size int64) e
 func (s *SealFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
 	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
 	if err := s.writeErr(rel); err != nil {
-		return nil
+		return err
 	}
 	return syncpkg.RegisterMetaVia(ctx, s.FS, rel, size, sha256, mtime, extra)
 }
@@ -276,7 +276,7 @@ func (s *SealFS) RegisterMeta(ctx context.Context, rel string, size int64, sha25
 func (s *SealFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
 	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
 	if err := s.writeErr(rel); err != nil {
-		return nil
+		return err
 	}
 	return syncpkg.UpdateMetaExtraVia(ctx, s.FS, rel, extra)
 }
