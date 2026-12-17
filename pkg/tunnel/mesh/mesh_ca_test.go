@@ -112,10 +112,15 @@ func TestAutoRegister_CAFile_TLSHub(t *testing.T) {
 		t.Fatalf("AutoRegister(CAFile) 应成功（红灯: %v）", err)
 	}
 	t.Cleanup(func() { _ = reg.Closer() })
-	info, ok := rt.LookupInfo(hub.NodeID(reg.TempNode))
-	if !ok {
-		t.Fatalf("temp node %q 未注册", reg.TempNode)
-	}
+	// 路由表权威：hub「先回发 REG_OK、再入表」（handleRegisteredConnection），
+	// 故 AutoRegister 返回后入表可能尚未完成 ⇒ 有界轮询等待（对齐 hub/dht_feed_test.go
+	// 对同一竞态的处理约定；同步 LookupInfo 会偶发读到未入表 → CI flake）。
+	var info hub.NodeInfo
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool {
+		var found bool
+		info, found = rt.LookupInfo(hub.NodeID(reg.TempNode))
+		return found
+	}, "temp node "+reg.TempNode+" 未注册")
 	if info.Secret == "" {
 		t.Fatal("per-node secret 应为空下发")
 	}

@@ -194,10 +194,14 @@ func TestAutoRegister_GetsSecretAndCleanup(t *testing.T) {
 	if !strings.HasPrefix(reg.TempNode, "p2p-node-a-") {
 		t.Fatalf("temp node %q should start with p2p-node-a-", reg.TempNode)
 	}
-	info, ok := rt.LookupInfo(hub.NodeID(reg.TempNode))
-	if !ok {
-		t.Fatalf("temp node %q not registered", reg.TempNode)
-	}
+	// 路由表权威：hub「先回发 REG_OK、再入表」（handleRegisteredConnection），
+	// AutoRegister 返回后入表可能尚未完成 ⇒ 有界轮询等待，避免同步读未入表 → flake。
+	var info hub.NodeInfo
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool {
+		var found bool
+		info, found = rt.LookupInfo(hub.NodeID(reg.TempNode))
+		return found
+	}, fmt.Sprintf("temp node %q not registered", reg.TempNode))
 	if info.Secret == "" {
 		t.Fatal("per-node secret should not be empty")
 	}
