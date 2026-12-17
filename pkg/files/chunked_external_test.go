@@ -542,6 +542,35 @@ func TestChunkedUpload_ExternalVolume_StagingThenTransfer(t *testing.T) {
 	}
 }
 
+// TestChunkedUpload_ExternalVolume_RecordsUploadMetricsOnce 钉住「一次成功的分块上传（外部卷
+// 目标）恰好记一次全局 + per-owner 上传计量与一次成功卷 IO，落盘卷名为目标外部卷」这条不变量：
+// 分块内容先落默认卷 staging（init/chunk 均不计），`POST /upload/complete` 经 route.Sink 转存
+// 成功后才计（唯一计量落点）。缺陷背景同本地卷用例：此前 complete 成功路径完全不记指标。
+func TestChunkedUpload_ExternalVolume_RecordsUploadMetricsOnce(t *testing.T) {
+	t.Parallel()
+	env := newExternalChunkEnv(t)
+	env.metrics = &fakeMetrics{}
+	h := env.handlers(4)
+
+	content := []byte("0123456789abc") // 13B ⇒ 4 块
+	out := env.uploadToExternal(t, h, "ext-metrics-1", "dir/m.bin", content, 4)
+	if out.Code != http.StatusOK {
+		t.Fatalf("complete 状态=%d body=%s", out.Code, out.Body.String())
+	}
+
+	want := int64(len(content))
+	if env.metrics.uploadCalls != 1 || env.metrics.uploadBytes != want {
+		t.Fatalf("外部卷分块上传全局计量应恰好 1 次/%d 字节, got calls=%d bytes=%d",
+			want, env.metrics.uploadCalls, env.metrics.uploadBytes)
+	}
+	if env.metrics.uploadOwnerCalls != 1 || env.metrics.uploadOwnerBytes != want || env.metrics.uploadOwner != "alice" {
+		t.Fatalf("外部卷分块上传 per-owner 计量应恰好 1 次/%d 字节/alice, got %+v", want, env.metrics)
+	}
+	if env.metrics.volumeIOUploadCalls != 1 || env.metrics.volumeIOUploadOK != 1 || env.metrics.volumeIOUploadVolume != "v-ext" {
+		t.Fatalf("外部卷分块上传成功应恰好记一次成功卷 IO 且卷名=v-ext, got %+v", env.metrics)
+	}
+}
+
 // TestChunkedUpload_ExternalVolume_FallsBackWithoutStagedCtx 锁定 C1 的回退分支：写面不支持
 // `WriteFromStagedPath`（ErrUnsupported）⇒ 回落流式 `WriteFile`，且**不带**任何 staged ctx。
 func TestChunkedUpload_ExternalVolume_FallsBackWithoutStagedCtx(t *testing.T) {

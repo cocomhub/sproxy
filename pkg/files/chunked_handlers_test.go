@@ -62,6 +62,9 @@ type chunkedTestEnv struct {
 	// routeHook 若非 nil，在 Route 返回前调用：用例借此确定性注入「routeUpload 期间会话被并发
 	// 删除」等交错（审计登记项 P2-2 的验收），无需 sleep 或生产 hook。
 	routeHook func()
+	// metrics 是计量器替身接缝（默认 nil = 不计量，既有用例零变化）；写路径用例经此断言
+	// 分块上传 complete 成功路径的 RecordUpload / RecordUploadForOwner / RecordVolumeIO 落点。
+	metrics *fakeMetrics
 }
 
 func newChunkedTestEnv(t *testing.T) *chunkedTestEnv {
@@ -166,7 +169,7 @@ func (e *chunkedTestEnv) Record(context.Context, string, string, string, string)
 
 // handlers 装配本包处理器（真实下层能力 + 替身接口），chunkSize 为配置分块大小。
 func (e *chunkedTestEnv) handlers(chunkSize int64) *Service {
-	svc, err := New(e,
+	opts := []Option{
 		WithLogger(func() *slog.Logger { return e.logger }),
 		WithActor(e),
 		WithVolumes(e),
@@ -179,7 +182,12 @@ func (e *chunkedTestEnv) handlers(chunkSize int64) *Service {
 		WithAudit(e),
 		WithChunkSize(func() int64 { return chunkSize }),
 		WithBandwidthLimiter(e.bandwidth),
-	)
+	}
+	// metrics 仅在用例注入时装配（nil = 不计量，与既有零回归一致）。
+	if e.metrics != nil {
+		opts = append(opts, WithMetrics(e.metrics))
+	}
+	svc, err := New(e, opts...)
 	if err != nil {
 		panic("测试装配 files.New 失败: " + err.Error())
 	}
@@ -226,6 +234,38 @@ func TestService_ChunkedUploadLifecycle_FullFlow(t *testing.T) {
 	chunkedSessionsFlow(t, env, h, uploadID)
 	completeChunkedFlow(t, env, h, uploadID, fileCS)
 	assertFlowFullSideEffects(t, env, filename, content, fileCS, tempAbs)
+}
+
+// TestChunkedUpload_LocalVolume_RecordsUploadMetricsOnce 钉住「一次成功的分块上传（本地卷目标）
+// 恰好记一次全局 + per-owner 上传计量与一次成功卷 IO」这条不变量：分块内容经 init/chunk 多次
+// 写请求到达（均不计），`POST /upload/complete` 是分块上传请求的**唯一**计量落点。
+// 缺陷背景：此前 complete 成功路径完全不记指标 ⇒ Prometheus BytesUploaded/FilesUploaded 与
+// per-owner `GET /api/usage/report` 均**遗漏全部分块上传**（单次 `/upload` 处理器已记，分块无）。
+func TestChunkedUpload_LocalVolume_RecordsUploadMetricsOnce(t *testing.T) {
+	t.Parallel()
+	env := newChunkedTestEnv(t)
+	env.metrics = &fakeMetrics{}
+	h := env.handlers(4)
+
+	content := []byte("0123456789")
+	fileCS := sha256Hex(content)
+	uploadID := "metrics-local-1"
+
+	_ = initChunkedFlow(t, h, env, uploadID, "dir/m.bin", content)
+	uploadChunksFlow(t, h, uploadID, content)
+	completeChunkedFlow(t, env, h, uploadID, fileCS)
+
+	want := int64(len(content))
+	if env.metrics.uploadCalls != 1 || env.metrics.uploadBytes != want {
+		t.Fatalf("分块上传全局计量应恰好 1 次/%d 字节, got calls=%d bytes=%d",
+			want, env.metrics.uploadCalls, env.metrics.uploadBytes)
+	}
+	if env.metrics.uploadOwnerCalls != 1 || env.metrics.uploadOwnerBytes != want || env.metrics.uploadOwner != "alice" {
+		t.Fatalf("分块上传 per-owner 计量应恰好 1 次/%d 字节/alice, got %+v", want, env.metrics)
+	}
+	if env.metrics.volumeIOUploadCalls != 1 || env.metrics.volumeIOUploadOK != 1 {
+		t.Fatalf("分块上传成功应恰好记一次卷 IO（且成功）, got %+v", env.metrics)
+	}
 }
 
 // initChunkedFlow 发起 init（含在途临时文件按 TotalSize 预占断言），返回 TempPath 的落盘绝对路径。
