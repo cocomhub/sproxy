@@ -8,6 +8,7 @@ package e2e
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/mxschmitt/playwright-go"
@@ -23,9 +24,17 @@ func TestV2_EmptyDirOffersActions(t *testing.T) {
 		t.Fatalf("设置视口: %v", err)
 	}
 	stubV2Shell(t, page)
+	// 强制复现竞态：`init()` 里 `loadVolumes(); load();` 两请求**同时**发出（并行竞速）。
+	// 不控制顺序时本用例是 flaky 的 —— 卷碰巧先返回就「恰好」通过，测不出真实缺陷：空目录
+	// 出路按钮的可见性取决于异步到达的 `state.volume`，列表先到 ⇒ 按钮被判为 hidden，此后
+	// 卷到达若不重算列表状态，按钮就**永久 hidden**（单卷部署 / 慢网络下真实用户看不到出路）。
+	// 用 channel 门控 `/api/volumes` 等列表先返回，把顺序固定住（不是 time.Sleep：R14 棘轮禁止固定等待）。
+	filesFulfilled := make(chan struct{})
+	var filesOnce sync.Once
 	// 给一个具体卷：`mkdir` 在「全部卷」聚合视图下按设计禁用（会 toast 而不是开框）。
 	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user"} {
 		if err := page.Route(pat, func(route playwright.Route) {
+			<-filesFulfilled // 等列表先返回（强制「卷后到」）
 			_ = route.Fulfill(playwright.RouteFulfillOptions{
 				Status:  playwright.Int(http.StatusOK),
 				Body:    playwright.String(`{"volumes":[{"name":"default","type":"local","ok":true}],"total":1}`),
@@ -40,12 +49,13 @@ func TestV2_EmptyDirOffersActions(t *testing.T) {
 	}`)}); err != nil {
 		t.Fatalf("AddInitScript: %v", err)
 	}
-	// 空目录：`subdir` 不存在 ⇒ 服务端返回空列表（200）。
+	// 空目录：`subdir` 不存在 ⇒ 服务端返回空列表（200）。返回后放行被门控的 `/api/volumes`。
 	if err := page.Route("**/api/files?*", func(route playwright.Route) {
 		_ = route.Fulfill(playwright.RouteFulfillOptions{
 			Status: playwright.Int(200), Body: playwright.String(`{"files":[],"total":0}`),
 			Headers: map[string]string{"Content-Type": "application/json"},
 		})
+		filesOnce.Do(func() { close(filesFulfilled) })
 	}); err != nil {
 		t.Fatalf("Route files: %v", err)
 	}

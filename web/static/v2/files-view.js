@@ -160,6 +160,11 @@
     if (c) { c.hidden = !q; }
   }
 
+  // lastStateKind：最近一次 setState 的 kind。空态（'empty'）的文案与「上传 / 新建目录」出路按钮
+  // 依赖 state.volume，而 volume 由 /api/volumes **异步**确定（与 /api/files 并行竞速）⇒ 卷到达后
+  // 需要重算一次（见 applyEmptyState / loadVolumes）。非空态与卷无关，重算只会覆盖错误/截断提示。
+  var lastStateKind = '';
+
   /**
    * 列表状态条。
    *
@@ -168,6 +173,7 @@
    * 而整页刷新还会再跑一次同样会失败的卷状态前置请求。
    */
   function setState(kind, message, retry, tech, reindex) {
+    lastStateKind = kind || '';
     var box = el('v2-files-state');
     if (!box) { return; }
     var text = el('v2-files-state-text');
@@ -198,6 +204,34 @@
     if (btn) { btn.hidden = !retry; }
     if (re) { re.hidden = !reindex; }
     if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
+  }
+
+  /**
+   * applyEmptyState 渲染「列表为空」的状态条（含两个出路按钮的可见性）。
+   *
+   * 为什么单独抽出来且**可重复调用**：空态文案与「上传 / 新建目录」按钮的可见性都取决于
+   * `state.volume`（聚合视图 vs 具体卷），而 `state.volume` 由 `/api/volumes` **异步**确定 ——
+   * `init()` 里 `loadVolumes(); load();` 顺序调用，两个请求同时发出并行竞速。若列表先返回，
+   * `setState` 计算 `isEmptyDir` 时 `state.volume` 仍为空 ⇒ 按钮被判为 hidden；卷随后到达只刷新
+   * 下拉/副标题，不重算列表状态 ⇒ **按钮永久 hidden**（单卷部署 / 慢网络下真实用户看不到出路，
+   * `TestV2_EmptyDirOffersActions` 的 63 次 hidden 即此）。故由 `load()` 与 `loadVolumes()` 两处调用。
+   */
+  function applyEmptyState() {
+    if (state.files.length) { return; }
+    if (state.query) {
+      // 搜索走**内存索引**（列表是实时扫描）：刚上传的文件或非正常退出后，索引可能还没包含它 ——
+      // 列表里看得见、搜索说「没有匹配」，用户会以为文件丢了。给一条可执行出路。
+      // 整句模板 + 命名占位符（不拼接；中英语序不同，拼接会留中文碎片，i18n 门禁也会红）。
+      var tpl = '没有匹配「{{q}}」的文件。若刚上传过，索引可能尚未包含它 —— 可重建索引后重试。';
+      var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+      var msg = (I && I.tp) ? I.tp(tpl, { q: state.query }) : tpl.replace('{{q}}', state.query);
+      setState('empty', msg, false, 'search-index-maybe-stale', true);
+    } else if (!state.volume) {
+      // 多卷聚合视图：上传/新建目录被禁用（目标卷不确定）⇒ 空态不能再写「可上传…」。
+      setState('empty', '当前是「全部卷」聚合视图：请先在右上角选择具体卷，再上传文件或新建目录。');
+    } else {
+      setState('empty', '此目录为空，可上传文件或新建目录。');
+    }
   }
 
   /**
@@ -681,22 +715,9 @@
           // 读面：**读得到但没读完**也要说（否则用户以为这就是全部命中）。
           setState('error', truncatedHintText(), true, 'truncated=true');
         }
-        if (!state.files.length) {
-          if (state.query) {
-            // 搜索走**内存索引**（列表是实时扫描）：刚上传的文件或非正常退出后，索引可能还没包含它 ——
-            // 列表里看得见、搜索说「没有匹配」，用户会以为文件丢了。给一条可执行出路。
-            // 整句模板 + 命名占位符（不拼接；中英语序不同，拼接会留中文碎片，i18n 门禁也会红）。
-            var tpl = '没有匹配「{{q}}」的文件。若刚上传过，索引可能尚未包含它 —— 可重建索引后重试。';
-            var I = (typeof window !== 'undefined') ? window.v2i18n : null;
-            var msg = (I && I.tp) ? I.tp(tpl, { q: state.query }) : tpl.replace('{{q}}', state.query);
-            setState('empty', msg, false, 'search-index-maybe-stale', true);
-          } else if (!state.volume) {
-            // 多卷聚合视图：上传/新建目录被禁用（目标卷不确定）⇒ 空态不能再写「可上传…」。
-            setState('empty', '当前是「全部卷」聚合视图：请先在右上角选择具体卷，再上传文件或新建目录。');
-          } else {
-            setState('empty', '此目录为空，可上传文件或新建目录。');
-          }
-        }
+        // 空态（含两个出路按钮的可见性）统一走 applyEmptyState()：它也由 loadVolumes() 在卷
+        // 异步到达后重算一次，避免两处判据漂移（见 applyEmptyState 注释）。
+        applyEmptyState();
       })
       .catch(function (err) {
         if (tok.stale()) { return; }
@@ -841,6 +862,10 @@
       sel.value = state.volume;
       syncUploadGate();
       syncVolumeChrome();
+      // 卷异步到达 ⇒ 重算空态：列表与卷两个请求并行竞速，列表先返回时「上传 / 新建目录」按钮
+      // 会被判为 hidden（见 applyEmptyState 注释）。仅在**当前正显示空态**时重算 —— 否则会覆盖
+      // 错误/截断提示，也会在列表尚未返回时闪出假空态（列表若仍在途，它自己的回包会重算）。
+      if (lastStateKind === 'empty') { applyEmptyState(); }
     }).catch(function () { /* 列表仍可用，仅无卷过滤 */ });
   }
 
