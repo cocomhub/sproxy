@@ -21,6 +21,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
+	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/server/share"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
 	"github.com/cocomhub/sproxy/pkg/testutil"
@@ -657,4 +658,71 @@ func signRequestNonce(r *http.Request, ak, sk string) {
 	}
 	h.Sig = sproxysig.Sign(sk, h, r.Method, r.URL.EscapedPath(), r.URL.RawQuery)
 	r.Header.Set("Authorization", formatSigAuth(h))
+}
+
+// TestShare_StreamDownloadRecordsMetrics 验证分享直链的**原始流式下发**计入下载计量：
+// 全局下载字节 + 卷 IO 各记一次（与 /download 主链同口径）。
+//
+// 契约：分享面有两个下发分支——transform 派生（委托 fileService.ServeTransform，已计量）
+// 与原始流式（streamFile）。原始流式此前**完全无计量**（全局字节/卷 IO 全缺），
+// 与派生分支及 /download 主链形成不对称；本用例钉住该缺口（改回无计量即红）。
+//
+// 匿名分享访问**不**记 per-owner 字节：usage owner 维度只记**已认证请求主体**
+// （pkg/server/metrics：空 owner 跳过），与 transform 派生分支对分享请求的行为一致。
+func TestShare_StreamDownloadRecordsMetrics(t *testing.T) {
+	t.Parallel()
+	url, _, h := newTestServerWithAllRoutesAndHandlers(t, nil)
+
+	body := []byte("shared content")
+	uploadFile(t, url, "shared.txt", body, map[string]string{"X-File-Checksum": sha256hex(body)})
+
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(`{"filename":"shared.txt","ttl":"1h"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("创建分享应 200, got %d", resp.StatusCode)
+	}
+	var shareResp map[string]any
+	if decErr := json.NewDecoder(resp.Body).Decode(&shareResp); decErr != nil {
+		t.Fatal(decErr)
+	}
+	token, _ := shareResp["token"].(string)
+	if token == "" {
+		t.Fatal("token 为空")
+	}
+
+	beforeBytes := h.metrics.BytesDownloaded.Load()
+	beforeIO := volumeIODownloadCount(h.metrics)
+
+	resp2, err := testutil.HTTPGet(url + "/s/" + token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("访问分享应 200, got %d", resp2.StatusCode)
+	}
+	if _, err := io.ReadAll(resp2.Body); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := h.metrics.BytesDownloaded.Load() - beforeBytes; got != int64(len(body)) {
+		t.Fatalf("分享直链流式下发应计入全局下载字节 %d, got %d", len(body), got)
+	}
+	if got := volumeIODownloadCount(h.metrics) - beforeIO; got != 1 {
+		t.Fatalf("分享直链流式下发应记一次卷 download IO, got %d", got)
+	}
+}
+
+// volumeIODownloadCount 汇总所有 op="download" 的卷 IO 样本计数（不限卷名）。
+func volumeIODownloadCount(m *metrics.Metrics) int64 {
+	var n int64
+	for _, s := range m.VolumeIOSamples() {
+		if strings.Contains(s.Labels, `op="download"`) {
+			n += s.Value
+		}
+	}
+	return n
 }

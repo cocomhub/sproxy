@@ -48,6 +48,16 @@ func (s *Service) SetDeps(store StoreIface,
 	s.fileService, s.logger, s.recordAudit, s.emitEvent = fileService, logger, recordAudit, emitEvent
 }
 
+// fileSvc 返回文件服务（nil 安全访问器，判据 16）。分享面的下载计量经它转发：
+// 本域不持有 metrics，口径实现只有一份（pkg/files 的 recordDownloadSuccess 同源），
+// 避免「分享面复制一份计量顺序/标签」而与主链漂移。
+func (s *Service) fileSvc() *files.Service {
+	if s == nil {
+		return nil
+	}
+	return s.fileService
+}
+
 // --- nil 安全访问器（判据 16）---
 
 func (s *Service) shares() StoreIface {

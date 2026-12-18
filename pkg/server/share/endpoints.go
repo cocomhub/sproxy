@@ -433,8 +433,24 @@ func (s *Service) streamFile(w http.ResponseWriter, r *http.Request, token strin
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(http.StatusOK)
-	if _, err := iocopy.CopyWithContext(r.Context(), w, f); err != nil {
+	start := time.Now()
+	n, err := iocopy.CopyWithContext(r.Context(), w, f)
+	if err != nil {
 		s.logger.Warn("分享文件流式传输中断", "token", token, "error", err)
+		return
+	}
+	s.recordStreamDownload(link.Volume, n, time.Since(start))
+}
+
+// recordStreamDownload 记一次**成功**的分享直链下发（全局字节 + 卷 IO），与 /download 主链
+// 同口径。传输中断（非 nil 错误）不记：只记成功下发的字节。
+//
+// 分享面的两个下发分支必须同口径：transform 派生经 fileService.ServeTransform（已计量），
+// 原始流式此前**完全无计量**（评审缺口）——派生分支与主链都计，唯此处漏，形成不对称。
+// 口径实现留在文件服务域（RecordAnonymousDownload），本域只转发，不复制计量顺序。
+func (s *Service) recordStreamDownload(volume string, n int64, latency time.Duration) {
+	if fs := s.fileSvc(); fs != nil {
+		fs.RecordAnonymousDownload(volume, n, latency)
 	}
 }
 
