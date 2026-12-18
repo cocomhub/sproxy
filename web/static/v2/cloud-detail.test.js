@@ -19,7 +19,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const coreSrc = fs.readFileSync(path.join(dir, '..', 'shared', 'cloud-tasks.js'), 'utf8');
+const coreSrc = fs.readFileSync(path.join(dir, '..', 'shared', 'cloud-tasks-format.js'), 'utf8');
 const consoleSrc = fs.readFileSync(path.join(dir, 'console.js'), 'utf8');
 
 // 最小假 DOM：只需要 el() 与 textContent/innerHTML/hidden。
@@ -28,7 +28,7 @@ function fakeEl() {
 }
 
 /**
- * 在 vm 里装配：cloud-tasks.js 提供纯函数，console.js 提供 showTaskDetail/renderTaskDetail。
+ * 在 vm 里装配：cloud-tasks-format.js 提供纯函数，console.js 提供 showTaskDetail/renderTaskDetail。
  * 把 console.js 内部函数暴露出来（源码末尾无导出），用 return 注入的钩子拿不到 ⇒
  * 改为直接执行 renderTaskDetail 的等价路径：调用 showTaskDetail 后读 DOM。
  */
@@ -117,6 +117,6 @@ test('v2 云任务详情含「分块进度」槽且接线到 ctBlockMatrixHtml�
   assert.match(consoleSrc, /ct-detail-metrics/, '指标区容器必须存在');
   // 接线思想：cloud-tasks.js 的 ctBlockMatrix 必须委托给 progress-grid 的适配器，
   // 不得再自己推导状态（否则又变成两套实现）。
-  const cloudSrc = fs.readFileSync(path.join(dir, '..', 'shared', 'cloud-tasks.js'), 'utf8');
+  const cloudSrc = fs.readFileSync(path.join(dir, '..', 'shared', 'cloud-tasks-format.js'), 'utf8');
   assert.match(cloudSrc, /pgFromChunks/, 'ctBlockMatrix 必须复用 pgFromChunks（唯一状态判据）');
 });

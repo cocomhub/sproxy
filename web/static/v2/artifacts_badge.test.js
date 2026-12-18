@@ -13,7 +13,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
-const ct = read('../shared/cloud-tasks.js');
+const ct = read('../shared/cloud-tasks-format.js');
 const tbl = read('cloud-table.js');
 
 test('文案/提示只有一份来源，且必须挂在 window 上（classic script 顶层 const 不挂 window）', () => {
