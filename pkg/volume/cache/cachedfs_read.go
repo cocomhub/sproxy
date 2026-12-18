@@ -108,8 +108,11 @@ func (c *CachedFS) openLocalWhole(ref EntryRef) (rc io.ReadCloser, hit bool) {
 // 命中判定顺序：整文件条目 / 全部窗口部分条目覆盖请求区间 ⇒ 直接读本地；否则按 4 MiB
 // 对齐窗口查部分条目，未命中回源该窗口并落盘（fail-open：落盘失败仍正常返回本次数据）。
 //
-// panic 兜底（P1-8）：缓存判定 panic 时记 degraded 并 fail-open 透传 inner 的区间读；
-// 校验类错误（负区间/溢出/越界/不存在）由 openRange 正常返回，**不**被吞掉。
+// panic 兜底（P1-8）：缓存判定 panic 时记 `panicRecovered` 并 fail-open 透传 inner 的区间读
+// ——panic 记在**独立**计数器（不记 degraded，degraded 保留「盘满/无盘」容量语义，见
+// stats.go 与 cachedfs_panic_internal_test.go）。参数校验类错误（负区间/区间溢出）由本函数
+// 直接返回；「请求终点超出远端 Stat 报的大小」**不**报错，而是直读请求区间（外部后端大小
+// 可能滞后，见 openRange）；仅**明确判定不存在**才以 ErrNotExist 上抛。
 func (c *CachedFS) OpenRangeRead(ctx context.Context, p string, offset, size int64) (rc io.ReadCloser, err error) {
 	if offset < 0 || size < 0 {
 		return nil, fmt.Errorf("cache: 非法区间 offset=%d size=%d", offset, size)
@@ -161,6 +164,10 @@ func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) 
 		// 有 RangeReader ⇒ 直读是廉价且可信的替代路径，真实「不存在」仍由 inner 表达。
 		// 无区间能力则保留原错误（I1：不得把真错误伪装成"不存在"，也不为此做整文件放大）。
 		if syncpkg.AssertRangeReader(c.inner) != nil {
+			// 与整文件路径（openRemoteWhole 的「远端大小不可判定」分支）**同口径**记一次
+			// 未命中：这也是一次「缓存本应服务、却因元信息不可判定而回源」的直读。此前不计
+			// ⇒ 该读既不入 hits 也不入 misses，命中率被系统性抬高（区间读与整文件读不对称）。
+			c.recordMiss()
 			return c.passThroughRange(ctx, p, offset, size)
 		}
 		return nil, err
