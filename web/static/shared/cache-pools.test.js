@@ -20,6 +20,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const dirMod = pathMod.dirname(fileURLToPath(import.meta.url));
+// 纯函数层已抽到 cache-pools-format.js（normalizePools/normalizePoolConfig 等正文在那里）；
+// DOM 装配（render/applyCanManage/…）仍在 cache-pools.js。
+const fmtSrc = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools-format.js'), 'utf8');
 
 import {
   formatCacheBytes,
@@ -385,7 +388,7 @@ test('池行渲染接配置回显（源码断言）', () => {
   const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
   assert.match(src, /formatPoolPersisted\(p\.config\)/, '池行必须渲染持久化来源');
   assert.match(src, /formatPoolConfigLine\(p\.config\)/, '池行必须渲染配置摘要');
-  assert.match(src, /config: normalizePoolConfig\(p\.config\)/, 'normalizePools 必须透传 config（字段白暴露老坑）');
+  assert.match(fmtSrc, /config: normalizePoolConfig\(p\.config\)/, 'normalizePools 必须透传 config（字段白暴露老坑）');
 });
 
 test('formatPoolVolumes：显式说明「谁在用 / 能不能删」', () => {
@@ -399,7 +402,7 @@ test('formatPoolVolumes：显式说明「谁在用 / 能不能删」', () => {
 test('池行渲染接「使用卷」（源码断言 + normalizePools 透传）', () => {
   const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
   assert.match(src, /formatPoolVolumes\(p\.volumes\)/, '池行必须渲染使用卷');
-  assert.match(src, /volumes: Array\.isArray\(p\.volumes\)/, 'normalizePools 必须透传 volumes（字段白暴露老坑）');
+  assert.match(fmtSrc, /volumes: Array\.isArray\(p\.volumes\)/, 'normalizePools 必须透传 volumes（字段白暴露老坑）');
   const pools = normalizePools({pools: [{name: 'p', volumes: ['ext', 'v2']}]});
   assert.deepEqual(pools[0].volumes, ['ext', 'v2']);
   // 缺字段 ⇒ 空数组（不是 undefined，避免渲染层再判空一次）。

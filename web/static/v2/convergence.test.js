@@ -6,10 +6,10 @@
 // 收敛前的重复：
 //  - **状态横幅**：9 个视图各抄一份逐字相同的 `banner(text, kind, tech)`（只差 boxId），
 //    另有 3 处直接 `v2banner.show(el(id), …)` —— 共 12 份实现、三种参数顺序；
-//  - **模板替换**：`config-console.tp` / `trash.tpText` / `cache-pools.cacheTp` 三份同形实现。
+//  - **模板替换**：`config-console.tp` / `trash.tpText` / `cache-pools-format.cacheTp` 三份同形实现。
 //
 // 判据：渲染实现只在 `banner.js`；视图只允许 `bind`（固定目标）/ `writeById`（运行时目标）；
-// 模板替换只在 `dom.tp`（`cache-pools.js` 因被 v1 页面加载保留唯一兜底，内部优先委托）。
+// 模板替换只在 `dom.tp`（`cache-pools-format.js` 因被 v1 页面加载保留唯一兜底，内部优先委托）。
 
 'use strict';
 const test = require('node:test');
@@ -44,9 +44,9 @@ test('模板替换只在 dom.tp（视图不得再定义 tp/tpText/cacheTp）', (
   }
   assert.deepStrictEqual(bad, [], '这些文件仍自定义模板替换（应使用 dom.tp）:' + bad.join(','));
   // 共享脚本（v1+v2）保留唯一兜底，但必须优先委托 dom.tp
-  const cache = fs.readFileSync(path.join(DIR, '..', 'shared', 'cache-pools.js'), 'utf8');
+  const cache = fs.readFileSync(path.join(DIR, '..', 'shared', 'cache-pools-format.js'), 'utf8');
   assert.match(cache, /if \(typeof window !== 'undefined' && window\.v2dom && window\.v2dom\.tp\)/,
-    'cache-pools 必须优先委托 dom.tp（v1 页面才会走本地兜底）');
+    'cache-pools-format 必须优先委托 dom.tp（v1 页面才会走本地兜底）');
 });
 
 test('trash 计数走模板，且切语言时重算（applyTexts 扫不到模板产物）', () => {
