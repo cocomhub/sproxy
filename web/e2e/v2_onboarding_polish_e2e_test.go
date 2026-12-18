@@ -45,11 +45,12 @@ func TestV2_DeleteConfirmWordingAndTrashDisplayName(t *testing.T) {
 	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航 files: %v", err)
 	}
-	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+	// 等到**数据行**出现：`tr:not([data-loading])` 排除 dom.js 的「加载中…」占位行
+	// （占位行也在 tbody 里，直接等 `tr` 会在 CI 负载下先命中它，见 dom.js:147-148）。
+	if err := waitLoc(page, "#v2-file-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("文件行未渲染: %v", err)
 	}
-	// 用 page.Locator(sel, opts) 的 HasText 选项形式
-	if err := page.Locator("#v2-file-body tr").First().Locator("button:has-text(\"删除\")").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
+	if err := page.Locator("#v2-file-body tr:not([data-loading])").First().Locator("button:has-text(\"删除\")").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点删除: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -66,7 +67,8 @@ func TestV2_DeleteConfirmWordingAndTrashDisplayName(t *testing.T) {
 	if _, err := page.Goto(baseURL+"/ui/v2/#/trash", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航 trash: %v", err)
 	}
-	if err := waitLoc(page, "#v2-trash-body tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+	// 同上：必须排除「加载中…」占位行，否则会把占位文案当成回收站数据读走（历史 flake）。
+	if err := waitLoc(page, "#v2-trash-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("回收站行未渲染: %v", err)
 	}
 	txt, _ := page.Locator("#v2-trash-body").InnerText()
