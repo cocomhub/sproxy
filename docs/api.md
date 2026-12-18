@@ -3114,7 +3114,7 @@ query 参数：`path`（必填）、**`size`**（直传对象字节数，非负�
     "total_blobs": 40, "converged_blobs": 22, "pending_blobs": 18,
     "untracked_files": 0}}
   ```
-  按 `(owner, volume, object)` 去重并取最新一条上传记录统计；`converged_files` 包含首次即收敛与后续已收敛，`first_pass_converged_files` 单列首次即收敛；`untracked_files` 为无 `upload_trace` 的旧版记录（不计入 `total_files`）。
+  按 `(owner, volume, object)` 去重并取最新一条上传记录统计；`converged_files` 为上传记录 `md5.status=converged` 的文件数（首次上传即收敛已计入），`first_pass_converged_files` 单列首次即收敛；`untracked_files` 为无 `upload_trace` 的旧版记录（不计入 `total_files`）。后台 `blob_md5_unconverged` 修复进度仍以 `GET /api/issues` 为准（不回写历史上传记录）。
 
 - **历史不完整必须显式**（`partial` + `partial_reasons`，2026-12-04 读面契约）：
   热段（journal）或冷段（归档）读取失败会被跳过（失败隔离），响应置 `"partial": true` 并给出原因。
