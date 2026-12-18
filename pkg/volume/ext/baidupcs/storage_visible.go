@@ -269,12 +269,17 @@ func (s *Storage) verifyBigObject(ctx context.Context, it syncpkg.VerifyItem, me
 	if len(it.BlockMD5s) > 0 {
 		remote := s.fetchBlockList(ctx, it.Key)
 		if equal, decidable := reconcileBlockList(remote, it.BlockMD5s); decidable {
-			if equal {
-				res.State = syncpkg.VerifyOK
-				res.Reason = fmt.Sprintf("大对象 block_list 逐块一致（%d 块）", len(it.BlockMD5s))
-			} else {
+			if !equal {
 				res.State = syncpkg.VerifyMismatch
 				res.Reason = "大对象远端 block_list 与本地分块 md5 不一致"
+				return res
+			}
+			res.State = syncpkg.VerifyOK
+			if bigObjectMD5Converged(it, meta) {
+				res.Reason = fmt.Sprintf("大对象 block_list 逐块一致（%d 块）", len(it.BlockMD5s))
+			} else {
+				s.noteBigObjectMD5Pending(it.Key)
+				res.Reason = fmt.Sprintf("大对象 block_list 逐块一致（%d 块）；远端 md5 未权威，已登记待复查", len(it.BlockMD5s))
 			}
 			return res
 		}
@@ -285,8 +290,31 @@ func (s *Storage) verifyBigObject(ctx context.Context, it syncpkg.VerifyItem, me
 		return res
 	}
 	res.State = syncpkg.VerifyOK
-	res.Reason = "大对象（md5 字段不可靠且 block_list 不可判定）：存在且大小近似即通过"
+	if bigObjectMD5Converged(it, meta) {
+		res.Reason = "大对象（md5 字段不可靠且 block_list 不可判定）：存在且大小近似即通过"
+	} else {
+		s.noteBigObjectMD5Pending(it.Key)
+		res.Reason = "大对象（md5 字段不可靠且 block_list 不可判定）：存在且大小近似；远端 md5 未权威，已登记待复查"
+	}
 	return res
+}
+
+// bigObjectMD5Converged 判定大对象远端 md5 是否已权威：
+// 未标「可能不正确」且 ETag 与期望整文件 md5 相等（小写无关）。
+func bigObjectMD5Converged(it syncpkg.VerifyItem, meta *ObjectMeta) bool {
+	return meta != nil && !meta.MD5Unreliable && it.MD5 != "" && meta.ETag != "" && strings.EqualFold(meta.ETag, it.MD5)
+}
+
+// noteBigObjectMD5Pending 登记「内容已确认（block_list 一致/大小近似）但远端 md5 未权威」：
+// 延迟批量校验路径没有保留本地副本 ⇒ 由后台执行器走 RepairOne（读回密文 → 同名覆盖重传）
+// 使百度重建 md5 元数据；不阻塞当前上传/校验结果（内容已验证）。
+func (s *Storage) noteBigObjectMD5Pending(key string) {
+	if s.reconcile != nil {
+		s.reconcile.ReportBlobMD5Pending(key, "")
+	}
+	if s.log != nil {
+		s.log.Warn("大对象内容已确认但远端 md5 未权威 ⇒ 已登记待复查（后台读回同名重传收敛）", "key", key)
+	}
 }
 
 // statVisibleWaitOrDefault 返回可见性等待窗口（未注入时用默认 90s）。
