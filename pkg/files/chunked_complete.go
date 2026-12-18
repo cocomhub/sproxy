@@ -611,7 +611,9 @@ func (s *Service) backupCompleteVersion(ctx context.Context, tnt *storage.Tenant
 			// **与结算同源**（独立复审「释放≠结算」类根治，2026-10-18）：`prev` 会进
 			// `Adjust(prev,total)`/`ReleaseUsage(prev)`，而写入侧结算按**卷自报实测足迹** ⇒ 用
 			// `Stat` 尺寸对 secretdata 会每次覆盖写泄漏 (足迹 − 逻辑) 的幽灵占用。改名之前取足迹。
-			prev = s.releaseChargeFor(volumeNameForTenant(s.rt.volSet(), tnt), owner, rel, prev)
+			// 键须剥 `user/` 前缀（能力查询口径 = 用户可见路径，与 `settleSize`/`completeCharge`
+			// 一致；带前缀会解析成 `<owner>/user/user/…` ⇒ 查不到 ⇒ 静默回落 Stat，缺陷复现）。
+			prev = s.releaseChargeFor(volumeNameForTenant(s.rt.volSet(), tnt), owner, strings.TrimPrefix(rel, "user/"), prev)
 		}
 	}
 	return overwrote, prev
@@ -623,13 +625,13 @@ func (s *Service) backupCompleteVersion(ctx context.Context, tnt *storage.Tenant
 // 释放预留）。Release 原子生效一次——CompleteSession 后 CleanupSessionAfter 删除会话时
 // 的额外 Release/Commit 为空操作。
 func (s *Service) settleCompleteQuota(session *ChunkedUploadSession, owner, rel string, prev int64, tnt *storage.Tenant) {
-	// 口径与写入侧一致（加密卷按物理占用；用目标卷租户根判定——加密是按卷属性）。
-	var root *storage.Root
-	if tnt != nil {
-		root = tnt.Root()
-	}
-	// TotalSize 是客户端声明的**逻辑**总长 ⇒ 折算为物理；prev 来自 Stat（已是物理）⇒ 不折算。
-	total := physicalCharge(root, session.TotalSize)
+	// **口径必须与写入侧同源**（`settleSize`）：卷自报实测足迹优先，公式折算仅作能力缺失回落。
+	// 历史缺口：此处原用 `physicalCharge(root, session.TotalSize)`（**公式**）结算，而释放侧
+	// `prev` 走 `releaseChargeFor`（**足迹**优先）⇒ 对 secretdata 这类封装卷，公式覆盖不到 meta
+	// blob pad / XOR parity ⇒ 账本**低于**真实占用（owner 配额与卷容量池虚低 ⇒ 可超限，不安全方向）；
+	// 外部卷目标调用点更彻底——传 `tnt=nil` ⇒ `root=nil` ⇒ 公式退化为恒等 ⇒ 与物理口径完全脱钩。
+	// 按**目标卷**（`session.Volume`）而非租户根判定，使外部卷目标同样按足迹结算。
+	total := s.completeCharge(session, owner, rel, tnt)
 	if scope := s.rt.quotaScope(owner, rel); scope != nil {
 		if session.Reservation != nil {
 			// 先提交新文件字节（reserved → committed），再释放旧文件字节。
@@ -655,6 +657,26 @@ func (s *Service) settleCompleteQuota(session *ChunkedUploadSession, owner, rel 
 		session.Pool = nil
 		session.PoolRes = nil
 	}
+}
+
+// completeCharge 返回分块 complete 结算应记的**物理**字节——**唯一口径入口**（与 `settleSize`
+// 同源）：① 目标卷自报**实测足迹**优先（`physChargeFor`——secretdata 的 meta pad/parity 无法由
+// 逻辑长度推出）；② 回落公式 `physicalCharge(root, TotalSize)`（加密本地卷；能力缺失时的既有行为）。
+//
+// 卷名取 `session.Volume`（**目标卷**）：外部卷目标没有本地租户（调用点 `tnt=nil`），若按
+// `tnt.Root()` 判定将退化为恒等（`root=nil`）⇒ 与物理口径脱钩。
+//
+// `rel` 是 user 桶相对路径（含 `user/` 前缀，见 `Tenant.UserRel`），而足迹能力的查询键是
+// **用户可见路径**（不含 `user/`）——与 `settleSize`/`releaseChargeFor` 同口径，故此处剥前缀。
+func (s *Service) completeCharge(session *ChunkedUploadSession, owner, rel string, tnt *storage.Tenant) int64 {
+	if n, ok := s.physChargeFor(session.Volume, owner, strings.TrimPrefix(rel, "user/")); ok {
+		return n
+	}
+	var root *storage.Root
+	if tnt != nil {
+		root = tnt.Root()
+	}
+	return physicalCharge(root, session.TotalSize)
 }
 
 // prepareMergedTemp 在 complete 期对临时名做全文件校验（== file_checksum）并逐分片准确
