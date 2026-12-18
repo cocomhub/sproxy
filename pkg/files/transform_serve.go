@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // ServeTransform 按 `?transform=` 以**派生内容**响应某个已解析的下载目标（分享面复用同一实现）。
@@ -37,6 +38,10 @@ func (s *Service) ServeTransform(w http.ResponseWriter, r *http.Request, dp Down
 // serveTransform 处理 ?transform=<name>&width=N 下载：读原文件 → 按扩展名查注册表
 // 变换 → 写派生内容（原文件不动）。无匹配变换 / 变换失败 → 回退原文件（零回归）。
 func (s *Service) serveTransform(w http.ResponseWriter, r *http.Request, dp DownloadPath, of OpenedFile, name string) {
+	// 派生响应的下载计量起点（与 /download 主链 finishDownload 同口径：RecordDownload +
+	// RecordDownloadForOwner + RecordVolumeIO）。此前生成/缓存命中路径**全程无计量**，
+	// 而回退分支经 serveVerifiedFallback 已计 ⇒ 用量报告与卷 IO 指标系统性少计。
+	start := time.Now()
 	// 查注册表（按原文件扩展名）。
 	ext := filepath.Ext(of.Info.Name())
 	width := defaultThumbWidth
@@ -59,7 +64,7 @@ func (s *Service) serveTransform(w http.ResponseWriter, r *http.Request, dp Down
 	// 派生缓存（meta/transform/）：键含 rel+checksum+mtime+size+参数（含 watermark，
 	// 审查 P1——带水印与无水印变体隔离缓存，防水印绕过/污染）——原文件变化即失效。
 	key := transformCacheKey(dp.Rel, of.Checksum, of.Info.Size(), of.Info.ModTime().UnixNano(), name, width, watermark)
-	if s.serveTransformFromCache(w, dp, key) {
+	if s.serveTransformFromCache(w, r, dp, key, start) {
 		return
 	}
 	out, _, ct, err := applyTransform(r.Context(), ext, of.File, of.Info.Size(), name, width, watermark)
@@ -86,11 +91,13 @@ func (s *Service) serveTransform(w http.ResponseWriter, r *http.Request, dp Down
 	}
 	s.storeTransformData(dp, key, data)
 	s.writeTransformBody(w, name, ct, data, dp.Filename)
+	// 成功下发派生内容 ⇒ 按**实际下发字节**（派生大小，非原文件大小）计入下载计量。
+	s.recordDownloadSuccess(r, dp, start, int64(len(data)))
 }
 
 // serveTransformFromCache 从派生缓存命中时直接回包，返回 true；未命中/缓存损坏时
 // 删除损坏缓存并返回 false（回退生成）。
-func (s *Service) serveTransformFromCache(w http.ResponseWriter, dp DownloadPath, key string) bool {
+func (s *Service) serveTransformFromCache(w http.ResponseWriter, r *http.Request, dp DownloadPath, key string, start time.Time) bool {
 	cf, ok := loadTransformCache(dp.Tenant, key)
 	if !ok {
 		return false
@@ -105,9 +112,12 @@ func (s *Service) serveTransformFromCache(w http.ResponseWriter, dp DownloadPath
 		if size >= 0 {
 			w.Header().Set(headerContentType, ct)
 			w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
-			if _, err := io.Copy(w, cf); err != nil {
-				s.rt.logger().Warn("transform 缓存写出失败", "file", dp.Filename, "error", err)
+			written, cerr := io.Copy(w, cf)
+			if cerr != nil {
+				s.rt.logger().Warn("transform 缓存写出失败", "file", dp.Filename, "error", cerr)
 			}
+			// 缓存命中同样是一次成功下发 ⇒ 与生成路径同口径计量（按实际写出字节）。
+			s.recordDownloadSuccess(r, dp, start, written)
 			return true
 		}
 	}
