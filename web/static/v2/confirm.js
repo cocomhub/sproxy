@@ -18,7 +18,13 @@
 'use strict';
 
 (function () {
-  if (typeof window === 'undefined') { return; }
+  if (typeof window === 'undefined') {
+    // node 单测入口：导出不依赖 DOM 的纯函数（function 声明提升，故此处可用）。
+    if (typeof module !== 'undefined' && module.exports) {
+      module.exports = { depOf: depOf, mapErr: mapErr };
+    }
+    return;
+  }
 
   /**
    * 工具层依赖（唯一入口 `v2util`）；未装配时回落到同名全局，再不行降级。

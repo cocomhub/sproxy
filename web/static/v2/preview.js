@@ -6,7 +6,13 @@
 'use strict';
 
 (function () {
-  if (typeof document === 'undefined') { return; }
+  if (typeof document === 'undefined') {
+    // node 单测入口：导出不依赖 DOM 的纯函数（function 声明提升，故此处可用）。
+    if (typeof module !== 'undefined' && module.exports) {
+      module.exports = { ext: ext };
+    }
+    return;
+  }
 
   // 错误文案/技术原文：**唯一实现**在 v2/error-text.js（window.v2err）。
   // 此处只做别名，禁止再复制一份实现（历史上曾 16 份重复，改判据需改 16 处）。

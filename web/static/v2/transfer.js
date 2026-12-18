@@ -6,7 +6,17 @@
 'use strict';
 
 (function () {
-  if (typeof document === 'undefined') { return; }
+  if (typeof document === 'undefined') {
+    // node 单测入口：导出不依赖 DOM 的纯函数（function 声明提升，故此处可用）。
+    if (typeof module !== 'undefined' && module.exports) {
+      module.exports = {
+        statusClass: statusClass,
+        syncStatusLabel: syncStatusLabel,
+        carrierText: carrierText
+      };
+    }
+    return;
+  }
   var api = window.v2api, fmt = window.sharedFormat;
   var ct = window.ctStatusLabel ? window : null; // cloud-tasks.js 以全局函数暴露
   if (!api || !fmt) { return; }

@@ -6,7 +6,16 @@
 'use strict';
 
 (function () {
-  if (typeof window === 'undefined') { return; }
+  if (typeof window === 'undefined') {
+    // node 单测入口：导出不依赖 DOM 的纯函数（function 声明提升，故此处可用）。
+    if (typeof module !== 'undefined' && module.exports) {
+      module.exports = {
+        statusClass: statusClass,
+        destructiveHint: destructiveHint
+      };
+    }
+    return;
+  }
   var fmt = window.sharedFormat;
   var ctLabel = function (s) { return (window.ctStatusLabel ? window.ctStatusLabel(s) : (s || '—')); };
   var ctPct = function (t) { return (window.ctProgressPercent ? window.ctProgressPercent(t) : null); };
