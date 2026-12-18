@@ -302,3 +302,27 @@ func TestCacheFS_OptionalCapabilitiesForwarded(t *testing.T) {
 		t.Fatalf("底层未实现 DirectURLProvider ⇒ ErrUnsupported: %v", err)
 	}
 }
+
+// innerOnlyFS 是「只暴露 Inner、不转发 StateGen」的透明装饰器——复刻生产装饰层形状
+// （trusted/capacity 等持有 inner 字段并各自实现 sync.FS，但不转发 `StateGeneration`）。
+// 嵌入 syncpkg.FS **接口**（而非具体 fakeFS）是关键：接口不含 StateGen ⇒ 本类型不实现
+// `volume.StateGeneration` ⇒ 只有沿 Inner 逐层下探才能找到内层的实现。
+type innerOnlyFS struct{ syncpkg.FS }
+
+func (f innerOnlyFS) Inner() syncpkg.FS { return f.FS }
+
+// TestStateGenOf_TraversesDecorators 锁定代际探测**穿透装饰链**（见 stateGenOf 注释契约）：
+// 外层装饰器（无 StateGen）包裹内层实现时，stateGenOf 必须下探找到内层实现；否则
+// genProbe 恒 nil ⇒ 卷状态缓存的代际收敛在「装配已套 trusted/capacity」的真实链路上失效。
+func TestStateGenOf_TraversesDecorators(t *testing.T) {
+	t.Parallel()
+	inner := newFakeFS()
+	inner.gen = 42
+	sg := stateGenOf(innerOnlyFS{FS: inner})
+	if sg == nil {
+		t.Fatal("应穿透装饰器找到内层 StateGeneration（只查首层 ⇒ 返回 nil）")
+	}
+	if g, err := sg.StateGen(t.Context(), "docs"); err != nil || g != 42 {
+		t.Fatalf("内层 StateGen 应可用：g=%d err=%v", g, err)
+	}
+}

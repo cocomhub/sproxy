@@ -208,17 +208,21 @@ func (f *CacheFS) genProbe() func(context.Context, string) (uint64, bool) {
 }
 
 // stateGenOf 沿装饰链向内找首个 volume.StateGeneration 实现。
+//
+// 必须逐层下探：透明装饰器（trusted/capacity 等）各自实现 sync.FS 但**不转发**
+// StateGeneration，若只查首层，内层实现会被外层遮蔽 ⇒ genProbe 恒 nil ⇒ 卷状态缓存的
+// 代际收敛在「已套装饰器」的真实链路上失效。下探模式对齐 sync.Innermost（自环防御）。
 func stateGenOf(fs syncpkg.FS) volume.StateGeneration {
-	for cur := fs; cur != nil; {
-		if sg, ok := cur.(volume.StateGeneration); ok {
+	for fs != nil {
+		if sg, ok := fs.(volume.StateGeneration); ok {
 			return sg
 		}
-		inner, ok := cur.(interface{ Inner() syncpkg.FS })
+		inner, ok := fs.(interface{ Inner() syncpkg.FS })
 		if !ok {
 			return nil
 		}
 		nxt := inner.Inner()
-		if nxt == fs || nxt == nil {
+		if nxt == nil || nxt == fs {
 			return nil
 		}
 		fs = nxt
