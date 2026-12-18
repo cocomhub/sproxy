@@ -421,11 +421,12 @@ func TestToFilesHTTPError_Mapping(t *testing.T) {
 }
 
 // TestRouteUploadForTarget_Guards 验证显式卷写路由的拒绝分支：卷不在 owner 视图 / 卷名未知
-// → 403 语义的 routeError；预留失败 → 契约错误（*files.HTTPError）。
+// → 403 的**契约错误**（*files.HTTPError）；预留失败 → 同样契约错误（*files.HTTPError）。
 //
-// 已知缺陷（不在本 PR 修，见 PR body）：ACL/未知卷拒绝返回的是内部形态 `*routeError`，
-// 而 s3WriteError / DAV 只识别 `*files.HTTPError` ⇒ S3 显式卷被拒时回落 500（应为 403）。
-// 本用例锁定**当前**形态（routeError.status=403）作为前置事实，修复时只改映射不改语义。
+// 契约（与 routeUploadForFiles 对齐）：显式卷路由的**所有**失败形态都必须映射为
+// `*files.HTTPError`——调用方（s3WriteError / DAV / presign）只识别该类型，返回内部形态
+// `*routeError` 会让显式卷被拒时回落 500（应为 403）。此前只有一个分支做了映射，
+// ACL/未知卷拒绝漏映射（本用例即钉住该缺口，改回裸 routeError 即红）。
 func TestRouteUploadForTarget_Guards(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -450,13 +451,17 @@ func TestRouteUploadForTarget_Guards(t *testing.T) {
 
 	if _, err := h.routeUploadForTarget(ctx, "alice", "user/a.bin", "bob-only", 1); err == nil {
 		t.Fatal("未授权卷必须拒绝")
-	} else if re, ok := errors.AsType[*routeError](err); !ok || re.status != http.StatusForbidden {
-		t.Fatalf("未授权卷应返回 403 语义的 routeError, got %T %v", err, err)
+	} else if _, ok := errors.AsType[*routeError](err); ok {
+		t.Fatalf("未授权卷必须返回契约错误（*files.HTTPError），不得外泄内部 *routeError, got %T %v", err, err)
+	} else if he, ok := errors.AsType[*files.HTTPError](err); !ok || he.Status != http.StatusForbidden {
+		t.Fatalf("未授权卷应返回 403 契约错误, got %T %v", err, err)
 	}
 	if _, err := h.routeUploadForTarget(ctx, "alice", "user/a.bin", "nope", 1); err == nil {
 		t.Fatal("未知卷必须拒绝")
-	} else if re, ok := errors.AsType[*routeError](err); !ok || re.status != http.StatusForbidden {
-		t.Fatalf("未知卷应返回 403 语义的 routeError, got %T %v", err, err)
+	} else if _, ok := errors.AsType[*routeError](err); ok {
+		t.Fatalf("未知卷必须返回契约错误（*files.HTTPError），不得外泄内部 *routeError, got %T %v", err, err)
+	} else if he, ok := errors.AsType[*files.HTTPError](err); !ok || he.Status != http.StatusForbidden {
+		t.Fatalf("未知卷应返回 403 契约错误, got %T %v", err, err)
 	}
 
 	// 合法的显式卷：返回带卷名与租户的路由（预留成功）。
