@@ -41,9 +41,10 @@ func TestSummarizeUploads_DedupeLatestAndCounts(t *testing.T) {
 		mk("b.bin", syncpkg.UploadMD5Summary{Status: "converged", TotalFiles: 1, ConvergedFiles: 1, FirstPassConverged: true, TotalBlobs: 1, ConvergedBlobs: 1}),
 		mk("a.bin", syncpkg.UploadMD5Summary{Status: "converged", TotalFiles: 1, ConvergedFiles: 1, FirstPassConverged: false, TotalBlobs: 2, ConvergedBlobs: 2}),
 		{Action: "delete", Owner: "o", Volume: "v", Object: "x", Result: "success"},
+		{Action: "upload", Owner: "o", Volume: "v", Object: "legacy.bin", Result: "success"},
 	}
 	sum := SummarizeUploads(events)
-	if sum.TotalFiles != 2 || sum.ConvergedFiles != 2 || sum.FirstPassConvergedFiles != 1 || sum.PendingFiles != 0 {
+	if sum.TotalFiles != 2 || sum.ConvergedFiles != 2 || sum.FirstPassConvergedFiles != 1 || sum.PendingFiles != 0 || sum.UntrackedFiles != 1 {
 		t.Fatalf("去重/计数不符: %+v", sum)
 	}
 	if sum.TotalBlobs != 3 || sum.ConvergedBlobs != 3 || sum.PendingBlobs != 0 {

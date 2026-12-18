@@ -123,6 +123,8 @@ type UploadAuditSummary struct {
 	TotalBlobs              int `json:"total_blobs"`
 	ConvergedBlobs          int `json:"converged_blobs"`
 	PendingBlobs            int `json:"pending_blobs"`
+	// UntrackedFiles 是没有 upload_trace 的旧版上传记录数（无法判定收敛，不计入 total_files）。
+	UntrackedFiles int `json:"untracked_files,omitempty"`
 }
 
 type uploadRecordAgg struct {
@@ -157,8 +159,13 @@ func UploadTraceFromMeta(meta map[string]any) (syncpkg.UploadTraceSnapshot, bool
 // 首次上传即收敛也计入 converged_files/first_pass_converged_files（不能只统计后台修复）。
 func SummarizeUploads(events []AuditEvent) UploadAuditSummary {
 	byFile := collectUploadTraces(events)
-	out := UploadAuditSummary{TotalFiles: len(byFile)}
+	var out UploadAuditSummary
 	for _, rec := range byFile {
+		if rec.trace == nil {
+			out.UntrackedFiles++
+			continue
+		}
+		out.TotalFiles++
 		addUploadTraceStats(&out, rec)
 	}
 	return out

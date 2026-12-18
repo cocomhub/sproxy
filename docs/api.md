@@ -3111,9 +3111,10 @@ query 参数：`path`（必填）、**`size`**（直传对象字节数，非负�
   ```json
   {"upload_summary": {"total_files": 3, "converged_files": 2,
     "first_pass_converged_files": 1, "pending_files": 1,
-    "total_blobs": 40, "converged_blobs": 22, "pending_blobs": 18}}
+    "total_blobs": 40, "converged_blobs": 22, "pending_blobs": 18,
+    "untracked_files": 0}}
   ```
-  按 `(owner, volume, object)` 去重并取最新一条上传记录统计；`converged_files` 包含首次即收敛与后续已收敛，`first_pass_converged_files` 单列首次即收敛。
+  按 `(owner, volume, object)` 去重并取最新一条上传记录统计；`converged_files` 包含首次即收敛与后续已收敛，`first_pass_converged_files` 单列首次即收敛；`untracked_files` 为无 `upload_trace` 的旧版记录（不计入 `total_files`）。
 
 - **历史不完整必须显式**（`partial` + `partial_reasons`，2026-12-04 读面契约）：
   热段（journal）或冷段（归档）读取失败会被跳过（失败隔离），响应置 `"partial": true` 并给出原因。
