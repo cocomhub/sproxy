@@ -252,3 +252,14 @@ go test -count=1 ./internal/archcheck/
 - [ ] 外部契约已登记（`docs/external-dependencies.md`）且有测试锁定
 - [ ] 能机制化的检查已加门禁（登记 `docs/gates.md`）
 - [ ] 分支已就绪（不直接在 `master` 提交）
+
+### 3.25 GitHub API 间歇故障：`gh pr create`/`gh pr merge` 报错 ≠ 失败（2026-11-25，实测）
+
+GitHub GraphQL 曾连续返回 `502 Bad Gateway` / `Something went wrong`，而操作**实际已成功**：
+
+- `gh pr create` 报错 ⇒ **PR 可能已创建**：先 `gh pr list --head <branch>` 确认，不要重复创建
+  （否则同一分支出现多个 PR，后续 push 会落到非预期 PR）。
+- `gh pr merge` 报错 ⇒ **可能已合并**：用 `gh pr view <n> --json state,mergeCommit` 核对后再决定
+  是否重试；不要用 `--admin` 绕过必检。
+- 已合并 PR 若因分支被删而自动关闭（且需要重合并时）：**重新 push 同名分支 + `gh pr reopen`**，
+  等 CI 重新全绿后再 merge。

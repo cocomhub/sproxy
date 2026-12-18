@@ -1080,6 +1080,25 @@ App 改的卷），其派生值要么不缓存、要么有 TTL/重扫——不�
 
 白名单 `pkgNameCollisionBaseline` 冻结两处**既有**冲突（`enclosure`、`s3`），棘轮只减不增。
 
+### 运行时依赖治理（是否建中央 `runtime` 包）
+
+**结论：不建。** 实测装配根的 116 个聚合字段里，被 ≥5 个文件使用的只有 15 个，且其中 14 个
+的类型**已定义在合适的层**（`volSet`→`pkg/volume/registry`、`credentialRing`→`pkg/accesskey`、
+`cloudMgr`→`pkg/cloud` …）。真正未解的是**共享容器的实例归属与生命周期**，不是类型放在哪。
+
+推荐形态（三层，各司其职）：
+
+| 层 | 职责 |
+|---|---|
+| 容器层 | 持有**有生命周期**的共享实例（卷集合 / 存储管理 / 凭据环 / 缓存池 / 作业注册表 / 调度器） |
+| 域层 | 每域私有 `Deps`（**函数类型**窄接口，3~10 项）+ 实现 + `Routes()` |
+| 装配层 | 构造容器 → 按序 Start/Close → 把容器**折叠成每域 Deps 的函数** |
+
+**反模式**：`pkg/server/runtime` 中央结构体会成为 god object —— 把「装配根单点耦合」扩散成
+「每个域包 → runtime → 所有兄弟域包」的**全图耦合**；且 `cacheWiring`（有 Close）、
+`scheduler`（有 Start/Stop）、`cloudMgr`（有 Shutdown）生命周期不同，塞在一起必然退化为
+「装配根仍要管」。落地形态即 `pkg/server/deps.go` 的 12 个值嵌入分组（见下节）。
+
 ### 装配根瘦身（阶段收尾）
 
 `pkg/server` 根包是**装配层**，只应承担：Deps 聚合、路由注册、中间件、生命周期。
@@ -1107,7 +1126,7 @@ App 改的卷），其派生值要么不缓存、要么有 TTL/重扫——不�
 
 | # | 判据 |
 |---|---|
-| 1 | 可拆性看 **`h.xxx` 引用数 ≤ 8**（不是 deps 分组数 —— `backup_api.go` 只 2 组却 16 字段）|
+| 1 | 可拆性看 **`h.xxx` 引用数 ≤ 8**（不是 deps 分组数 —— `backupview` 域只 2 组却 16 字段）|
 | 2 | 必须同时 grep 三类：`h.` 引用 · **包内自由函数/类型** · **接收者类型混用**（零 `h` 引用 ≠ 零外部符号）|
 | 3 | 同文件混用两种接收者（`*Handlers` / `*Wiring`）⇒ **先按接收者拆文件再搬** |
 | 4 | >2,000 行且 API 层依赖其内部 ⇒ 先做「公开 API 表面」接口收敛 PR，再整包搬 |
@@ -1228,7 +1247,8 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
   （wecom/serverchan/email/webhook/alertmanager/grafana）、webhook 签名、RSS/Atom feed 渲染。
 - **依赖倒置**：通知域只接受自己的 `notify.Event`（Action/Object/Result/Detail/TS），
   装配层在 `RecordAudit` 里做一次字段映射——通知域不反向依赖 `AuditEvent`/装配层（R6）。
-- 装配层保留 HTTP 面：`notify_handlers.go`（history/test/feed 三个端点 + feed token 门禁）。
+- HTTP 面随 notify 包下放（`pkg/server/notify/handlers.go`：history/test/feed 三个端点 + feed token
+  门禁；路由由 `routes.go` 经 R38 分类注册），装配层只做依赖注入。
 - 装配层直接 import `pkg/server/notify`（`NotifyCenter`/`Notifier`/`NotifyMessage`/`Event`）；
   迁移期别名 `notify_alias.go` 已删除。
 - HMAC-SHA256 下沉 `pkg/cryptox.HMACSHA256`（S3 SigV4 与 webhook 签名共用单一实现）。
@@ -1349,7 +1369,8 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
   防环元数据（`RelayForwardHopHeader`/`RelayForwardPathHeader`/`DefaultRelayMaxHops`）、
   错误映射类型 `StatusError`（`Status`/`Message`）。
 - **装配面留在 `pkg/server`**：`RelayStreamHandler`（HTTP 解析、mesh 隔离、故障转移、
-  `forwardWithFailover`、把头写回客户端）与 `federation_services.go` 的服务发现端点。
+  `forwardWithFailover`、把头写回客户端）与 `hubview/federation.go` 的服务发现端点
+  （`/api/hub/federation/{nodes,services}` 在 `routes_setup.go` 注册）。
 - 切片自包依赖：只 import `pkg/tunnel/hub` 与 `pkg/sproxysig`（L2），`h.*` 引用 0 个；
   转发请求体在本包内以三字段结构体序列化（不反向依赖装配根，R6）。
 
@@ -1371,7 +1392,7 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
   `Middleware` 放行链 + `UpdateConfig`/`UpdateDimensions` 热更新）、`Coordinator` 抽象与
   `NewCoordinator` 装配入口、`localCoordinator`（内存）、`fileCoordinator`（文件锁共享计数）、
   `NormalizeRemoteIP`（per-IP 桶键归一）。
-- **装配面留在 `pkg/server`**：`clientIP.go`（`resolveClientIP` 信任代理语义 + `ipGate` +
+- **装配面留在 `pkg/server`**：`client_ip.go`（`resolveClientIP` 信任代理语义 + `ipGate` +
   `clientIPFromRequest`，依赖 `Handlers` 配置快照/logger）、HTTP 面 429 响应契约由装配层用例
   （`ratelimit_config_test.go`）锁定；切片经 `SetMetrics`/`SetClientIPFn`/`SetCoordinator`
   接收装配注入，`h.*` 引用 0 个（R6）。

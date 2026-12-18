@@ -102,12 +102,19 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | 命令 | 用途 |
 |---|---|
 | [`upload`](#upload) | 上传文件（`-r` 目录 · `--jobs` 并发 · `--meta-extra` 全局 meta · `--meta-manifest` 逐文件 meta · `--meta-sidecar` 读本地 `.spxmeta.json`） |
+| `upload-direct` | 直传文件到外部后端（S3 预签名，绕过服务端） |
 | [`download`](#download) | 下载文件（`-r` 目录 · `--manifest` 清单 · `--jobs` 并发逐文件输出+统计 · `--decrypt` 全路径生效 · `--with-meta` 落本地 meta 侧车） |
+| `cp` | 复制文件（同卷 / 跨卷 / 卷 URI） |
 | [`delete`](#delete) | 删除文件 |
+| `archive` | 将服务端文件打包下载为 tar.gz |
+| `archive-dir` | 将服务端整个目录打包下载为 tar.gz |
+| `preview` | 预览服务端文件 |
 | [`mv`](#mv) | 重命名 / 移动 |
 | [`stat`](#stat) | 查询文件元信息 |
 | [`meta`](#meta) | 查询/编辑文件元数据（extra KV 读/写 + 版本历史；`set --extra/--replace/--delete`） |
-| [`ls`](#ls) | 列出文件/目录（`list` 为等价别名） |
+| `tag` | 管理文件用户标签（show/add/remove/set/clear） |
+| `locate` | 按内容 sha256 反查卷内路径（解耦改名/搬移） |
+| [`ls`](#ls别名-list) | 列出文件/目录（`list` 为等价别名） |
 | [`tree`](#tree) | 树形递归显示目录结构（`--json` 输出结构化树，节点字段与 `list --json` 一致） |
 | [`mkdir`](#mkdir) | 创建目录 |
 | [`rmdir`](#rmdir) | 删除目录 |
@@ -121,24 +128,38 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | [`batch-delete`](#batch-delete) | 批量删除文件 |
 | [`batch-rename`](#batch-rename) | 批量重命名文件 |
 | [`volume`](#volume) | 管理用户自有卷（网盘盘：create / list / delete） |
+| `volumes` | 列出可用的存储卷 |
 | [`backup`](#backup) | 导出卷为 tar 备份到本地（流式下载 + manifest 校验清单） |
 | [`migrate`](#migrate) | 迁移向导：单机→多卷/联邦自动化迁移（export/import/mirror-config） |
-| [`cd`](#cd) | 切换当前目录 |
-| [`pwd`](#pwd) | 打印当前目录 |
+| [`cd`](#cd--pwd) | 切换当前目录 |
+| [`pwd`](#cd--pwd) | 打印当前目录 |
 | [`context`](#context) | 多环境多用户上下文管理（list/use/get/set/delete/rename + env/user list/use，切换 kubectl 式环境/用户） |
+| `env` | 环境管理（environments 列表 / 切换当前 context 的环境） |
+| `user` | 用户管理（users 列表 / 切换当前 context 的用户） |
+| `resolve` | 解析分享页/磁力为直链与文件清单（只读） |
 | [`tunnel`](#tunnel) | 通过隧道发送任意 HTTP 请求（`--xfer <name> --hub <addr>` 走 xfer/mux 隧道，启用身份指纹 pinning） |
+| `p2p` | WebRTC 点对点直连（经 hub 信令桥打洞） |
 | [`socks`](#socks) | SOCKS5 代理出口（CONNECT 经 mesh 到出口节点，出口出站拨号） |
-| [`udp`](#udp) | UDP 隧道：`udp map` 端口映射（经 mesh 到出口，出口转发到远程 UDP 地址） |
+| [`udp`](#turn-中继mesh--p2p--socks--udp--mesh-node) | UDP 隧道：`udp map` 端口映射（经 mesh 到出口，出口转发到远程 UDP 地址） |
 | [`mesh`](#mesh) | mesh 服务发现与连接：`connect` / `node` / `status` / `acl` / `up`（虚拟子网接入） |
 | [`http-proxy`](#http-proxy) | 正向 HTTP 代理（绝对 URI + CONNECT，经出口或本地直连；`http_proxy` 环境变量即用） |
 | [`cloud-download`](#cloud-download) | 云端下载（提交→等待→打包→下载→清理，链式或子命令分步） |
+| `cloud-download-group` | 从云端下载文件到组（链式操作：创建组→等待→打包→下载→清理） |
 | [`identity`](#identity) | 节点长时身份密钥管理（Ed25519，供对端指纹 pinning） |
+| `cluster` | 集群出口凭证签发工具（持有节点本地执行） |
 | [`relay`](#relay) | 中继节点：连接到 Hub，转发请求到本地 HTTP 服务 |
 | [`genkey`](#genkey) | 生成 64 hex 随机 AES-256 密钥（自检/手动构造用；隧道密钥由凭据 SK 派生） |
 | [`config`](#config) | 配置管理 |
 | [`trust`](#trust) | 凭据管理（TOTP register/login、renew、`sk`/`ak` 子命令；`ak add --role`） |
 | [`secret`](#secret) | secrets 卷密钥管理（`create` 随机/双口令、`list`/`export`/`import`/`delete`） |
 | [`sealfile`](#sealfile) | 本地文件加解密（与 secretdata 卷同内核；加密产物可作卷加载播放） |
+| `checksum` | checksum 台账运维（从对象 meta 重建） |
+| `issues` | 列出待处理事项（缺块/读失败/待复核等；只读） |
+| `issues-resolve` | 把事项标记为已处置（需写说明，落审计） |
+| `issues-retry` | 把事项重新排队（能力补齐后一键重跑，不是标记已解决） |
+| `stats` | 显示服务器统计信息 |
+| `diag` | 中继诊断工具 |
+| `completion` | 生成 shell 补全脚本（bash/zsh/fish/powershell） |
 | [`upgrade`](#upgrade) | 自更新（GitHub Releases 校验 + 原子替换） |
 | [`version`](#version) | 打印版本信息 |
 | `cache`（隐藏） | 缓存池运维：按原始文件聚合视图 + 解析器生效判定 + 分块进度网格（含缺失区间）+ 物理条目列举 + 按卷/前缀清空 |
@@ -237,6 +258,13 @@ sclient delete vault:/b.txt
 （搜索索引不含外部卷）。
 
 ## 子命令详情
+
+> **未单独展开的命令**（`search` / `du` / `df` / `quota` / `share` / `trash` / `batch` /
+> `batch-delete` / `batch-rename` / `backup` / `volume` / `volumes` / `env` / `user` / `tag` /
+> `locate` / `archive` / `archive-dir` / `preview` / `cp` / `upload-direct` /
+> `cloud-download-group` / `cluster` / `issues` / `issues-resolve` / `issues-retry` / `stats` /
+> `diag` / `completion`）语义见上表；**flags 以 `sclient <cmd> --help` 为准**（cobra 是单一
+> 事实源，避免本文与实现双向漂移）。下面只展开行为复杂、需解释取舍的命令。
 
 ### sproxy-mcp（MCP server 二进制）
 
@@ -369,6 +397,17 @@ sclient meta set <file> --delete=code,maker           # 删指定键（逗号分
 sclient list                # 列当前目录
 sclient list --subdir dir1  # 列指定子目录
 ```
+
+### tree
+
+```bash
+sclient tree                    # 树形显示当前目录（不限深）
+sclient tree --depth 2          # 限制递归深度
+sclient tree --dirs-only        # 只显示目录
+sclient tree vault:/a --json    # 结构化输出（节点字段同 list --json）
+```
+
+路径可写卷 URI（与其它文件命令一致）；缺省 = `cd` 设定的当前目录。
 
 ### mkdir
 

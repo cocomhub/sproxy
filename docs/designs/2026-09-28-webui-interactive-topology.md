@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 # 可交互 Hub 拓扑浏览器（roadmap 13.2 / V1）设计
 
 > 日期：2026-09-28 ｜ 状态：头脑风暴（待评审） ｜ 范围：Web UI Hub 拓扑从「固定静态小图」升级为「自适应 + 可交互」浏览器
-> 关联：[2026-09-24-webui-topology.md](./2026-09-24-webui-topology.md)（首版拓扑，RTT 分档边色已落地——本设计是其交互/可读性增强）、
+> 关联：[2026-09-24-webui-topology.md](../archive/2026-09-24-webui-topology.md)（首版拓扑，RTT 分档边色已落地——本设计是其交互/可读性增强）、
 > roadmap 13.1-V1。
 
 ## 1. 背景与目标

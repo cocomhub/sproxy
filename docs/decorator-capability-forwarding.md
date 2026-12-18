@@ -94,12 +94,13 @@ if insp, ok := syncpkg.AssertStorageInspector(fsys); ok { /* 装饰链已转发�
   `server/dav.davMetaFS`、`enclosure.FS`/`SealFS`/`ownerFS`、`syncexec.quotaLocalFS`、
   `volumestate.CacheFS`。底层未实现 ⇒ 转发层返回 `ErrUnsupported`（断言**仍成立**，由调用方
   按"未实现"处置）。
-- **消费侧已收口为「直接断言装饰后的视图」**：`pkg/server/issues_scan.go`（启动审查扫描）、
-  `pkg/server/volume_inspect.go`、`pkg/server/issues_executors.go` 的 `CleanupTargetResolver`
+- **消费侧已收口为「直接断言装饰后的视图」**（路径为 2026-12 域包化后的现状）：
+  `pkg/server/issues/scan.go`（启动审查扫描）、`pkg/server/volumeinspect/inspect.go`、
+  `pkg/server/issues/executors.go` 的 `CleanupTargetResolver`
   （事项修复目标；原 `external_fs_calls.tsv` 登记项已消除）。
 - **仍未下沉、仍靠 `Innermost` 探测的能力**（另行收口）：`pkg/sync/metaextra.go`
   （`AssertMetaExtraUpdater`）、`pkg/sync/range_seek.go`、`pkg/sync/staging_gate.go`
-  （staging 判据必须基于最内层，否则会被透传接口恒真击穿）、`pkg/server/files_phys.go` /
+  （staging 判据必须基于最内层，否则会被透传接口恒真击穿）、`pkg/files/phys_size.go` /
   `files_service.go`（`Copier`/range 探测）、`pkg/volume/capacity/phys.go`、
   `pkg/volumestate/wrap.go`。
 
