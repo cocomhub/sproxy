@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const dict = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
-const ct = fs.readFileSync(path.join(__dirname, '..', 'shared', 'cloud-tasks.js'), 'utf8');
+const ct = fs.readFileSync(path.join(__dirname, '..', 'shared', 'cloud-tasks-format.js'), 'utf8');
 const trash = fs.readFileSync(path.join(__dirname, 'trash.js'), 'utf8');
 const cache = fs.readFileSync(path.join(__dirname, '..', 'shared', 'cache-pools-format.js'), 'utf8');
 const errText = fs.readFileSync(path.join(__dirname, 'error-text.js'), 'utf8');

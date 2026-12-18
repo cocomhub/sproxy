@@ -6,7 +6,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const m = require('./cloud-tasks.js');
+const m = require('./cloud-tasks-format.js');
 
 test('ctStatusLabel/Color 覆盖全部状态且失败最醒目', () => {
   assert.strictEqual(m.ctStatusLabel('failed'), '失败');
