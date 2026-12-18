@@ -53,8 +53,8 @@ func NewStore(storageRoot string, maxBytes int64, log *slog.Logger) *Store {
 // Enabled 报告是否落盘。
 func (s *Store) Enabled() bool { return s != nil && s.base != "" && s.maxBytes > 0 }
 
-// pathFor 返回某卷某目录的快照绝对路径。
-func (s *Store) pathFor(vol, fsPath string) (string, error) {
+// dirFor 返回某卷某目录的**快照目录**绝对路径（快照文件为其下的 snapshotFile）。
+func (s *Store) dirFor(vol, fsPath string) (string, error) {
 	if !s.Enabled() {
 		return "", errors.New("volumestate: 未启用落盘")
 	}
@@ -71,7 +71,16 @@ func (s *Store) pathFor(vol, fsPath string) (string, error) {
 			parts = append(parts, seg)
 		}
 	}
-	return filepath.Join(append(parts, snapshotFile)...), nil
+	return filepath.Join(parts...), nil
+}
+
+// pathFor 返回某卷某目录的快照文件绝对路径。
+func (s *Store) pathFor(vol, fsPath string) (string, error) {
+	dir, err := s.dirFor(vol, fsPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, snapshotFile), nil
 }
 
 // Load 读取快照；缺失/损坏 ⇒ (nil, false)（调用方回源）。
@@ -134,9 +143,33 @@ func (s *Store) Remove(vol, fsPath string) {
 		return
 	}
 	_ = os.Remove(p)
-	// 回收空目录（到卷级别为止；失败无所谓）。
-	for dir := filepath.Dir(p); strings.HasPrefix(dir, s.base); dir = filepath.Dir(dir) {
-		if dir == s.base || os.Remove(dir) != nil {
+	s.reapEmptyParents(p)
+}
+
+// RemoveTree 删除某目录**及其全部后代**的落盘快照（保留祖先快照）。best-effort。
+//
+// 为何需要整树删：目录树被删除/移动时，后代快照可能**只存在于磁盘**（内存 LRU 已淘汰或
+// 进程重启，内存侧收集不到它们）。只删单份 `entries.json` 会留下后代快照，下一次读在
+// 内存未命中时从磁盘加载**幽灵快照**（默认 TTL=0 ⇒ 永不过期）。
+func (s *Store) RemoveTree(vol, fsPath string) {
+	dir, err := s.dirFor(vol, fsPath)
+	if err != nil {
+		return
+	}
+	if rerr := os.RemoveAll(dir); rerr != nil {
+		s.warn("卷状态快照整树删除失败", "path", dir, "error", rerr)
+		return
+	}
+	s.reapEmptyParents(dir)
+}
+
+// reapEmptyParents 自 x 的父目录向上回收空目录（到 base 为止，不含 base）。best-effort。
+func (s *Store) reapEmptyParents(x string) {
+	if s.base == "" { // 未启用：无落盘目录，且空 base 的前缀判定会误伤任意路径
+		return
+	}
+	for dir := filepath.Dir(x); dir != s.base && strings.HasPrefix(dir, s.base); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
 			return
 		}
 	}
