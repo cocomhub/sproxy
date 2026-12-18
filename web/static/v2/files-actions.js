@@ -6,7 +6,17 @@
 'use strict';
 
 (function () {
-  if (typeof document === 'undefined') { return; }
+  if (typeof document === 'undefined') {
+    // node 单测入口：导出不依赖 DOM 的纯函数（function 声明提升，故此处可用）。
+    // 浏览器分支（document 存在）不受影响，不产生全局污染。
+    if (typeof module !== 'undefined' && module.exports) {
+      module.exports = {
+        isSoftUnsupportedMessage: isSoftUnsupportedMessage,
+        fmtSpeed: fmtSpeed
+      };
+    }
+    return;
+  }
   var auth = window.v2auth, f = window.v2files, ops = window.v2ops;
   /** 当前「页面默认删除方式」：soft（缺省）/ hard，来自 /api/ui/prefs（设置页写入）。 */
   var deleteModeCache = 'soft';
