@@ -60,6 +60,11 @@ type WriteTargetInput struct {
 	// NoRecord 为 true 时跳过成功副作用（upload 事件/checksum 台账/索引 upsert/mtime）——
 	// 调用方自己发布语义事件（如版本恢复发布 version 事件、S3 由协议层处理）。sidecar 仍内置。
 	NoRecord bool
+	// NoUploadMetric 为 true 时跳过内核的**上传计量**上报（全局 RecordUpload + per-owner
+	// RecordUploadForOwner）。HTTP `POST /upload` 的**唯一**计量落点是处理器成功尾部
+	// （write.go）⇒ `writeFileSettle` 置 true；否则本地卷上传的字节恒翻倍（处理器 + 内核各一次）。
+	// 非 HTTP 写面（S3/DAV/版本恢复/跨卷复制/presign 直传登记）不置 ⇒ 由内核上报。
+	NoUploadMetric bool
 	// ContentPresent 非 nil 表示**内容已由外部直传落在目标卷上**（presign 直传登记，2026-10-14 P0）：
 	// 内核不写内容（src 忽略），只做「存在性 + size 校验 → 双账本结算 → 元数据/台账」。
 	// 用途：把「客户端直传对象存储」纳入与上传**同一套**记账原语与元数据，关闭 presign 的
@@ -160,6 +165,30 @@ func (s *Service) writeTargetSettle(ctx context.Context, owner, rel, remotePath 
 	return s.writeTargetLocalSettle(ctx, owner, rel, remotePath, input, route, src, logger)
 }
 
+// recordUploadMetrics 记一次**成功写面**的计量双账本：全局 `RecordUpload` +
+// per-owner `RecordUploadForOwner`（口径与 HTTP 上传尾部 `write.go`、分块 complete
+// `recordCompleteUploadMetrics` 同源）。
+//
+// **统一写内核的成功写面（本地卷 / 外部卷 / 直传登记）都经此**，否则经内核写**本地卷**的字节
+// （S3 put / DAV put / 版本恢复 / 跨卷复制 / presign 直传登记等非 HTTP 写面）在
+// `GET /api/usage/report`（owner 维度）与全局 Snapshot 里系统性遗漏。
+//
+// `input.NoUploadMetric` 为 true 时跳过：HTTP `POST /upload` 的唯一计量落点在处理器尾部
+// （write.go），`writeFileSettle` 置位以避免本地卷上传被内核与处理器双重计数。
+func (s *Service) recordUploadMetrics(input WriteTargetInput, owner string, size int64) {
+	if input.NoUploadMetric {
+		return
+	}
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
+		return
+	}
+	mr.RecordUpload(size)
+	if owner != "" {
+		mr.RecordUploadForOwner(owner, size)
+	}
+}
+
 // writeTargetPresentSettle 是「内容已在位」的登记主体（presign 直传 complete）：
 // ① 存在性 + size 校验（fail-closed）② 双账本结算 ③ 元数据/台账（本地卷写 sidecar + 索引 +
 // checksum 台账；外部卷与常规外部写一致——由卷根扫描发现，另记 checksum 台账与指标）。
@@ -197,6 +226,8 @@ func (s *Service) writeTargetPresentSettle(ctx context.Context, owner, rel, remo
 				logger.Warn("可信卷 meta 落盘失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
 			}
 		}
+		// 计量双账本（与外部卷直传登记 settlePresentExternal 同口径）：本地卷登记也必须记一次。
+		s.recordUploadMetrics(input, owner, spec.Size)
 	} else {
 		s.settlePresentExternal(ctx, owner, rel, remotePath, input, route, spec.Size, checksum, logger)
 	}
@@ -223,16 +254,8 @@ func (s *Service) settlePresentExternal(ctx context.Context, owner, rel, remoteP
 	} else {
 		logger.DebugContext(ctx, "外部卷未装配 RegisterMeta（直传对象无 sidecar）", "file_name", remotePath)
 	}
-	// 计量双账本对齐（与单次上传 `write.go` 尾部、分块 complete
-	// `recordCompleteUploadMetrics` 同口径）：全局 `RecordUpload` +
-	// per-owner `RecordUploadForOwner`，否则直传登记的字节在
-	// `GET /api/usage/report` 的 owner 维度系统性遗漏。
-	if mr := s.rt.metricsRecorder(); mr != nil {
-		mr.RecordUpload(size)
-		if owner != "" {
-			mr.RecordUploadForOwner(owner, size)
-		}
-	}
+	// 计量双账本（与本地卷直传登记 writeTargetPresentSettle 同源唯一实现）。
+	s.recordUploadMetrics(input, owner, size)
 	logger.DebugContext(ctx, "直传对象登记成功（外部卷）", "file_name", remotePath, "size", size)
 }
 
@@ -298,6 +321,8 @@ func (s *Service) writeTargetLocalSettle(ctx context.Context, owner, rel, remote
 			// 与非 Exclusive 路径（writeTargetSettleCommon）同口径。
 			route.Commit(0, s.settleSize(route, owner, remotePath, written))
 		}
+		// 计量双账本（与外部卷写面 writeTargetExternalSettle 同口径）：Exclusive 新建也记一次。
+		s.recordUploadMetrics(input, owner, written)
 		return WriteTargetResult{
 			VolumeName: route.VolumeName, Checksum: serverChecksum, Size: written,
 			ExclusiveCreated: true, Message: fmt.Sprintf("文件写入成功, size: %d", written),
@@ -429,6 +454,8 @@ func (s *Service) writeTargetSettleCommon(ctx context.Context, owner, rel, remot
 			logger.Warn("可信卷 meta 落盘失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
 		}
 	}
+	// 计量双账本（与外部卷写面 writeTargetExternalSettle 同口径）：本地卷写成功记一次。
+	s.recordUploadMetrics(input, owner, written)
 	return WriteTargetResult{
 		VolumeName: route.VolumeName, Checksum: serverChecksum, Size: written,
 		Message: fmt.Sprintf("文件写入成功, size: %d", written),
@@ -592,17 +619,8 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 	if !input.NoQuota {
 		route.Commit(prev, s.settleSize(route, owner, remotePath, input.ClientSize))
 	}
-	// 计量双账本对齐（与单次上传 `write.go` 尾部、分块 complete
-	// `recordCompleteUploadMetrics` 同口径）：全局 `RecordUpload` +
-	// per-owner `RecordUploadForOwner`，否则经统一内核写外部卷的字节
-	// （S3 put / DAV put / 版本恢复 / 跨卷复制等非 HTTP 写面）在
-	// `GET /api/usage/report` 的 owner 维度系统性遗漏。
-	if mr := s.rt.metricsRecorder(); mr != nil {
-		mr.RecordUpload(input.ClientSize)
-		if owner != "" {
-			mr.RecordUploadForOwner(owner, input.ClientSize)
-		}
-	}
+	// 计量双账本（与本地卷写面 writeTargetSettleCommon 同源唯一实现）。
+	s.recordUploadMetrics(input, owner, input.ClientSize)
 	// **meta 跟随数据**（2026-12 用户裁定）：见 writeExternalMetaSidecar 的说明。
 	// 本路径覆盖分块完成 / DAV / S3 等经统一内核写外部卷的场景。
 	s.writeExternalMetaSidecar(ctx, logger, route.Sink, rel, serverChecksum, input.ClientSize, input.Mtime)
