@@ -47,6 +47,24 @@ const (
 	testSecret    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
+// waitNodeInRouteTable 有界等待节点进入 hub 路由表，返回其 NodeInfo。
+//
+// 为什么需要：hub 的注册顺序是「**先回发 REG_OK、再入表**」（见
+// hub.handleRegisteredConnection 的顺序说明）——AutoRegister 在收到 REG_OK 时即返回，
+// 此刻节点可能尚未进入路由表（真机窗口微秒级，CI 负载下会放大）⇒ 直接 LookupInfo 会
+// 抖动成「未注册」。与 hub 包各注册用例（waitNodeRegistered）一致，用 testutil.WaitFor
+// 等节点真正入表后再断言。
+func waitNodeInRouteTable(t *testing.T, rt *hub.MeshRouteTable, id hub.NodeID) hub.NodeInfo {
+	t.Helper()
+	var info hub.NodeInfo
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool {
+		var ok bool
+		info, ok = rt.LookupInfo(id)
+		return ok
+	}, "节点 "+string(id)+" 未进入 hub 路由表（REG_OK 先于入表，需有界等待）")
+	return info
+}
+
 // TestWebRTCStream_WritesDialFrameOnMuxStream（P0-1 回归）：
 // 直连数据面必须在 mux 流上写拨号帧，而非裸字节写 DataChannel。对端 p2p listen
 // 用 mux 按帧消费，本测试复现对端消费方式断言读到正确拨号帧。
@@ -194,10 +212,7 @@ func TestAutoRegister_GetsSecretAndCleanup(t *testing.T) {
 	if !strings.HasPrefix(reg.TempNode, "p2p-node-a-") {
 		t.Fatalf("temp node %q should start with p2p-node-a-", reg.TempNode)
 	}
-	info, ok := rt.LookupInfo(hub.NodeID(reg.TempNode))
-	if !ok {
-		t.Fatalf("temp node %q not registered", reg.TempNode)
-	}
+	info := waitNodeInRouteTable(t, rt, hub.NodeID(reg.TempNode))
 	if info.Secret == "" {
 		t.Fatal("per-node secret should not be empty")
 	}
@@ -253,9 +268,7 @@ func TestAutoRegister_ExactNode(t *testing.T) {
 	if reg.TempNode != "node-b" {
 		t.Fatalf("exact 模式应注册成 node-b 原样, got %q", reg.TempNode)
 	}
-	if _, ok := rt.LookupInfo(hub.NodeID("node-b")); !ok {
-		t.Fatal("exact node-b 未注册（p2p listen 无法被 --peer 寻址）")
-	}
+	_ = waitNodeInRouteTable(t, rt, hub.NodeID("node-b"))
 	// closer 移除节点。
 	if cerr := reg.Closer(); cerr != nil {
 		t.Fatal(cerr)
@@ -1262,10 +1275,7 @@ func TestAutoRegister_GetsVirtualIP(t *testing.T) {
 	if !reg.VirtualIP.IsValid() {
 		t.Fatal("常驻注册应获得 hub 分配的虚拟 IP（REG_OK 下发）")
 	}
-	info, ok := rt.LookupInfo(hub.NodeID("svc-node"))
-	if !ok {
-		t.Fatal("svc-node 未注册")
-	}
+	info := waitNodeInRouteTable(t, rt, hub.NodeID("svc-node"))
 	if info.VirtualIP != reg.VirtualIP {
 		t.Fatalf("reg.VirtualIP=%v 与路由表 %v 不一致", reg.VirtualIP, info.VirtualIP)
 	}
