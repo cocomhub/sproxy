@@ -32,6 +32,22 @@
     : function (tpl) { return String(tpl == null ? '' : tpl); };
   var ops = (typeof window !== 'undefined') ? window.v2ops : null;
   if (!api || !fmt) { return; }
+
+  // 纯函数层：唯一实现 web/static/shared/console-format.js（深链/hash 解析、筛选串编解码、
+  // 体积区间、重试动作选取、枚举标签/配色：无 DOM、无共享可变状态）。此处只做别名，
+  // 禁止在本文件再实现一份（历史教训见 v2/error-text.js 的 16 份重复）。
+  var F = (typeof window !== 'undefined' && window.v2consoleFormat) ? window.v2consoleFormat : {};
+  var DOMAIN_DEFAULT = F.DOMAIN_DEFAULT;
+  var domainOf = F.domainOf;
+  var parseConsoleHash = F.parseConsoleHash;
+  var queryOf = F.queryOf;
+  var SIZE_RANGES = F.SIZE_RANGES;
+  var sizeQuery = F.sizeQuery;
+  var pickRetryAction = F.pickRetryAction;
+  var issueKindLabel = F.issueKindLabel;
+  var issueStatusLabel = F.issueStatusLabel;
+  var issueStatusClass = F.issueStatusClass;
+  var issueTaskID = F.issueTaskID;
   /**
    * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
    * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
@@ -42,85 +58,9 @@
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
-  /**
-   * 两域分区表（**唯一来源** = 左栏 DOM，这里只声明「域 → 默认分区」与校验集合）。
-   *
-   * 2026-12-07 信息架构重构：顶层拆成「控制台（运营）」与「系统（基础设施）」，
-   * 控制台只保留 概览 / 云端任务（迁移中）/ 分享链接 / 待处理事项；
-   * 卷 / 缓存池 / Mesh / Hub / 巡检 / 审计 / 接入 / 配置 / 通知 归入「系统」。
-   */
-  var DOMAIN_SECTIONS = {
-    console: ['overview', 'shares', 'issues'],
-    system: ['volumes', 'cache', 'mesh', 'hub', 'verify', 'audit', 'access', 'config', 'notify']
-  };
-  var DOMAIN_DEFAULT = { console: 'overview', system: 'volumes' };
-
-  function domainOf(section) {
-    // 任务表归「传输」页（2026-12-09 片 4）：唯一引擎在这里，页面宿主在 transfer。
-    if (section === 'tasks') { return 'transfer'; }
-    if (DOMAIN_SECTIONS.system.indexOf(section) >= 0) { return 'system'; }
-    if (DOMAIN_SECTIONS.console.indexOf(section) >= 0) { return 'console'; }
-    return '';
-  }
-
-  /** parseParams 解析 `?k=v&k2=v2`（坏参数忽略）。 */
-  function parseParams(qs) {
-    var params = {};
-    (qs || '').split('&').forEach(function (kv) {
-      if (!kv) { return; }
-      var i = kv.indexOf('=');
-      var k = i < 0 ? kv : kv.slice(0, i);
-      var v = i < 0 ? '' : kv.slice(i + 1);
-      try { params[decodeURIComponent(k)] = decodeURIComponent(v); } catch (e) { /* 忽略坏参数 */ }
-    });
-    return params;
-  }
-
   function isActive() {
     var h = window.location.hash || '';
     return h.indexOf('#/console') === 0 || h.indexOf('#/system') === 0 || h.indexOf('#/transfer') === 0;
-  }
-
-  /** 解析 #/<domain>[/<section>]?k=v（未知 section 回落到该域默认项）。 */
-  function parseConsoleHash() {
-    var raw = String(window.location.hash || '').replace(/^#\/?/, '');
-    var parts = raw.split('?');
-    var seg = parts[0].split('/');
-    var domain = seg[0];
-    if (domain === 'transfer') {
-      // 传输页承载任务表：`#/transfer` = 任务视图（含 q/status/vol/size/sort/order/page 参数）。
-      return { domain: 'transfer', section: 'tasks', params: parseParams(parts[1]) };
-    }
-    if (!DOMAIN_SECTIONS[domain]) { return null; }
-    var section = seg[1] || DOMAIN_DEFAULT[domain];
-    if (DOMAIN_SECTIONS[domain].indexOf(section) < 0) {
-      // 分区属于**另一个域**时（如 `#/console/cache`、`#/console/config`）必须跨域纠正，
-      // 不能静默回落本域默认值：此前 URL 停在 `#/console/cache` 而界面渲染的是控制台**概览**
-      // ⇒ 刷新/收藏/分享都指向与所见不一致的地址（2026-12-12 实测）。
-      var owner = domainOf(section);
-      if (owner && owner !== domain) {
-        return { domain: domain, section: section, params: parseParams(parts[1]), redirect: owner + '/' + section };
-      }
-      section = DOMAIN_DEFAULT[domain];
-    }
-    var params = {};
-    (parts[1] || '').split('&').forEach(function (kv) {
-      if (!kv) { return; }
-      var i = kv.indexOf('=');
-      var k = i < 0 ? kv : kv.slice(0, i);
-      var v = i < 0 ? '' : kv.slice(i + 1);
-      try { params[decodeURIComponent(k)] = decodeURIComponent(v); } catch (e) { /* 忽略坏参数 */ }
-    });
-    return { domain: domain, section: section, params: params };
-  }
-
-  /** queryOf 把参数对象还原成 `?k=v`（跨域纠正时保留筛选条件）。 */
-  function queryOf(params) {
-    var keys = Object.keys(params || {});
-    if (!keys.length) { return ''; }
-    return '?' + keys.map(function (k) {
-      return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
-    }).join('&');
   }
 
   /** paneHash 生成某分区对应的 hash（默认项省略段落，保持短链）。 */
@@ -617,30 +557,6 @@
     items: [], total: 0, hasTotal: true, volumeCounts: {}, selected: Object.create(null),
     q: '', status: '', vol: '', size: '', sort: 'updated', order: 'desc', page: 1, pageSize: 50
   };
-  var SIZE_RANGES = {
-    'lt100m': [0, 100 * 1024 * 1024],
-    '100m-1g': [100 * 1024 * 1024, 1024 * 1024 * 1024],
-    '1g-10g': [1024 * 1024 * 1024, 10 * 1024 * 1024 * 1024],
-    'gt10g': [10 * 1024 * 1024 * 1024, Number.MAX_SAFE_INTEGER]
-  };
-
-  /**
-   * sizeQuery 把体积下拉的取值翻译成**服务端**参数。
-   *
-   * 为什么不再在前端比较：前端只能过滤"已取回的一页"（假筛选）。服务端接受
-   * `min_size`/`max_size`（区间，上界不含）与 `unknown_size=1`（未知大小是独立筛选项，
-   * 不参与区间判定 —— 把 0 当成"小于 100 MiB"是编造结论）。
-   */
-  function sizeQuery(size) {
-    if (!size) { return ''; }
-    if (size === 'unknown') { return '&unknown_size=1'; }
-    var r = SIZE_RANGES[size];
-    if (!r) { return ''; }
-    var qs = '&min_size=' + r[0];
-    // MAX_SAFE_INTEGER 表示"无上界"⇒ 不传 max_size（服务端 >0 才生效）。
-    if (r[1] < Number.MAX_SAFE_INTEGER) { qs += '&max_size=' + r[1]; }
-    return qs;
-  }
 
   var CS_ORDER = ['overview', 'tasks', 'issues', 'audit', 'config', 'notify', 'verify', 'access', 'volumes', 'cache', 'mesh', 'hub', 'shares'];
 
@@ -1164,22 +1080,6 @@
     });
   }
 
-  /** 取该任务在服务端 plan 里的**重试动作**（无 plan / 无重试项时回落 retry_download）。 */
-  function pickRetryAction(t) {
-    if (Array.isArray(t && t.actions)) {
-      for (var i = 0; i < t.actions.length; i += 1) {
-        var a = t.actions[i];
-        if (!a || a.disabled || !a.action) { continue; }
-        if (a.action === 'retry_download' || a.action === 'retry_transfer' ||
-            a.action === 'retry_transfer_overwrite' || a.action === 'rotate_source') {
-          if (a.action === 'retry_transfer_overwrite') { continue; } // 破坏性动作不进批量
-          return a.action;
-        }
-      }
-    }
-    return 'retry_download';
-  }
-
   /** 批量结束的统一收尾：toast（含首个失败原因）+ 最近操作 + 刷新。 */
   function finishBatch(label, ok, total, fails) {
     // 文案保持既有「已处理 x/y 个任务」口径（e2e 与用户预期都按它断言）。
@@ -1288,26 +1188,6 @@
     a.download = 'cloud-tasks-' + new Date().toISOString().slice(0, 10) + '.tsv';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
-  }
-
-  // 事项 `kind` / `status` 是**协议枚举**：唯一实现（含映射与 i18n）在 v2/issue-labels.js，
-  // 未加载时退化为原样显示（不吞值）。
-  function issueKindLabel(kind) {
-    var L = (typeof window !== 'undefined') ? window.v2issueLabels : null;
-    if (L && L.kind) { return L.kind(kind); }
-    return kind || '—';
-  }
-
-  function issueStatusLabel(status) {
-    var L = (typeof window !== 'undefined') ? window.v2issueLabels : null;
-    if (L && L.status) { return L.status(status); }
-    return status || '—';
-  }
-
-  function issueStatusClass(st) {
-    if (st === 'resolved') { return 'pill-ok'; }
-    if (st === 'ignored') { return 'pill-mute'; }
-    return 'pill-warn';
   }
 
   /**
@@ -1479,11 +1359,6 @@
   function copyText(text, okMsg) {
     if (window.v2copy) { window.v2copy.text(text, { okMsg: okMsg }); return; }
     if (window.v2toast) { window.v2toast('warn', '剪贴板不可用'); }
-  }
-
-  function issueTaskID(it) {
-    var m = /task=([^\s；]+)/.exec(String(it.detail || ''));
-    return m ? m[1] : '';
   }
 
   /** 重试下载：按转存目标（volume+path）或 URL 触发，与 CLI 同一内核。 */

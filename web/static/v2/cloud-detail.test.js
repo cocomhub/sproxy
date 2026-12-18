@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const coreSrc = fs.readFileSync(path.join(dir, '..', 'shared', 'cloud-tasks-format.js'), 'utf8');
+const consoleFmtSrc = fs.readFileSync(path.join(dir, '..', 'shared', 'console-format.js'), 'utf8');
 const consoleSrc = fs.readFileSync(path.join(dir, 'console.js'), 'utf8');
 
 // 最小假 DOM：只需要 el() 与 textContent/innerHTML/hidden。
@@ -64,6 +65,8 @@ function buildSandbox(nodes) {
   sandbox.v2dom = { el: (id) => nodes[id] || null, pct: () => 0 };
   sandbox.v2toast = () => {};
   sandbox.addEventListener = () => {};
+  // console-format.js 先装配（console.js 经 window.v2consoleFormat 取纯函数别名）。
+  vm.runInContext(consoleFmtSrc, sandbox);
   vm.runInContext(consoleSrc, sandbox);
   return sandbox;
 }

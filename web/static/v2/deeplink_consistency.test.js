@@ -19,6 +19,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const consoleSrc = fs.readFileSync(path.join(__dirname, 'console.js'), 'utf8');
+// 深链/hash 解析纯函数已抽到 shared/console-format.js（2026-12-18）：相关断言改读该文件。
+const fmtSrc = fs.readFileSync(path.join(__dirname, '..', 'shared', 'console-format.js'), 'utf8');
 const auditSrc = fs.readFileSync(path.join(__dirname, 'audit-console.js'), 'utf8');
 const dict = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
 
@@ -31,13 +33,13 @@ function fnBody(src, name) {
 }
 
 test('跨域分区必须纠正 URL，不得静默回落本域默认值', () => {
-  const body = fnBody(consoleSrc, 'parseConsoleHash');
+  const body = fnBody(fmtSrc, 'parseConsoleHash');
   assert.match(body, /var owner = domainOf\(section\);/, '必须判断分区属于哪个域');
   assert.match(body, /redirect: owner \+ '\/' \+ section/, '跨域时给出纠正目标');
   // 纠正发生在调用点（parseConsoleHash 只返回 params）⇒ 两处都必须拼回 query。
   const uses = consoleSrc.match(/h\.redirect \+ queryOf\(h\.params\)/g) || [];
   assert.ok(uses.length >= 2, `纠正时必须保留查询参数（实际 ${uses.length} 处）`);
-  assert.match(consoleSrc, /function queryOf\(/, 'queryOf 必须存在');
+  assert.match(fmtSrc, /function queryOf\(/, 'queryOf 必须存在');
   // 两处入口（hashchange + init 首帧）都要走纠正
   const hits = consoleSrc.match(/h\.redirect/g) || [];
   assert.ok(hits.length >= 2, `纠正必须覆盖 hashchange 与首帧（实际 ${hits.length} 处）`);
