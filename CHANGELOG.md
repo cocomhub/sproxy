@@ -12,6 +12,85 @@ SPDX-License-Identifier: Apache-2.0
 > `Fixed` 修复 / `Security` 安全。0.1.0–0.11.0 的版本 tag 按提交时间线回溯建立，
 > 每个版本对应的提交范围见文末链接。
 
+## [0.31.0](https://github.com/cocomhub/sproxy/compare/v0.30.0...v0.31.0) (2026-12-18)
+
+
+### Added
+
+* **api:** 显式卷定位接口 + 用户维度卷命名空间设计（[#2455](https://github.com/cocomhub/sproxy/issues/2455)） ([5e341d0](https://github.com/cocomhub/sproxy/commit/5e341d081d9dd1364267807c7971f8ced54fafc5))
+* **cache:** 运行期缓存池绑定、建卷缓存池选择、settings label_en 与文件操作显式卷（[#2454](https://github.com/cocomhub/sproxy/issues/2454)） ([1a0c868](https://github.com/cocomhub/sproxy/commit/1a0c8684078a3bf8358b0c675b7cec8a1fd71a0b))
+* **volume:** 云下载与归档转存目标卷按 owner 解析 ([#2464](https://github.com/cocomhub/sproxy/issues/2464)) ([9d28987](https://github.com/cocomhub/sproxy/commit/9d289872732ef71717d3c04cbd3cac0c2f318367))
+* **volume:** 分块修复与元审计预检优先按 owner 解析卷 ([#2466](https://github.com/cocomhub/sproxy/issues/2466)) ([2c80761](https://github.com/cocomhub/sproxy/commit/2c8076154204acd4e7987e15f16af9e1344377e7))
+* **volume:** 剩余服务面 owner-scoped 查询扩展 + R85 按名查卷棘轮门禁（[#2460](https://github.com/cocomhub/sproxy/issues/2460)） ([e8f8038](https://github.com/cocomhub/sproxy/commit/e8f803807d5d4d1d45e1b07a597447648a1180a1))
+* **volume:** 服务面按卷 owner 解析并清零 R85 存量 ([#2462](https://github.com/cocomhub/sproxy/issues/2462)) ([dc95d76](https://github.com/cocomhub/sproxy/commit/dc95d762b14d6ead94806e1e6cfbebcb45a2d58f))
+* **volume:** 用户卷缓存按 owner 命名空间隔离 ([#2461](https://github.com/cocomhub/sproxy/issues/2461)) ([0a529a6](https://github.com/cocomhub/sproxy/commit/0a529a6a73150967c468fc83dfff76cf2b8a921f))
+* **volume:** 用户卷设置持久化键 owner 隔离（P3 首批）（[#2458](https://github.com/cocomhub/sproxy/issues/2458)） ([6c0fe16](https://github.com/cocomhub/sproxy/commit/6c0fe16818adc96c221cae81cc80a402967aad9d))
+* **volume:** 用户维度卷命名空间 P0 基础原语（Owner/VolumeKey/owner-scoped 查询）（[#2456](https://github.com/cocomhub/sproxy/issues/2456)） ([af947a3](https://github.com/cocomhub/sproxy/commit/af947a3ead71025a3776979234e7f81846d3be7d))
+* **volume:** 用户维度卷命名空间 P1/P2 核心——同名用户卷隔离与全链路 owner-scoped（[#2457](https://github.com/cocomhub/sproxy/issues/2457)） ([2593193](https://github.com/cocomhub/sproxy/commit/2593193e97624bd05c41331c3f2bcb58450cd688))
+* **volume:** 缺失卷歧义 fail-closed 并补齐 owner 解析边界 ([#2467](https://github.com/cocomhub/sproxy/issues/2467)) ([c99b3df](https://github.com/cocomhub/sproxy/commit/c99b3df5092c8f85f90481d43c6bd72c9d5f3998))
+* **volume:** 跨节点读写面按 owner 候选解析同名卷 ([#2465](https://github.com/cocomhub/sproxy/issues/2465)) ([baf7377](https://github.com/cocomhub/sproxy/commit/baf7377918f281c1de2e850ec648191fca6c4956))
+* **volume:** 迁移剩余按名卷查询并扩展 R85 门禁 ([#2463](https://github.com/cocomhub/sproxy/issues/2463)) ([87f8bfc](https://github.com/cocomhub/sproxy/commit/87f8bfc8912552cc144100871eb978a3e978671f))
+* **webui:** v2 页面易用性与视觉精修 ([#2484](https://github.com/cocomhub/sproxy/issues/2484)) ([c76af5c](https://github.com/cocomhub/sproxy/commit/c76af5c11140eaeb21d014a1a4b687fdd6d3e59b))
+* **web:** 新增首次使用引导（欢迎卡 + 向导弹层） ([#2469](https://github.com/cocomhub/sproxy/issues/2469)) ([49111e2](https://github.com/cocomhub/sproxy/commit/49111e250fd3ddfef7157a5b74a6108c490de83b))
+
+
+### Fixed
+
+* **cache:** 区间读远端大小不可判定时补记 miss 计量并修正过期注释 ([#2512](https://github.com/cocomhub/sproxy/issues/2512)) ([accd76f](https://github.com/cocomhub/sproxy/commit/accd76f78bf40b7af5bebb098067d657088ca422))
+* **cache:** 空配置首个运行期缓存池补装装饰器并订正缓存绑定提示 ([#2468](https://github.com/cocomhub/sproxy/issues/2468)) ([d42cb34](https://github.com/cocomhub/sproxy/commit/d42cb34eb99680da85e71087f487d52176e8d196))
+* **e2e:** 回收站/文件行等待排除「加载中…」占位行（修 onboarding 用例 flake） ([#2507](https://github.com/cocomhub/sproxy/issues/2507)) ([ffb8159](https://github.com/cocomhub/sproxy/commit/ffb8159cbc50db980e857579376db6165aa76ed2))
+* **enclosure:** 封装卷封印拒绝 meta 写时如实返回 ErrSealed，不再静默吞成成功 ([#2480](https://github.com/cocomhub/sproxy/issues/2480)) ([8cc15ab](https://github.com/cocomhub/sproxy/commit/8cc15ab46d158c30a0e390d0afc7d075ee96c08f))
+* **enclosure:** 跨 owner 同名封装卷按 owner 作用域解析声明 ([#2472](https://github.com/cocomhub/sproxy/issues/2472)) ([826de36](https://github.com/cocomhub/sproxy/commit/826de365dfa230e14cd76727daa818ed28182962))
+* **files:** Exclusive 写本地卷按物理足迹结算配额 ([#2499](https://github.com/cocomhub/sproxy/issues/2499)) ([f3313f7](https://github.com/cocomhub/sproxy/commit/f3313f7ac8d7c3b11efc5d3acf6cbed63e816011))
+* **files:** transform 派生下载关闭原文件句柄并补下载计量 ([#2510](https://github.com/cocomhub/sproxy/issues/2510)) ([cf671e4](https://github.com/cocomhub/sproxy/commit/cf671e48e3b69b49563411f76722ca70b5bb99da))
+* **files:** WriteTarget 族外部卷写补记 per-owner 上传计量 ([#2491](https://github.com/cocomhub/sproxy/issues/2491)) ([68fb287](https://github.com/cocomhub/sproxy/commit/68fb287a456b75f942bd5744799f2fdac3ac982a))
+* **files:** 分块 complete 配额结算按卷自报足迹（与写入侧同源） ([#2506](https://github.com/cocomhub/sproxy/issues/2506)) ([b0a1d1f](https://github.com/cocomhub/sproxy/commit/b0a1d1f7560993c00be4334ebb9d554a15b60454))
+* **files:** 分块上传 complete 失败路径补记卷 IO ([#2490](https://github.com/cocomhub/sproxy/issues/2490)) ([cff875b](https://github.com/cocomhub/sproxy/commit/cff875be61845e4a1e2eacf853fa8a863098c096))
+* **files:** 分块上传 complete 补记上传计量与卷 IO ([#2489](https://github.com/cocomhub/sproxy/issues/2489)) ([91f3803](https://github.com/cocomhub/sproxy/commit/91f3803ec7f993ccce276033379773524dfc1087))
+* **files:** 分层嵌套版本目录 GC 枚举改用递归，卷级 retention 复用同一实现 ([#2483](https://github.com/cocomhub/sproxy/issues/2483)) ([2ea1b63](https://github.com/cocomhub/sproxy/commit/2ea1b63db5d0d6ad457e767eff17f7b7c950ee42))
+* **files:** 块级写会话接入 owner 配额双账本并修复超时会话表泄漏 ([#2485](https://github.com/cocomhub/sproxy/issues/2485)) ([315b9af](https://github.com/cocomhub/sproxy/commit/315b9af2da64214621b32e969e6c48a75e0eecb8))
+* **files:** 外部卷上传不再重复全局上传计量 ([#2488](https://github.com/cocomhub/sproxy/issues/2488)) ([152f03b](https://github.com/cocomhub/sproxy/commit/152f03b0e2b040c70cad2e4ef68374e92a3768c3))
+* **files:** 外部卷写失败的错误归类收口到单一实现（能力边界 400 / 后端不可达 502 / 封印 409） ([#2481](https://github.com/cocomhub/sproxy/issues/2481)) ([e57ef28](https://github.com/cocomhub/sproxy/commit/e57ef289813d23f7f45ffdec307efcc69ea8f47c))
+* **files:** 外部卷分块下载补齐 per-owner 下载计量 ([#2487](https://github.com/cocomhub/sproxy/issues/2487)) ([e0c733f](https://github.com/cocomhub/sproxy/commit/e0c733f3f4a3d5e083de3a2a58220cac6e709e01))
+* **files:** 外部卷零字节文件分块下载不再返回非法 Content-Range ([#2482](https://github.com/cocomhub/sproxy/issues/2482)) ([9eac454](https://github.com/cocomhub/sproxy/commit/9eac4542245e01a7bc2e70b274f5f6dded94a7fe))
+* **files:** 统一写内核本地卷写面上报上传计量（与外部卷同源） ([#2508](https://github.com/cocomhub/sproxy/issues/2508)) ([47279d9](https://github.com/cocomhub/sproxy/commit/47279d9b72585e0be7a908fa0c73594218cef517))
+* **mesh:** AutoRegister 系列用例有界等待节点入表，消除时序抖动 ([#2494](https://github.com/cocomhub/sproxy/issues/2494)) ([da132f4](https://github.com/cocomhub/sproxy/commit/da132f457544acec5623d2265c9c87fc2d80542b))
+* **onboarding:** CLI 简单模式注册与零配置引导、schema label_en、一次性密钥展示修复（[#2452](https://github.com/cocomhub/sproxy/issues/2452)） ([962aa85](https://github.com/cocomhub/sproxy/commit/962aa85f22f229b132bb14dff1487eec38132b79))
+* **onboarding:** 空配置新用户注册/登录、建卷、缓存池与删除全流程可用（[#2449](https://github.com/cocomhub/sproxy/issues/2449)） ([3b9628e](https://github.com/cocomhub/sproxy/commit/3b9628e2ae363bc51ff8fecb15c3cbaac01ba9d5))
+* **secrets:** 列表回显 secret_url 引用以启用删除保护 ([#2477](https://github.com/cocomhub/sproxy/issues/2477)) ([bb9b5df](https://github.com/cocomhub/sproxy/commit/bb9b5dfcd544609f1eeb5e5c69fdd874653fa708))
+* **secrets:** 后端拦截删除被卷引用的默认密钥 ([#2476](https://github.com/cocomhub/sproxy/issues/2476)) ([31de8eb](https://github.com/cocomhub/sproxy/commit/31de8eb768ed7b74f7a4bd4f505e4c6f204a3f48))
+* **server:** 显式卷写路由 ACL/未知卷拒绝映射为契约错误 ([#2513](https://github.com/cocomhub/sproxy/issues/2513)) ([69a399f](https://github.com/cocomhub/sproxy/commit/69a399f4eac9f89fb2eb7a496d11bc6bd0ae376f))
+* **server:** 脱敏跨 owner 冲突并补齐外部卷健康探测 ([#2473](https://github.com/cocomhub/sproxy/issues/2473)) ([b303bd0](https://github.com/cocomhub/sproxy/commit/b303bd0050a94c456e9bc63719ef8330869aa2e0))
+* **share:** 分享直链原始流式下发接带宽限速与下载计量（[#2514](https://github.com/cocomhub/sproxy/issues/2514)） ([6870ab5](https://github.com/cocomhub/sproxy/commit/6870ab541c45465f1956db9cfe74dd1275ca2edb))
+* **volumehealth:** 探针未实现(ErrUnsupported)进短时缓存，避免每次 State 重探 ([#2500](https://github.com/cocomhub/sproxy/issues/2500)) ([a725d84](https://github.com/cocomhub/sproxy/commit/a725d84460a28697eb8e6f373771e6b3348591ba))
+* **volumestate:** stateGenOf 逐层下探装饰链找内层 StateGeneration ([#2502](https://github.com/cocomhub/sproxy/issues/2502)) ([a1eba83](https://github.com/cocomhub/sproxy/commit/a1eba839cd0d115c2498dca292868481a0ad1c19))
+* **volumestate:** 失效同步清理落盘快照的子树与祖先 ([#2503](https://github.com/cocomhub/sproxy/issues/2503)) ([f5e8c8c](https://github.com/cocomhub/sproxy/commit/f5e8c8c799e87e4885edeb8d7077013c339c66f2))
+* **volume:** 封装/加密后端转发健康探测能力 ([#2475](https://github.com/cocomhub/sproxy/issues/2475)) ([ce884dd](https://github.com/cocomhub/sproxy/commit/ce884dd51735bfd37f2f19857ee4f5968424e0cc))
+* **volume:** 用户卷删除按 owner 清理设置并避免误清同名卷缓存事实（[#2459](https://github.com/cocomhub/sproxy/issues/2459)） ([2b89cf7](https://github.com/cocomhub/sproxy/commit/2b89cf75e51f1f81ef0768f645d77405786010d3))
+* **webui:** 主内容改用 &lt;main&gt; 地标（Lighthouse a11y 100）+ 登记 Lighthouse 基线 ([#2495](https://github.com/cocomhub/sproxy/issues/2495)) ([4ab3b01](https://github.com/cocomhub/sproxy/commit/4ab3b0147aa066e45e1cb4b225e7efdbd699f1e9))
+* **webui:** 卷异步到达后重算文件页空态，修空目录出路按钮永久 hidden ([#2493](https://github.com/cocomhub/sproxy/issues/2493)) ([fad7250](https://github.com/cocomhub/sproxy/commit/fad7250a89a9b9fc45cc09b7a2996f23a1280934))
+* **webui:** 新人实测体验修正：回收站展示名、删除确认文案、缓存用量与注册凭据复制（[#2453](https://github.com/cocomhub/sproxy/issues/2453)） ([da4f7e8](https://github.com/cocomhub/sproxy/commit/da4f7e875afc40d1c4c5d739e8d6f2693aba5b4f))
+* **webui:** 空配置新手的注册指引、建卷提示与卷上下文（[#2451](https://github.com/cocomhub/sproxy/issues/2451)） ([e89ff52](https://github.com/cocomhub/sproxy/commit/e89ff5227105bf90aa2c38df942466d4cb269ef8))
+* **web:** 保留一次性注册凭据并完善建卷/密钥体验 ([#2474](https://github.com/cocomhub/sproxy/issues/2474)) ([5477e0c](https://github.com/cocomhub/sproxy/commit/5477e0c2eff622b60c1ad859abb7547e4f2aae4f))
+* **web:** 首次引导建卷预设目标补全子目录并隔离匿名完成事件 ([#2470](https://github.com/cocomhub/sproxy/issues/2470)) ([50f8f96](https://github.com/cocomhub/sproxy/commit/50f8f96c8e91c729b9157b8f94af1d85427c1c9d))
+* **enclosure,volumestate:** 修复封印 sidecar 写面绕过与卷状态缓存计量漂移 ([#2478](https://github.com/cocomhub/sproxy/issues/2478)) ([ebd3919](https://github.com/cocomhub/sproxy/commit/ebd39191bc41e3448fe8450af92a9ab7c87d917c))
+
+
+### Changed
+
+* **cache:** 校正成组淘汰语义注释并删除失效死代码 ([#2479](https://github.com/cocomhub/sproxy/issues/2479)) ([d3627c0](https://github.com/cocomhub/sproxy/commit/d3627c074fec2030120937705dc0782b977656d6))
+* **docs:** 权威文档纠偏与索引补全（含运行时治理/GitHub 故障经验提炼）([#2515](https://github.com/cocomhub/sproxy/issues/2515)) ([be85629](https://github.com/cocomhub/sproxy/commit/be85629b2d679725f81b0a2af44e6e079996ba05))
+* **feature-review:** 功能对抗审查全记录——批次 1-13（roadmap 20 项 + 新实现 34 项） ([#509](https://github.com/cocomhub/sproxy/issues/509)) ([269a986](https://github.com/cocomhub/sproxy/commit/269a986e1d0ca4411ea5181c95c04425771eeeb3))
+* **skill:** 增加全新部署与首次引导验收技能 ([#2471](https://github.com/cocomhub/sproxy/issues/2471)) ([6ddaaa8](https://github.com/cocomhub/sproxy/commit/6ddaaa8fd17c68a1ebf39a2a14879ee6e28d01b8))
+* **webui:** index.html 内联宽度收敛为 .w-N 工具类并补门禁 ([#2498](https://github.com/cocomhub/sproxy/issues/2498)) ([23ce050](https://github.com/cocomhub/sproxy/commit/23ce0500e8bdc37afc034367af7bebf7a6e8e4ed))
+* **webui:** index.html 剩余内联样式收敛为类并升级为「禁止内联」门禁 ([#2501](https://github.com/cocomhub/sproxy/issues/2501)) ([85540d9](https://github.com/cocomhub/sproxy/commit/85540d9b62945f6c0e8c6ea012938238cc1ba38b))
+* **webui:** 为 7 个核心视图模块的纯函数补行为单测 ([#2504](https://github.com/cocomhub/sproxy/issues/2504)) ([5ec931b](https://github.com/cocomhub/sproxy/commit/5ec931b8c89124e6674dc763db62cae309348640))
+* **webui:** 建立 v2 生产 P0 追踪机制，收敛 cutover §5.1 豁免 ([#2497](https://github.com/cocomhub/sproxy/issues/2497)) ([43869fc](https://github.com/cocomhub/sproxy/commit/43869fc4e38ccee1b8afe8766278f87bfa33c36b))
+* **webui:** 拆分 cache-pools.js 纯函数层到 cache-pools-format.js ([#2505](https://github.com/cocomhub/sproxy/issues/2505)) ([3856dbc](https://github.com/cocomhub/sproxy/commit/3856dbc46e26311d009def09524de3550c0fb7fb))
+* **webui:** 拆分 cloud-tasks.js 纯函数层到 cloud-tasks-format.js ([#2509](https://github.com/cocomhub/sproxy/issues/2509)) ([1c183c1](https://github.com/cocomhub/sproxy/commit/1c183c1c27d7124756a7be2792f636d810b6b699))
+* **webui:** 拆分 console.js 纯函数层到 console-format.js ([#2511](https://github.com/cocomhub/sproxy/issues/2511)) ([4750b00](https://github.com/cocomhub/sproxy/commit/4750b00ee0f15d4b530c0eecc96139eaf5473a44))
+* **webui:** 移除 v1 旧页，/ 与 /ui/ 统一 301 到 /ui/v2/（前端收敛单轨） ([#2492](https://github.com/cocomhub/sproxy/issues/2492)) ([3a83cef](https://github.com/cocomhub/sproxy/commit/3a83ceff8c82617e89ab46e2458730351c0d7281))
+
 ## [0.30.0](https://github.com/cocomhub/sproxy/compare/v0.29.0...v0.30.0) (2026-12-14)
 
 
