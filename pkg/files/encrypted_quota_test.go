@@ -116,3 +116,42 @@ func TestUploadRoute_PhysicalSizeBoundaries(t *testing.T) {
 		t.Fatalf("跨块折算 = %d want %d", got, want)
 	}
 }
+
+// TestWriteTarget_ExclusiveEncryptedChargesPhysical 钉住 **Exclusive（O_EXCL 归档语义）**
+// 在加密卷上同样按**物理**占用记账。Exclusive 分支（S3 `PUT` + `If-None-Match: *` 新建、
+// 版本恢复目标等走此路径）曾直接 `Commit(0, written)`——`written` 是 `iocopy` 返回的**逻辑**
+// 字节，违反 `Commit` 的「两参数皆为物理字节」契约（见 service.go 的 Commit 口径注释）⇒
+// 加密卷每 64KiB 多 32B + 22B 文件头被低估；且删除侧按物理足迹释放（`releaseChargeFor`
+// 与 `settleSize` 同源）⇒ 每次 Exclusive 写 + 删都泄漏账本漂移（owner 配额永不自愈）。
+// 判据与非 Exclusive 用例同源：Usage 必须等于 `EncryptedPhysicalSize(len)`。
+// 变异：Exclusive 分支去掉 `settleSize` 折算 ⇒ 本用例红。
+func TestWriteTarget_ExclusiveEncryptedChargesPhysical(t *testing.T) {
+	t.Parallel()
+	e := encryptedEnv(t)
+	payload := bytes.Repeat([]byte("z"), 100_000) // 跨 2 个 64KiB 块
+	res, err := e.svc.WriteTarget(context.Background(), WriteTargetInput{
+		Owner: "alice", RemotePath: "enc-excl.bin", ClientSize: int64(len(payload)), Exclusive: true,
+	}, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("WriteTarget(Exclusive): %v", err)
+	}
+	if !res.ExclusiveCreated {
+		t.Fatalf("应报告 ExclusiveCreated, res=%+v", res)
+	}
+	want := storage.EncryptedPhysicalSize(int64(len(payload)))
+	sc := e.quotaScopeFor("alice", "user/enc-excl.bin")
+	if sc == nil {
+		t.Fatal("quotaScopeFor 应返回 Scope")
+	}
+	if got := sc.Usage(); got != want {
+		t.Fatalf("Exclusive 加密卷配额 Usage=%d want %d（物理口径未生效 ⇒ 低估 %d 字节）", got, want, want-got)
+	}
+	// 磁盘真值：物理文件字节数必须等于记账值（口径同源）。
+	phys, serr := os.Stat(filepath.Join(e.tenantFor("alice").Root().AbsPath(), "user", "enc-excl.bin"))
+	if serr != nil {
+		t.Fatalf("Stat 物理文件: %v", serr)
+	}
+	if phys.Size() != want {
+		t.Fatalf("磁盘物理 %d != 记账 %d", phys.Size(), want)
+	}
+}
