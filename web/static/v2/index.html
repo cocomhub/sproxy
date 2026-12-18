@@ -41,7 +41,7 @@
     <div class="rail-foot">
       <div class="who" id="v2-account">
         <div class="avatar" id="v2-account-initial" aria-hidden="true">?</div>
-        <div><div id="v2-account-name" style="font-size:12.5px;font-weight:600">匿名</div>
+        <div><div id="v2-account-name" class="fs-md fw-600">匿名</div>
           <div class="muted fs-2xs" id="v2-account-sub">只读模式</div></div>
       </div>
     </div>
@@ -86,13 +86,13 @@
       <section class="panel" data-panel="files" aria-labelledby="v2-title">
         <div class="card" id="v2-onboarding-welcome" hidden>
           <div class="card-h"><b>开始使用 sproxy</b></div>
-          <div style="padding:12px 14px;display:grid;gap:10px">
-            <p class="muted" style="margin:0;font-size:13px;line-height:1.6">先完成登录或首次注册，然后确认一个可用卷，并上传第一个文件即可开始使用。</p>
-            <div class="toolbar" style="flex-wrap:wrap;gap:8px">
+          <div class="card-body">
+            <p class="muted note-lead">先完成登录或首次注册，然后确认一个可用卷，并上传第一个文件即可开始使用。</p>
+            <div class="toolbar">
               <button class="btn btn-primary" id="v2-onboarding-welcome-login" type="button">已有账号登录</button>
               <button class="btn" id="v2-onboarding-welcome-register" type="button">首次部署：注册管理员</button>
             </div>
-            <p class="muted" style="margin:0;font-size:11.5px;line-height:1.5">首次管理员注册仅限服务器本机回环完成；若远程注册被拒绝，引导会给出可复制的本机命令。</p>
+            <p class="muted note-sm">首次管理员注册仅限服务器本机回环完成；若远程注册被拒绝，引导会给出可复制的本机命令。</p>
           </div>
         </div>
         <div class="card" id="v2-files-card">
@@ -105,7 +105,7 @@
             <button class="btn" id="v2-refresh" type="button" data-i18n="refresh">刷新</button>
           </div>
           <div class="toolbar card-tools">
-            <select id="v2-volume" aria-label="按卷过滤" style="height:28px"></select>
+            <select id="v2-volume" class="h-28" aria-label="按卷过滤"></select>
             <input class="w-190" id="v2-search" type="search" placeholder="搜索文件名（/ 聚焦）" data-i18n-ph="search" aria-label="搜索文件名">
             <button class="btn btn-ghost" id="v2-search-btn" type="button" data-i18n="searchBtn">搜索</button>
             <button class="btn btn-ghost" id="v2-search-clear" type="button" hidden data-i18n="clear">清除</button>
@@ -260,7 +260,7 @@
                 </table>
                 <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
                   <div class="muted">提交下载链接后在此查看。</div></div>
-                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
+                <div class="toolbar toolbar-end">
                   <span class="muted fs-sm" id="v2-cs-tasks-page"></span>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-prev" type="button">上一页</button>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-next" type="button">下一页</button>
@@ -368,7 +368,7 @@
           <label class="field">目标卷（可选）<input id="v2-chain-volume" placeholder="留空 = 默认行为" autocomplete="off"></label>
           <label class="field">归档名（可选）<input id="v2-chain-archive" placeholder="留空 = chain-<时间戳>.tar.gz" autocomplete="off"></label>
           <div class="modal-actions">
-            <label class="dr-check" style="margin-right:auto"><input type="checkbox" id="v2-chain-autoarchive" checked> 全部完成后自动打包</label>
+            <label class="dr-check mr-auto"><input type="checkbox" id="v2-chain-autoarchive" checked> 全部完成后自动打包</label>
             <button class="btn" id="v2-chain-cancel" type="button">取消</button>
             <button class="btn btn-primary" id="v2-chain-ok" type="button">开始链式下载</button>
           </div>
@@ -428,7 +428,7 @@
             <div id="v2-cs-state" class="banner" hidden role="status"></div>
             <!-- 「下一步」：空数据集上概览此前是 0 个可操作入口（体验审计实测）。
                  按当前状态动态给出至多 3 条可执行建议（纯函数在 overview-next.js）。 -->
-            <div class="card" id="v2-cs-next-card" style="margin-bottom:14px">
+            <div class="card mb-14" id="v2-cs-next-card">
               <div class="card-h"><h2>下一步</h2><span class="hint">按当前状态推荐</span></div>
               <div class="card-b" id="v2-cs-next"></div>
             </div>
@@ -510,7 +510,7 @@
                 </table>
                 <div class="empty" id="v2-cs-issues-empty" hidden><b>暂无待处理事项</b>
                   <div class="muted">存储审查与上传/重命名会自动登记。</div></div>
-                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
+                <div class="toolbar toolbar-end">
                   <span class="muted fs-sm" id="v2-cs-issues-page"></span>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-issues-prev" type="button">上一页</button>
                   <button class="btn btn-ghost btn-sm" id="v2-cs-issues-next" type="button">下一页</button>
@@ -653,7 +653,7 @@
                 <span class="spacer"></span>
                 <button class="btn" id="v2-cp-new" type="button" data-i18n="cp.new">新建缓存池</button>
               </div>
-              <div id="v2-cp-ro-note" class="muted" hidden style="font-size:11.5px;margin:-4px 0 8px"></div>
+              <div id="v2-cp-ro-note" class="muted note-tight" hidden></div>
               <div id="v2-cp-disabled" class="banner banner-warn mb-8" hidden role="status"></div>
               <div id="v2-cp-create-box" class="card" hidden>
                 <div class="muted fs-xs mb-2" data-i18n="cp.createNote">新建的池立即生效（Open → Rebuild → 淘汰 worker），并写入 meta/cache-pools.ui.yaml；同名 YAML 声明优先。</div>
@@ -678,7 +678,7 @@
                 <div id="v2-cp-create-state" class="banner mt-8" hidden role="status"></div>
               </div>
 
-              <div id="v2-cp-entries-box" class="card" hidden style="margin-top:10px">
+              <div id="v2-cp-entries-box" class="card mt-10" hidden>
                 <div class="toolbar mb-8">
                   <b>条目</b><span class="mono" id="v2-cp-entries-pool"></span>
                   <span class="muted fs-xs">窗口条目是区间读产生的片段；awaiting_upload 为尚未补传远端的唯一副本（不可淘汰）</span>
@@ -717,7 +717,7 @@
                   <button class="btn" id="v2-cp-e-next" type="button" data-i18n="cp.next">下一页</button>
                   <span class="muted fs-xs" id="v2-cp-e-page"></span>
                 </div>
-                <div id="v2-cp-entry-detail" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+                <div id="v2-cp-entry-detail" class="sep-top" hidden>
                   <div class="toolbar mb-6">
                     <b class="mono" id="v2-cp-d-path"></b>
                     <span class="muted fs-xs" id="v2-cp-d-meta"></span>
@@ -737,12 +737,12 @@
                   <div class="muted fs-xs mb-4">
                     内容为本地缓存副本的原始字节；密文卷（secretdata）此处即密文。ASCII 视图不可打印字节显示为「.」。
                   </div>
-                  <pre class="mono" id="v2-cp-d-dump" style="max-height:320px;overflow:auto;font-size:11.5px;background:var(--bg2);padding:8px;border-radius:6px"></pre>
+                  <pre class="mono fs-xs code-block" id="v2-cp-d-dump"></pre>
                   <div id="v2-cp-d-state" class="banner mt-6" hidden role="status"></div>
                 </div>
               </div>
 
-              <div id="v2-cp-files-box" class="card" hidden style="margin-top:10px">
+              <div id="v2-cp-files-box" class="card mt-10" hidden>
                 <div class="toolbar mb-8">
                   <b>按原始文件</b><span class="mono" id="v2-cp-files-pool"></span>
                   <span class="muted fs-xs">secretdata 卷的密文条目映射回原始文件；点行查看分块进度网格（不是内容）</span>
@@ -776,15 +776,15 @@
                 </div>
                 <div id="v2-cp-files-state" class="banner mt-8" hidden role="status"></div>
 
-                <div id="v2-cp-grid-box" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+                <div id="v2-cp-grid-box" class="sep-top" hidden>
                   <div class="toolbar mb-6">
-                    <b class="mono" id="v2-cp-grid-title" style="overflow-wrap:anywhere"></b>
+                    <b class="mono ow-anywhere" id="v2-cp-grid-title"></b>
                     <span class="muted fs-xs" id="v2-cp-grid-summary"></span>
                     <span class="spacer"></span>
                     <button class="btn" id="v2-cp-grid-close" type="button" data-i18n="cp.closeGrid">关闭网格</button>
                   </div>
                   <div class="row row-center mb-6">
-                    <label class="muted" style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px">
+                    <label class="muted check-inline">
                       <input type="checkbox" id="v2-cp-grid-missing-only">
                       <span data-i18n="cp.onlyMissing">只看缺失（隐藏「已缓存区间」摘要）</span>
                     </label>
@@ -802,13 +802,11 @@
                   <div class="muted fs-2xs mt-6">
                     <span data-i18n="cp.gridNote">每格 = 4 MiB 逻辑区间（超出上限时服务端自动放大并标注）；格内填充条 = 已缓存比例；悬停查看逻辑区间与物理落点，点击查看明细。</span>
                   </div>
-                  <div id="v2-cp-grid-ranges" style="margin-top:8px;font-size:11.5px;overflow-wrap:anywhere"></div>
-                  <div id="v2-cp-grid-detail" class="muted" hidden
-                       style="margin-top:8px;font-size:11.5px;overflow-wrap:anywhere"></div>
+                  <div id="v2-cp-grid-ranges" class="detail-note"></div>
+                  <div id="v2-cp-grid-detail" class="muted detail-note" hidden></div>
                   <div id="v2-cp-grid-unresolved" class="mt-8" hidden>
                     <b class="fs-sm">未解析条目</b>
-                    <ul class="mono" id="v2-cp-grid-unresolved-list"
-                        style="margin:4px 0 0;padding-left:16px;font-size:11px;overflow-wrap:anywhere"></ul>
+                    <ul class="mono unresolved-list" id="v2-cp-grid-unresolved-list"></ul>
                   </div>
                   <div id="v2-cp-grid-state" class="banner mt-6" hidden role="status"></div>
                 </div>
@@ -1171,7 +1169,7 @@
         <option value="soft">软删（进回收站，可恢复）</option>
         <option value="hard">直接删除（不可恢复）</option>
       </select>
-      <label class="dr-check" style="margin-left:6px">
+      <label class="dr-check ml-6">
         <input type="checkbox" id="v2-set-skip-confirm"> 删除前跳过二次确认
       </label>
       <button class="btn btn-ghost" id="v2-set-delete-save" type="button">保存</button>

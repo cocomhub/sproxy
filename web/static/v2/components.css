@@ -128,6 +128,42 @@ body {
 .row { display: flex; gap: var(--sp-3); flex-wrap: wrap; align-items: flex-end; }
 .row-center { align-items: center; }
 
+/* ---- 第二批收敛（2026-12-18）：index.html 剩余一次性内联 ----
+   上一批（.fs-*/.mt-*/.w-*）覆盖了高频值；这批补齐零散的字重 / 方向 / 控件高度，
+   并把「卡片正文区 / 引导段落 / 分区上方分隔线 / 内容块」等固定组合收成类。 */
+/* 字重工具类：替换内联 `font-weight:600`。`!important` 同字号/间距类。 */
+.fw-600 { font-weight: 600 !important; }
+/* 控件高度覆盖：`.toolbar select` 默认 30px，卷过滤器需 28px（此前内联 `height:28px`）。 */
+.h-28 { height: 28px !important; }
+/* 方向工具类：把 toolbar 内动作推到右端（此前 2 处内联 `justify-content:flex-end;padding:8px 0`）。 */
+.toolbar-end { justify-content: flex-end !important; padding: 8px 0 !important; }
+/* 单边间距补充：`.mt-*`/`.mb-*`/`.my-*` 未覆盖的方向与 14px 底距。 */
+.mr-auto { margin-right: auto !important; }
+.ml-6 { margin-left: 6px !important; }
+.mb-14 { margin-bottom: 14px !important; }
+/* 长串换行：路径 / 网格标题需「任意位置可断」（此前内联 `overflow-wrap:anywhere`）。 */
+.ow-anywhere { overflow-wrap: anywhere !important; }
+
+/* 局部语义类：固定组合语义，命名后可读性优于内联。 */
+/* 卡片正文区（引导欢迎卡）：内边距 + 网格排布。 */
+.card-body { padding: 12px 14px; display: grid; gap: 10px; }
+/* 引导段落：正文级（13px / 1.6）。 */
+.note-lead { margin: 0; font-size: var(--fs-lg); line-height: 1.6; }
+/* 引导段落：小号（11.5px / 1.5）。 */
+.note-sm { margin: 0; font-size: var(--fs-xs); line-height: 1.5; }
+/* 紧贴上一元素的说明（负上边距抵消父级间距）。 */
+.note-tight { font-size: var(--fs-xs); margin: -4px 0 8px; }
+/* 分区上方分隔线：`--line` 是历史错名（从未定义），修正为真实 token `--border`。 */
+.sep-top { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+/* 只读内容块：`--bg2` 同属历史错名，修正为 `--surface-2`。 */
+.code-block { max-height: 320px; overflow: auto; background: var(--surface-2); padding: 8px; border-radius: var(--radius-sm); }
+/* 行内复选框标签。 */
+.check-inline { font-size: var(--fs-xs); display: inline-flex; align-items: center; gap: 5px; }
+/* 详情说明（8px 上距 + 长串换行）。 */
+.detail-note { margin-top: 8px; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+/* 未解析条目列表。 */
+.unresolved-list { margin: 4px 0 0; padding-left: 16px; font-size: var(--fs-2xs); overflow-wrap: anywhere; }
+
 /* ---------- 组件 ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
