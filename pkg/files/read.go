@@ -399,6 +399,10 @@ func (s *Service) Download(w http.ResponseWriter, r *http.Request) {
 	// 上传管线扩展（roadmap 2.3 P2）：?transform=thumb&width=N 时按需生成派生内容（原文件不动）。
 	if tq := r.URL.Query().Get("transform"); tq != "" {
 		s.serveTransform(w, r, dp, of, tq)
+		// OpenPath 契约：调用方负责 Close。transform 派生响应已把内容写出，原文件句柄
+		// 到此不再需要。此前此处**早返回未关句柄**（非 transform 分支在下方 Close）——
+		// 每次 `?transform=` 下载都泄漏一个文件句柄（Windows 上还阻塞 TempDir 清理）。
+		_ = of.File.Close()
 		return
 	}
 	seeker, ok := of.File.(io.ReadSeeker)
@@ -443,15 +447,26 @@ func (s *Service) finishDownload(r *http.Request, dp DownloadPath, start time.Ti
 		}
 		panic(http.ErrAbortHandler)
 	}
-	if s.rt.metricsRecorder() == nil {
+	s.recordDownloadSuccess(r, dp, start, cw.count.Load())
+}
+
+// recordDownloadSuccess 记录一次**成功**下发内容的下载计量（全局 + per-owner + 卷 IO）。
+//
+// 它是 /download 主链（finishDownload）与 transform 派生响应（serveTransform /
+// serveTransformFromCache）的**唯一**计量落点：两条路径口径必须一致，否则 transform
+// 命中/生成路径下发的字节在用量报告（per-owner）与卷 IO 指标中系统性缺失——而 transform
+// 的**回退**分支经 serveVerifiedFallback → finishDownload 已计，形成不对称。
+func (s *Service) recordDownloadSuccess(r *http.Request, dp DownloadPath, start time.Time, n int64) {
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
 		return
 	}
-	s.rt.metricsRecorder().RecordDownload(cw.count.Load())
-	// 计量报告 owner 维度（roadmap 11.10-⑩ 片 2）：整文件下载按请求主体记 per-owner 字节。
+	mr.RecordDownload(n)
+	// 计量报告 owner 维度（roadmap 11.10-⑩ 片 2）：按请求主体记 per-owner 字节。
 	if owner := s.rt.actorOf(r); owner != "" {
-		s.rt.metricsRecorder().RecordDownloadForOwner(owner, cw.count.Load())
+		mr.RecordDownloadForOwner(owner, n)
 	}
-	s.rt.metricsRecorder().RecordVolumeIO(dp.VolumeName, "download", time.Since(start), true)
+	mr.RecordVolumeIO(dp.VolumeName, "download", time.Since(start), true)
 }
 
 // serveVerifiedFallback 以 /download 主链**同口径**下发原文件（评审 P1：transform 回退分支

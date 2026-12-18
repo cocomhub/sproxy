@@ -55,10 +55,17 @@ func transformCacheRel(key string) string {
 
 // loadTransformCache 尝试读缓存文件；不存在/不可读 → (nil, false)。
 //
+// **nil 租户安全**：外部卷（secretdata 加密卷 / 私密外部卷）的下载目标 `dp.Tenant == nil`
+// （走 Source 分支），而 `/download?transform=` 与分享面仍可能请求派生内容 ⇒ 此处必须返回
+// 未命中（派生内容照常生成，仅不缓存），否则 `t.Root()` 对 nil 解引用直接 panic（实测）。
+//
 // **加密感知**（评审 P2）：派生缓存（缩略图/gzip 等**明文派生**）落在卷上时必须与卷的 at-rest
 // 状态一致——裸 `os.Open` 会在加密卷上把明文读回（自洽所以不报错，但泄漏点隐蔽）。经
 // `storage.Root` 的 `OpenDecrypted` 读取（非加密卷等价 raw）。
 func loadTransformCache(t *storage.Tenant, key string) (io.ReadCloser, bool) {
+	if t == nil {
+		return nil, false
+	}
 	rc, err := t.Root().OpenDecrypted(transformCacheRel(key))
 	if err != nil {
 		return nil, false

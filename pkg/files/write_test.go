@@ -55,6 +55,14 @@ type fakeMetrics struct {
 	volumeIOUploadVolume     string
 	volumeIOUploadFailures   int
 	volumeIOUploadFailVolume string
+	// volumeIODownloadCalls/volumeIODownloadOK/volumeIODownloadVolume 记 op=download 的
+	// RecordVolumeIO 落点（下载计量断言用：/download 主链与 transform 派生响应同口径）；
+	// volumeIODownloadFailures/volumeIODownloadFailVolume 记其中 ok=false 的失败落点。
+	volumeIODownloadCalls      int
+	volumeIODownloadOK         int
+	volumeIODownloadVolume     string
+	volumeIODownloadFailures   int
+	volumeIODownloadFailVolume string
 }
 
 func (m *fakeMetrics) RecordUpload(bytes int64) { m.uploadBytes += bytes; m.uploadCalls++ }
@@ -64,16 +72,25 @@ func (m *fakeMetrics) RecordDownload(bytes int64) {
 }
 func (m *fakeMetrics) RecordDelete() { m.deleteCalls++ }
 func (m *fakeMetrics) RecordVolumeIO(volume, op string, _ time.Duration, ok bool) {
-	if op != "upload" {
-		return
-	}
-	m.volumeIOUploadCalls++
-	if ok {
-		m.volumeIOUploadOK++
-		m.volumeIOUploadVolume = volume
-	} else {
-		m.volumeIOUploadFailures++
-		m.volumeIOUploadFailVolume = volume
+	switch op {
+	case "upload":
+		m.volumeIOUploadCalls++
+		if ok {
+			m.volumeIOUploadOK++
+			m.volumeIOUploadVolume = volume
+		} else {
+			m.volumeIOUploadFailures++
+			m.volumeIOUploadFailVolume = volume
+		}
+	case "download":
+		m.volumeIODownloadCalls++
+		if ok {
+			m.volumeIODownloadOK++
+			m.volumeIODownloadVolume = volume
+		} else {
+			m.volumeIODownloadFailures++
+			m.volumeIODownloadFailVolume = volume
+		}
 	}
 }
 func (m *fakeMetrics) RecordUploadForOwner(owner string, bytes int64) {
