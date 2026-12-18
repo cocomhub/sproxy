@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -725,4 +726,59 @@ func volumeIODownloadCount(m *metrics.Metrics) int64 {
 		}
 	}
 	return n
+}
+
+// TestShare_StreamDownloadThrottled 回归：分享直链的**原始流式**下发此前直接写 w ⇒ 开启
+// rate_limit.bandwidth 后仍不限速，单客户端即可把带宽拉满。分享直链是**唯一对公网开放**的
+// 大文件通道（/download 与分块下载都已接限速桶，见 TestService_DownloadChunk_ConsultsBandwidthLimiter
+// 的同款修复），绕过面最大：运维以为限速已覆盖下载，实际匿名通道不受限。
+//
+// 口径复用：限速按**请求主体**（owner）分桶，匿名分享访问 owner 为空 ⇒ 落在 "" 桶，
+// 与匿名 /download 完全一致（不引入第二套限速语义）。
+func TestShare_StreamDownloadThrottled(t *testing.T) {
+	t.Parallel()
+	url, cfgPtr, _ := newTestServerWithAllRoutesAndHandlers(t, func(cfg *Config) {
+		cfg.RateLimit.Bandwidth.Enabled = true
+		cfg.RateLimit.Bandwidth.PerOwnerBPS = 4096
+		cfg.RateLimit.Bandwidth.Burst = 1
+	})
+
+	body := bytes.Repeat([]byte("S"), bandwidthProbeBytes)
+	uploadFile(t, url, "shared-bw.bin", body, map[string]string{headerFileChecksum: sha256hex(body)})
+
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(`{"filename":"shared-bw.bin","ttl":"1h"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("创建分享应 200, got %d", resp.StatusCode)
+	}
+	var shareResp map[string]any
+	if decErr := json.NewDecoder(resp.Body).Decode(&shareResp); decErr != nil {
+		t.Fatal(decErr)
+	}
+	token, _ := shareResp["token"].(string)
+	if token == "" {
+		t.Fatal("token 为空")
+	}
+
+	start := time.Now()
+	access, err := testutil.HTTPGet(url + "/s/" + token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer access.Body.Close()
+	if access.StatusCode != http.StatusOK {
+		t.Fatalf("访问分享应 200, got %d", access.StatusCode)
+	}
+	got, err := io.ReadAll(access.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	if len(got) != len(body) {
+		t.Fatalf("分享内容长度=%d want %d", len(got), len(body))
+	}
+	assertThrottled(t, "4KB/s 限速下分享直链下发 4KB", cfgPtr.Load(), elapsed)
 }

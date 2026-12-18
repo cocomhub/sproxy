@@ -434,7 +434,14 @@ func (s *Service) streamFile(w http.ResponseWriter, r *http.Request, token strin
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(http.StatusOK)
 	start := time.Now()
-	n, err := iocopy.CopyWithContext(r.Context(), w, f)
+	// 限速（rate_limit.bandwidth）与 /download 主链同口径、同桶：分享直链是唯一对公网开放的
+	// 大文件通道，此前直接写 w ⇒ 开启限速后匿名下载仍不限速（单客户端可拉满带宽）。限速器
+	// 未装配/开关关闭时 fileService 原样返回 w（零回归）。
+	out := w
+	if fs := s.fileSvc(); fs != nil {
+		out = fs.LimitWriter(w, r)
+	}
+	n, err := iocopy.CopyWithContext(r.Context(), out, f)
 	if err != nil {
 		s.logger.Warn("分享文件流式传输中断", "token", token, "error", err)
 		return

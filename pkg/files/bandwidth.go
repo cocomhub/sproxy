@@ -335,3 +335,29 @@ func limitResponseWriter(l BandwidthLimiter, owner string, cw *countingWriter) h
 	}
 	return &rateLimitResponseWriter{countingWriter: cw, bucket: b}
 }
+
+// LimitWriter 把 w 包成按**请求主体**（owner）限速的 ResponseWriter：与 /download 主链同一
+// 口径、同一个桶（匿名请求 owner 为空 ⇒ 落在 "" 桶，与匿名 /download 完全一致）。
+//
+// 为什么导出：分享面（公网匿名直链）是**域外**的大文件下发通道，它此前直接写 w ⇒ 开启
+// rate_limit.bandwidth 仍不限速（限速只覆盖 /download 与分块下载——分块那次的绕过已按同款
+// 方式修复），等于运维以为总量上限已覆盖下载、实际公网通道不受限。限速的唯一实现留在本域，
+// 域外通道只借用，不复制第二份令牌桶语义。
+//
+// 未装配限速器 / 限速开关关闭 / 该 owner 无桶时**原样返回 w**（不引入多余包装，底层
+// Flusher 等能力不受影响；零回归）。
+func (s *Service) LimitWriter(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	if s == nil || w == nil {
+		return w
+	}
+	l := s.rt.bandwidthLimiter()
+	if l == nil {
+		return w
+	}
+	cw := &countingWriter{ResponseWriter: w}
+	limited := limitResponseWriter(l, normalizeOwner(s.rt.actorOf(r)), cw)
+	if limited == cw {
+		return w
+	}
+	return limited
+}

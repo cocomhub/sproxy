@@ -130,6 +130,53 @@ type pathReader struct{}
 func (pathReader) Read([]byte) (int, error) { return 0, io.EOF }
 func (pathReader) SourcePath() string       { return "/tmp/x" }
 
+// TestService_LimitWriter_Contract 钉住 LimitWriter 的**零回归契约**（域外包络如分享直链
+// 借用本域限速时，未开启限速必须完全等价于不包装）：
+//   - 未装配限速器（nil）⇒ 原样返回传入的 w（同一实例，不引入包装）；
+//   - 限速器存在但该 owner 无桶 ⇒ 同样原样返回 w；
+//   - 有桶 ⇒ 返回限速包装，写入内容与底层一致透传。
+//
+// 这三个分支对应生产的三类部署：限速开关关闭（默认）、per-owner 工厂对某主体返回 nil、
+// 限速开启且该主体有桶。若前两类被误改成「总是包装」，会引入多余包装层（底层 Flusher
+// 等能力语义变化），故以同一性断言钉死。
+func TestService_LimitWriter_Contract(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodGet, "/s/tok", nil)
+
+	// (1) 未装配限速器：原样返回。
+	env := newChunkedTestEnv(t)
+	noLimiter := env.handlers(4) // env.bandwidth 默认 nil
+	rec := httptest.NewRecorder()
+	if got := noLimiter.LimitWriter(rec, req); got != http.ResponseWriter(rec) {
+		t.Fatalf("未装配限速器应原样返回 w，got %T", got)
+	}
+
+	// (2) 限速器存在但该 owner 无桶：原样返回。
+	env2 := newChunkedTestEnv(t)
+	env2.bandwidth = NewBandwidthLimiter(func(string) *TokenBucket { return nil })
+	noBucket := env2.handlers(4)
+	rec2 := httptest.NewRecorder()
+	if got := noBucket.LimitWriter(rec2, req); got != http.ResponseWriter(rec2) {
+		t.Fatalf("该 owner 无桶应原样返回 w，got %T", got)
+	}
+
+	// (3) 有桶：返回限速包装，写入透传到底层。
+	env3 := newChunkedTestEnv(t)
+	env3.bandwidth = NewBandwidthLimiter(func(string) *TokenBucket { return fastBucket() })
+	limited := env3.handlers(4)
+	rec3 := httptest.NewRecorder()
+	w := limited.LimitWriter(rec3, req)
+	if w == http.ResponseWriter(rec3) {
+		t.Fatal("有桶时应返回限速包装（不得原样返回）")
+	}
+	if _, err := w.Write([]byte("data")); err != nil {
+		t.Fatalf("包装写入: %v", err)
+	}
+	if got := rec3.Body.String(); got != "data" {
+		t.Fatalf("包装写入内容=%q want data", got)
+	}
+}
+
 func TestTokenBucket_NilAndUnlimitedAreNoop(t *testing.T) {
 	t.Parallel()
 	var nilBucket *TokenBucket
