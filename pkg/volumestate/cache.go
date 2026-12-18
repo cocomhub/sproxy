@@ -369,6 +369,18 @@ func (c *Cache) Invalidate(ref ObjectRef) {
 	for _, a := range ancestorPaths(p) {
 		c.drop(cacheKey(ref.Volume, a), nil)
 	}
+
+	// 磁盘侧必须**独立**清理：`drop` 只对内存命中的键生效，收集不到「只存在于磁盘」的快照
+	// （已被内存 LRU 淘汰，或进程重启后内存为空）——而默认 TTL=0 永不过期，残留的落盘快照
+	// 会在下次读时从磁盘复活为**幽灵视图**。两类分别对照内存口径处理：
+	//   - 自身 + 后代：整树删除（后代快照散落在磁盘子树里）；
+	//   - 祖先：只删各自目录的**单份**快照（其子树里还有其它目录的有效快照，不可误删）。
+	if c.opts.Store != nil {
+		c.opts.Store.RemoveTree(ref.Volume, p)
+		for _, a := range ancestorPaths(p) {
+			c.opts.Store.Remove(ref.Volume, a)
+		}
+	}
 }
 
 // Refresh 丢弃该卷的全部缓存（显式重建入口，对应 POST /api/volumes/refresh）。

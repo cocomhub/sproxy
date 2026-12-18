@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -87,6 +88,60 @@ func TestStore_RemoveAndRemoveVolume(t *testing.T) {
 	disabled.RemoveVolume("v1")
 	if disabled.Enabled() {
 		t.Fatal("空 root / 0 上限必须视为未启用")
+	}
+}
+
+// TestInvalidate_PurgesDiskOnlySnapshots 钉住「失效必须落到磁盘，且同时覆盖后代与祖先」。
+//
+// 为什么内存侧失效不够：目录快照可能**只存在于磁盘**——已被内存 LRU 淘汰，或进程重启后
+// 内存为空。此时删除/移动目录树，后代与祖先的落盘快照若不一并清除，下一次读会在内存未
+// 命中时从磁盘加载**幽灵快照**（默认 TTL=0 ⇒ 永不过期）⇒「已删目录点进去还能看见」
+// （#874 类）。内存侧已按「自身 + 后代 + 祖先」失效，磁盘侧必须同口径。
+func TestInvalidate_PurgesDiskOnlySnapshots(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	fs := newFakeFS()
+	fs.dirs["docs/sub"] = []syncpkg.Entry{{Path: "docs/sub/a.txt", Size: 1}}
+
+	// 第一实例把「卷根 / docs / docs/sub」三份快照落盘（默认 TTL=0：只有显式失效才更新）。
+	c1 := New(Options{TTL: func(string) time.Duration { return 0 }, Store: NewStore(root, 1<<20, nil)})
+	w1 := Wrap("v1", fs, c1)
+	for _, p := range []string{"", "docs", "docs/sub"} {
+		if _, err := w1.ListDir(t.Context(), p); err != nil {
+			t.Fatalf("预热 %q: %v", p, err)
+		}
+	}
+
+	// 第二实例（空内存 LRU，模拟重启）：这些快照**只存在于磁盘**。
+	st2 := NewStore(root, 1<<20, nil)
+	for _, p := range []string{"", "docs/sub"} {
+		if _, ok := st2.Load("v1", p); !ok {
+			t.Fatalf("夹具前置不成立：%q 快照应已落盘", p)
+		}
+	}
+	c2 := New(Options{TTL: func(string) time.Duration { return 0 }, Store: st2})
+
+	// 模拟「删除 docs 整棵子树」：失效后其后代与祖先的落盘快照都应消失。
+	c2.Invalidate(ObjectRef{Volume: "v1", Path: "docs"})
+	if _, ok := st2.Load("v1", "docs/sub"); ok {
+		t.Fatal("目录树删除后，后代落盘快照必须一并清除（否则重启后复活为幽灵视图）")
+	}
+	if _, ok := st2.Load("v1", ""); ok {
+		t.Fatal("目录树删除后，祖先（卷根）落盘快照必须清除（否则根列表回显已删目录）")
+	}
+
+	// 端到端：删除后读 docs/sub 必须回源，且不得返回磁盘幽灵条目。
+	fs.dirs["docs/sub"] = nil
+	before := fs.calls()
+	got, err := Wrap("v1", fs, c2).ListDir(t.Context(), "docs/sub")
+	if err != nil {
+		t.Fatalf("删除后列举 docs/sub: %v", err)
+	}
+	if fs.calls() == before {
+		t.Fatal("删除后 docs/sub 必须回源（磁盘幽灵快照未被清除）")
+	}
+	if len(got) != 0 {
+		t.Fatalf("docs/sub 已删除，不应返回幽灵条目：%v", got)
 	}
 }
 
