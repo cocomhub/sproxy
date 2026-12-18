@@ -73,7 +73,7 @@ SPDX-License-Identifier: Apache-2.0
 * **webui:** 空配置新手的注册指引、建卷提示与卷上下文（[#2451](https://github.com/cocomhub/sproxy/issues/2451)） ([e89ff52](https://github.com/cocomhub/sproxy/commit/e89ff5227105bf90aa2c38df942466d4cb269ef8))
 * **web:** 保留一次性注册凭据并完善建卷/密钥体验 ([#2474](https://github.com/cocomhub/sproxy/issues/2474)) ([5477e0c](https://github.com/cocomhub/sproxy/commit/5477e0c2eff622b60c1ad859abb7547e4f2aae4f))
 * **web:** 首次引导建卷预设目标补全子目录并隔离匿名完成事件 ([#2470](https://github.com/cocomhub/sproxy/issues/2470)) ([50f8f96](https://github.com/cocomhub/sproxy/commit/50f8f96c8e91c729b9157b8f94af1d85427c1c9d))
-* 修复封印 sidecar 写面绕过与卷状态缓存计量漂移 ([#2478](https://github.com/cocomhub/sproxy/issues/2478)) ([ebd3919](https://github.com/cocomhub/sproxy/commit/ebd39191bc41e3448fe8450af92a9ab7c87d917c))
+* **enclosure,volumestate:** 修复封印 sidecar 写面绕过与卷状态缓存计量漂移 ([#2478](https://github.com/cocomhub/sproxy/issues/2478)) ([ebd3919](https://github.com/cocomhub/sproxy/commit/ebd39191bc41e3448fe8450af92a9ab7c87d917c))
 
 
 ### Changed
