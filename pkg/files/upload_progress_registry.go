@@ -35,6 +35,11 @@ type uploadStageProgress struct {
 	RemoteDone   int64
 	RemoteTotal  int64
 	UpdatedAt    time.Time
+	// 阶段首末上报时刻（用于上传记录 upload_trace 的阶段耗时；与计数同源、并发安全）。
+	EncryptStartedAt time.Time
+	EncryptLastAt    time.Time
+	RemoteStartedAt  time.Time
+	RemoteLastAt     time.Time
 }
 
 // uploadProgressRegistry 是按逻辑路径索引的阶段进度注册表（并发安全 + TTL 淘汰）。
@@ -66,10 +71,11 @@ func (r *uploadProgressRegistry) fnFor(key string) syncpkg.UploadProgressFn {
 			e = &uploadStageProgress{}
 			r.items[key] = e
 		}
-		if !e.applyStage(stage, done, total) {
+		now := r.now()
+		if !e.applyStage(stage, done, total, now) {
 			return // 未知阶段：忽略（保持受控枚举）
 		}
-		e.UpdatedAt = r.now()
+		e.UpdatedAt = now
 		r.evictExpiredLocked()
 	}
 }
@@ -92,11 +98,33 @@ func (r *uploadProgressRegistry) get(key string) (uploadStageProgress, bool) {
 	return *e, true
 }
 
+// attachToTrace 把某逻辑路径的 encrypt/remote 阶段首末时刻写入上传 trace。
+// 未上报（本地卷/小文件）不新增阶段；并发上报下 registry 记录首末时间。
+func (r *uploadProgressRegistry) attachToTrace(key string, trace *syncpkg.UploadTrace) {
+	if r == nil || trace == nil || key == "" {
+		return
+	}
+	e, ok := r.get(key)
+	if !ok {
+		return
+	}
+	if !e.EncryptStartedAt.IsZero() && !e.EncryptLastAt.IsZero() {
+		trace.RecordPhase(syncpkg.PhaseEncrypt, e.EncryptStartedAt, e.EncryptLastAt, e.EncryptDone)
+	}
+	if !e.RemoteStartedAt.IsZero() && !e.RemoteLastAt.IsZero() {
+		trace.RecordPhase(syncpkg.PhaseRemote, e.RemoteStartedAt, e.RemoteLastAt, e.RemoteDone)
+	}
+}
+
 // applyStage 把一次上报写入条目；未知 stage ⇒ 返回 false（由调用方忽略）。
 // 抽出独立方法：一是让 fnFor 认知复杂度达标（gocognit ≤15），二是把"阶段语义"集中一处。
-func (e *uploadStageProgress) applyStage(stage syncpkg.UploadStage, done, total int64) bool {
+func (e *uploadStageProgress) applyStage(stage syncpkg.UploadStage, done, total int64, now time.Time) bool {
 	switch stage {
 	case syncpkg.StageEncrypt:
+		if e.EncryptStartedAt.IsZero() {
+			e.EncryptStartedAt = now
+		}
+		e.EncryptLastAt = now
 		if done > e.EncryptDone {
 			e.EncryptDone = done
 		}
@@ -105,6 +133,10 @@ func (e *uploadStageProgress) applyStage(stage syncpkg.UploadStage, done, total 
 		}
 		e.Stage = string(syncpkg.StageEncrypt)
 	case syncpkg.StageRemote:
+		if e.RemoteStartedAt.IsZero() {
+			e.RemoteStartedAt = now
+		}
+		e.RemoteLastAt = now
 		if done > e.RemoteDone {
 			e.RemoteDone = done
 		}
@@ -153,6 +185,14 @@ func (s *Service) withUploadProgress(ctx context.Context, key string) context.Co
 		return ctx
 	}
 	return syncpkg.WithUploadProgress(ctx, reg.fnFor(key))
+}
+
+// attachProgressPhases 把该路径的 encrypt/remote 阶段耗时并入上传 trace（无 trace/无上报 ⇒ no-op）。
+func (s *Service) attachProgressPhases(trace *syncpkg.UploadTrace, key string) {
+	if s == nil || trace == nil || key == "" {
+		return
+	}
+	s.progressRegistry().attachToTrace(key, trace)
 }
 
 // fillStageProgress 把注册表里的写入阶段进度填入响应（命中任一候选 key 即填；**不猜、不造**）。

@@ -108,6 +108,10 @@ const (
 func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Reader) (WriteFileResult, error) {
 	owner := normalizeOwner(input.Owner)
 	logger := s.rt.logger()
+	// 上游（HTTP 上传处理器）已创建 trace 时沿用；WriteFile/WriteTarget 直接调用时兜底创建。
+	ctx, trace := syncpkg.EnsureUploadTrace(ctx, "simple")
+	trace.SetBytes(input.ClientSize)
+	routeStart := time.Now()
 
 	remotePath, rel, err := s.resolveWritePath(owner, input.RemotePath)
 	if err != nil {
@@ -160,20 +164,24 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	if routeErr != nil {
 		return WriteFileResult{}, routeErr
 	}
+	trace.RecordPhase(syncpkg.PhaseRoute, routeStart, time.Now(), 0)
 	out.VolumeName = route.VolumeName
 	// **外部卷写入（2026-10-05 用户裁定：普通上传进外部卷）**：route.Sink 非 nil =
 	// 目标卷是外部后端（baidupcs/secretdata）。外部卷无本地 inode 语义——跳过原子写
 	// （临时+rename）、硬链接去重、版本管理（这些依赖 *storage.Root）；直接
 	// MakeDir + WriteFile 整流 + 校验和比对 + 双账本结算（简单路径，无去重/版本/台账）。
 	if route.Sink != nil {
+		writeStart := time.Now()
 		res, werr := s.writeExternalSettle(ctx, logger, externalWriteArgs{
 			owner: owner, rel: rel, input: input, route: route, src: src, remotePath: remotePath,
 		})
+		trace.RecordPhase(syncpkg.PhaseWrite, writeStart, time.Now(), input.ClientSize)
 		if werr != nil {
 			return WriteFileResult{}, werr
 		}
 		res.VolumeName = route.VolumeName
-		// 审计：外部/远端 sink 直写路径上传成功。
+		s.attachProgressPhases(trace, rel)
+		// 审计：外部/远端 sink 直写路径上传成功（上传记录含阶段耗时与 MD5 统计）。
 		s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" sink=true")
 		return normalizeUploadOutcome(res, overwrote), nil
 	}
@@ -202,7 +210,9 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	//
 	// 安全边界：台账 per-tenant（owner 隔离）；只同卷硬链（跨卷不合并）。
 	f := &fileOp{ctx: ctx, root: root, owner: owner, remotePath: remotePath, logger: logger}
+	dedupStart := time.Now()
 	if res, handled, dedupErr := s.tryDedupUploadHandled(f, rel, prev, input, route); handled {
+		trace.RecordPhase(syncpkg.PhaseWrite, dedupStart, time.Now(), input.ClientSize)
 		// 审计：去重命中（零拷贝硬链）也属成功上传，必须可追溯（与主路径同 action）。
 		s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" dedup=true")
 		if dedupErr != nil {
@@ -212,11 +222,14 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	}
 
 	// 原子写入 + 流式哈希（目标卷 root）+ SHA-256 比对 + 双账本结算 + 成功副作用。
+	writeStart := time.Now()
 	res, err := s.writeFileSettle(f, rel, prev, input, route, src)
+	trace.RecordPhase(syncpkg.PhaseWrite, writeStart, time.Now(), input.ClientSize)
 	if err != nil {
 		return WriteFileResult{}, err
 	}
 	res.VolumeName = route.VolumeName
+	s.attachProgressPhases(trace, rel)
 	// 审计（域层 ⇒ 覆盖 HTTP/DAV/S3/CLI）：新文件上传成功（含物理占用与卷归属）。
 	s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName)
 	return normalizeUploadOutcome(res, overwrote), nil

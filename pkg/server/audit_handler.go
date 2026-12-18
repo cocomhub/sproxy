@@ -35,6 +35,8 @@ type auditResponse struct {
 	PartialReasons []string `json:"partial_reasons,omitempty"`
 	// Truncated 表示**本次结果被 limit 截断**（更早的历史还有，继续缩小 since/加大 limit 可取）。
 	Truncated bool `json:"truncated,omitempty"`
+	// UploadSummary 仅当按 action=upload 查询上传记录时给出。
+	UploadSummary *audit.UploadAuditSummary `json:"upload_summary,omitempty"`
 }
 
 // auditFilterFromQuery 把 query 参数映射为统一过滤条件（唯一映射点，两端点共用）。
@@ -254,10 +256,17 @@ func (h *Handlers) auditHandler(w http.ResponseWriter, r *http.Request) {
 	if truncated {
 		events = events[:limit]
 	}
-	sendJSONResponse(w, auditResponse{
+	resp := auditResponse{
 		Events: events, Total: len(events), Truncated: truncated,
 		Partial: len(degraded) > 0, PartialReasons: degraded,
-	}, http.StatusOK)
+	}
+	if f.Action == "upload" {
+		// 上传记录聚合统计需覆盖全部匹配记录（不受 limit 截断影响；仅管理员读面按需查询）。
+		allEvents, _ := h.readAuditEvents(r.Context(), f, 0, false)
+		sum := audit.SummarizeUploads(allEvents)
+		resp.UploadSummary = &sum
+	}
+	sendJSONResponse(w, resp, http.StatusOK)
 }
 
 // auditColdSegHandler 处理 GET /api/audit/cold/seg——按区间读取**已归档冷段**的一段字节

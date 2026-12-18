@@ -55,6 +55,31 @@
     return body.events.filter(function (e) { return e && e.ts; });
   }
 
+  // uploadSummaryText 渲染上传记录聚合（总文件数/已收敛/首次即收敛/待收敛）。
+  // 首次上传即收敛必须计入 converged（不能只统计后台待复查项）。
+  function uploadSummaryText(summary) {
+    if (!summary || typeof summary.total_files !== 'number') { return ''; }
+    var tpl = '上传记录：共 {{total}} 个文件 · 已收敛 {{conv}}（首次上传即收敛 {{first}}）· 待收敛 {{pending}}';
+    var params = {
+      total: summary.total_files,
+      conv: summary.converged_files || 0,
+      first: summary.first_pass_converged_files || 0,
+      pending: summary.pending_files || 0
+    };
+    if (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.tp) {
+      return window.v2i18n.tp(tpl, params);
+    }
+    return tpl.replace(/\{\{(\w+)\}\}/g, function (_, k) { return params[k] == null ? '' : params[k]; });
+  }
+
+  function renderUploadSummary(summary) {
+    var box = el('v2-au-upload-summary');
+    if (!box) { return; }
+    var text = uploadSummaryText(summary);
+    box.textContent = text;
+    box.hidden = !text;
+  }
+
   // 审计结果是**协议枚举**（`pkg/audit` 的 Result：success/denied/error/pending）：
   // 唯一实现 + 中文文案（2026-12-04 审计：此前原样显示英文，且汇总表把 `error` 当「其它」
   // 渲染成中性灰 —— 失败看得像没发生）。未登记取值原样返回（新增结果立刻可见）。
@@ -211,8 +236,10 @@
       if (body && body.truncated) {
         banner('还有更早的审计记录（当前只显示最近 ' + (body.total || 0) + ' 条）——可缩小时间范围或增大 limit', 'warn');
       }
+      renderUploadSummary(body && body.upload_summary);
       render(normalizeEvents(body)); })
       .catch(function (e) {
+        renderUploadSummary(null);
         render([]);
         // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论并存。
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-au-empty').unknown(); }
@@ -276,8 +303,8 @@
     if (tbody) { load(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2audit = { init: init, load: load, buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass }; }
+  if (typeof window !== 'undefined') { window.v2audit = { init: init, load: load, buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass, uploadSummaryText: uploadSummaryText }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass };
+    module.exports = { buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass, uploadSummaryText: uploadSummaryText };
   }
 })();

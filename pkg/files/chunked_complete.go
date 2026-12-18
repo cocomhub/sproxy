@@ -217,6 +217,15 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	// 合并不随客户端断开而取消：WithoutCancel 派生独立 context。
 	// （complete 内部仍保守检查 ctx.Done；recovery 兜底走进程级。）
 	mergeCtx := context.WithoutCancel(r.Context())
+	// 上传记录 trace：从会话创建到 complete 结束（ingest = 分块写入墙钟；merge/write 分开）。
+	trStart := session.CreatedAt
+	if trStart.IsZero() {
+		trStart = start
+	}
+	trace := syncpkg.NewUploadTrace("chunked", trStart)
+	trace.SetBytes(session.TotalSize)
+	trace.RecordPhase(syncpkg.PhaseIngest, trStart, start, session.TotalSize)
+	mergeCtx = syncpkg.WithUploadTrace(mergeCtx, trace)
 
 	// 取会话 **staging 卷**租户（在途临时文件所在：本地卷目标 = 目标卷；外部卷目标 = 默认卷
 	// staging）与 user 桶相对路径：prepareMergedTemp 全文件校验、本地 rename、外部转存读源
@@ -236,22 +245,29 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	//  写 checksum store → 覆盖写 ReleaseUsage(old)；
 	//  校验失败 → 逐分片 seek 重算 → mismatch_chunks（失败保留 session+临时名+预留供重传，
 	//   不释放——重传还要写临时名；只有取消/过期/放弃才释放，见 DeleteSession/cleanupExpired）。
+	mergeStart := time.Now()
 	mismatch, wd, err := s.prepareMergedTemp(mergeCtx, store, tnt, session)
 	if s.sendCompleteMergeError(w, uploadID, session, mismatch, err) {
 		return
 	}
+	trace.RecordPhase(syncpkg.PhaseMerge, mergeStart, time.Now(), session.TotalSize)
 
 	// 外部卷目标（2026-10-22 缺陷修复）：complete 不 rename 落位（外部卷无本地 inode），
 	// 而是经 route.Sink 转存到目标卷（staging 内容已全文件校验通过；转存内部有界重试自愈）。
 	if session.ExternalTarget {
 		sink := s.externalSinkForSession(session, owner)
 		if sink != nil {
+			writeStart := time.Now()
 			finalChecksum, ok := s.completeExternalTransfer(mergeCtx, w, session, owner, rel, tnt, sink, wd, start)
 			if !ok {
 				return
 			}
+			trace.RecordPhase(syncpkg.PhaseWrite, writeStart, time.Now(), session.TotalSize)
+			s.attachProgressPhases(trace, rel)
+			trace.SetStatus("completed")
 			s.recordCompleteMetadata(owner, uploadID, session, finalChecksum)
 			s.recordCompleteUploadMetrics(owner, session, start)
+			s.emitChunkedCompleteAudits(mergeCtx, session, false)
 			s.sendJSON(w, ChunkCompleteResponse{
 				Success:      true,
 				Filename:     session.Filename,
@@ -272,6 +288,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	// 场景 old=0。
 	// 用 mergeCtx（WithoutCancel）而不是 r.Context()：客户端断连后 complete 仍会继续
 	// rename/转存，版本备份与覆盖写审计不能被请求取消跳过（否则旧版本静默丢失）。
+	writeStart := time.Now()
 	overwrote, prev := s.backupCompleteVersion(mergeCtx, tnt, rel, owner, session.Filename)
 	finalChecksum := session.FileChecksum
 	// at-rest 加密卷：在途明文（可续传）在 finalize 单遍加密落位——raw rename 会把明文
@@ -288,6 +305,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, ChunkCompleteResponse{Success: false, Message: "重命名文件失败"}, http.StatusInternalServerError)
 		return
 	}
+	trace.RecordPhase(syncpkg.PhaseWrite, writeStart, time.Now(), session.TotalSize)
 
 	// P4/P5 配额对账（I1）：user 桶 Scope——init 已 TryReserve(TotalSize) 预留新文件全部
 	// 字节（容量已在 init 校验），此处把预留 Commit 成 user 桶 committed（新文件大小），
@@ -300,9 +318,9 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	// 也不记 audit，保持一致）。Detail 文案是外部可观察的审计产物（`/api/audit` 直出给 Web
 	// UI）：由 pkg/server 的 TestCompleteOverwriteReleaseUsage 钉住（断言恰好一条 overwrite
 	// 审计及其全部字段）。
-	if overwrote {
-		s.rt.recordFileAudit(mergeCtx, "overwrite", session.Filename, auditResultSuccess, "分块上传覆盖现有文件（版本已保存）")
-	}
+	s.attachProgressPhases(trace, rel)
+	trace.SetStatus("completed")
+	s.emitChunkedCompleteAudits(mergeCtx, session, overwrote)
 
 	s.recordCompleteMetadata(owner, uploadID, session, finalChecksum)
 	s.recordCompleteUploadMetrics(owner, session, start)
@@ -320,6 +338,25 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		Message:      "文件合并并校验通过",
 		Outcome:      outcome,
 	}, http.StatusOK)
+}
+
+// emitChunkedCompleteAudits 写分块上传完成审计：始终记 upload（含阶段耗时/MD5 统计），
+// 覆盖写时补 overwrite（保持既有覆盖写审计契约）。收敛为单一调用点（R35-a 棘轮）。
+func (s *Service) emitChunkedCompleteAudits(ctx context.Context, session *ChunkedUploadSession, overwrote bool) {
+	if session == nil {
+		return
+	}
+	detail := "volume=" + session.Volume + " chunked=true"
+	if session.ExternalTarget {
+		detail += " sink=true"
+	}
+	events := []struct{ action, detail string }{{"upload", detail}}
+	if overwrote {
+		events = append(events, struct{ action, detail string }{"overwrite", "分块上传覆盖现有文件（版本已保存）"})
+	}
+	for _, ev := range events {
+		s.rt.recordFileAudit(ctx, ev.action, session.Filename, auditResultSuccess, ev.detail)
+	}
 }
 
 // parseCompleteRequest 解析 complete 请求的前置段：限制请求体 + JSON 解码 + body 校验 +

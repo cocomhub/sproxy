@@ -278,6 +278,7 @@ func (s *SecretdataFS) beginInflightWrite() {
 // keyframe 亦走流式——parseOnce 经 io.ReaderAt 扫描关键帧表，与逐块加密兼容，上层**无**
 // ReadAll 回退分支，见 shardseal_stream_test.go:TestEncryptShardsReader_VideoKeyframeParity）。
 func (s *SecretdataFS) writeFileStream(ctx context.Context, wc writeCtx) (retErr error) {
+	syncpkg.ReportUploadProgress(ctx, syncpkg.StageEncrypt, 0, wc.size)
 	// 审计：encrypt 阶段 span（与 writeFileEncrypted 对称；仅 ctx 携带 audit logger 时
 	// 生效，nil-safe no-op）。明文 = wc.size，密文 = 分块物理字节（physBytesOf 同 commitEntry
 	// 口径）。流式路径此前缺此埋点——转存到加密卷（WriteIfAbsent 走流式）审计无 encrypt 行。

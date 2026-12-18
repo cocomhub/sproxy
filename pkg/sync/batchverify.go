@@ -89,6 +89,10 @@ type VerifyResult struct {
 	// Refreshed 表示后端已用「秒传刷新」自愈（零传输刷新远端 md5）并复验通过。
 	// 使用方无需理解刷新细节：看到 State==OK 即可。
 	Refreshed bool
+	// MD5Converged 表示本次校验同时确认了「远端 md5 已权威且与期望一致」。
+	// 大对象（≥4MiB 分片）远端 md5 字段不可靠：block_list 一致但 md5 未权威时为 false
+	// （内容 OK 但需后台收敛；上传记录据此统计首传收敛/待收敛）。
+	MD5Converged bool
 }
 
 // BatchVerifier 是**可选**能力：批量延迟校验。

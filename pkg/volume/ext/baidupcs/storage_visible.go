@@ -191,7 +191,7 @@ func (s *Storage) healByRapidRefresh(ctx context.Context, it syncpkg.VerifyItem)
 	}
 	s.log.Info("校验不一致已用秒传刷新自愈（零传输）", "key", it.Key, "size", it.Size)
 	return syncpkg.VerifyResult{
-		Item: it, State: syncpkg.VerifyOK, Refreshed: true,
+		Item: it, State: syncpkg.VerifyOK, Refreshed: true, MD5Converged: true,
 		RemoteETag: meta.ETag, RemoteSize: meta.Size, Reason: "秒传刷新自愈",
 	}, true
 }
@@ -234,6 +234,7 @@ func (s *Storage) verifySmallObject(ctx context.Context, it syncpkg.VerifyItem, 
 	case it.MD5 != "" && meta.ETag != "":
 		if strings.EqualFold(meta.ETag, it.MD5) {
 			res.State = syncpkg.VerifyOK
+			res.MD5Converged = true
 			// **成功也给出判据**（2026-12-03）：否则「比了 md5」与「只比了 size」都是
 			// Reason="" ⇒ 线上无法证明 md5 一致性真的被校验（写后校验的判据日志依赖它）。
 			res.Reason = "远端 ETag(md5) 与期望 md5 一致"
@@ -244,6 +245,8 @@ func (s *Storage) verifySmallObject(ctx context.Context, it syncpkg.VerifyItem, 
 	case it.Size > 0 && meta.Size > 0:
 		if sizeNear(it.Size, meta.Size, meta.SizeSlack) {
 			res.State = syncpkg.VerifyOK
+			// 仅 size 兜底：期望了 md5 却没拿到远端 md5 ⇒ 不算 md5 已收敛。
+			res.MD5Converged = it.MD5 == ""
 			res.Reason = "仅 size 近似（无 md5 可比，降级判据）"
 			return res
 		}
@@ -251,6 +254,7 @@ func (s *Storage) verifySmallObject(ctx context.Context, it syncpkg.VerifyItem, 
 		res.Reason = "远端 size 超出容差"
 	default:
 		res.State = syncpkg.VerifyOK
+		res.MD5Converged = it.MD5 == ""
 		res.Reason = "无可判定摘要/大小信息，存在即视为可见"
 	}
 	return res
@@ -265,7 +269,10 @@ func (s *Storage) verifySmallObject(ctx context.Context, it syncpkg.VerifyItem, 
 //     由 secretdata 的内容寻址块名 + 读取期 AES-GCM 校验保证，上传后复核只是额外防线；
 //     **绝不**以不可靠的 md5 字段硬判失败（否则大对象必然假失败 + 无谓重传）。
 func (s *Storage) verifyBigObject(ctx context.Context, it syncpkg.VerifyItem, meta *ObjectMeta) syncpkg.VerifyResult {
-	res := syncpkg.VerifyResult{Item: it, RemoteETag: meta.ETag, RemoteSize: meta.Size}
+	res := syncpkg.VerifyResult{
+		Item: it, RemoteETag: meta.ETag, RemoteSize: meta.Size,
+		MD5Converged: bigObjectMD5Converged(it, meta),
+	}
 	if len(it.BlockMD5s) > 0 {
 		remote := s.fetchBlockList(ctx, it.Key)
 		if equal, decidable := reconcileBlockList(remote, it.BlockMD5s); decidable {
