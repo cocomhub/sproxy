@@ -364,11 +364,13 @@ func (h *Handlers) routeUploadForTarget(ctx context.Context, owner, rel, volName
 	owner = normalizeOwner(owner)
 	view := volume.AllowedVolumes(h.volSet.All(), owner)
 	if len(view) == 0 {
-		return files.UploadRoute{}, newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil)
+		// 契约错误（*files.HTTPError）：调用方（s3WriteError / DAV / presign）只认该类型，
+		// 返回裸 *routeError 会让显式卷被拒时回落 500（应为 403）。与下方预留失败分支同口径。
+		return files.UploadRoute{}, toFilesHTTPError(newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil))
 	}
 	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
-		return files.UploadRoute{}, newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil)
+		return files.UploadRoute{}, toFilesHTTPError(newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil))
 	}
 	route, err := h.reserveVolume(ctx, owner, rel, v.Name, size)
 	if err != nil {
