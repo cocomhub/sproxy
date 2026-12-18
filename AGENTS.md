@@ -423,7 +423,7 @@ make build-sproxy    # 只构建 sproxy（模式：build-<cmd-name>）
 make build-sclient   # 只构建 sclient
 make build-ci        # CI 构建（跳过格式化）
 make test            # 快速单元测试（已取消 vet/check-loopback 依赖）
-make test-cover      # 测试 + 覆盖率收集
+make test-cover-all  # 测试 + 覆盖率收集（含子 module）
 make test-packages   # 分组运行测试，快速定位失败包
 make test-all        # 测试所有子 module（含 ext/ws、ext/quic、ext/grpc 等）
 make build-all       # 构建所有子 module

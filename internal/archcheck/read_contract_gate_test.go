@@ -5,6 +5,10 @@ package archcheck
 
 // read_contract_gate_test.go：**读面契约必须两端都在线**（R78）。
 //
+// 同文件另含 **R80**（反向判据）：代码新增「不完整/未知」字段（`*_known`/`partial`/
+// `truncated`/`skipped`/`has_quota`…）必须登记到 `docs/read-contracts.md`，否则读者不知道
+// 它存在（下一个人会再造一个同义字段）。两号登记在 `docs/gates.md`（R78/R80 同文件）。
+//
 // 背景（2026-12-04）：`docs/read-contracts.md` 登记了「结果不完整」的机器字段
 // （`partial` / `truncated` / `failed_volumes` / `partial_reasons` / `usage_known` …）。
 // 这类字段会以两种方式失效，两种都**不会报错**：

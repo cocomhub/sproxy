@@ -161,7 +161,7 @@
 - `pkg/volume/ext/pikpak/hybrid_test.go`：`TestHybridDownload_ParallelPools`（**绝对时序断言**
   <600ms）并行下受 `-race`/并发负载影响会 flake——登记串行（预算 1；time.Sleep 2 处经
   sleep 棘轮登记）。
-- `cmd/sproxy/keyframe_register_test.go`（#733 并入，2026-10-05 补登记）：`TestRegisterKeyframeBackend_Unregister`
+- `pkg/media/register_test.go`（#733 并入，2026-10-05 补登记；2026-12 随注册表下沉从 `cmd/sproxy` 迁入 media 包）：`TestRegisterKeyframeBackend_Unregister`
   与 `TestRegisterKeyframeBackend_DualRegistration` 写**共享 blocklet provider 注册表**（包级全局）——
   并行会交叉污染注册状态，登记串行（预算 2）。
 
@@ -205,15 +205,6 @@ CI 的 `pull_request` merge 树（分支并入 master 后）又带进 master 侧
 否则会读写**真实用户缓存**；`t.Setenv` 与 `t.Parallel` 互斥（Go 测试框架限制），故显式串行。
 注册表已同步登记 `internal/archcheck/serial_budgets.tsv`（`cmd/sclient/cd_test.go 5 → 8`）。
 
-## 2026-10-20 审计面板筛选 e2e（`web/e2e/audit_export_notify_test_e2e_test.go` 2 → 3）
-
-新增 1 个串行用例 `TestAudit_FilterRows`（S4 审计面板筛选的真浏览器验证：筛选栏渲染 / 输错动作
-收敛为 0 条 / 清除恢复）。**不可并行的理由**：与同文件既有 2 例同因 —— ① Playwright 真浏览器夹具
-（`pageFixture`）每次都要启 chromium；② 用例依赖「**先播种审计事件、后读面板**」的时序，而审计服务是
-进程内共享状态（播种的 `POST /api/notify/test` 与面板读取都落在同一个 `audit.Service`）⇒ 并发会互相
-干扰（读到对方/读到空表）。注册表已同步登记 `internal/archcheck/serial_budgets.tsv`（该文件 2 → 3，
-总数 +1，无其它文件 slack 变化）。
-
 ## 串行 Test 登记理由（R14 新增）
 
 | 文件 | 串行数 | 理由 |
@@ -231,14 +222,6 @@ CI 的 `pull_request` merge 树（分支并入 master 后）又带进 master 侧
 | `cmd/sproxy/root_extra_test.go` | 5 | 进程级装配/启动用例（注册全局后端类型、信号停机等），共享包级全局状态，不可并行。 |
 | `cmd/sclient/share_test.go` | 3 | CLI 集成（httptest 捕获 POST body）：需独占测试服务器与 cobra 命令状态，不可并行。 |
 | `cmd/sclient/trash_test.go` | 6 | CLI 集成（httptest 捕获请求 URL）：同上，且断言「请求路径参数」需串行采集。 |
-
-## 2026-10-27 云下载 meta_extra e2e（`web/e2e/cloud_audit_e2e_test.go` 4 → 5）
-
-新增 1 个串行用例 `TestCloudDownload_MetaExtra`（云端下载预览填自定义元数据 JSON → 确认提交 →
-断言请求体 meta_extra 与输入一致）。**不可并行的理由**：与同文件既有 4 例同因 —— Playwright 真浏览器
-夹具（`pageFixture`）每次都要启 chromium 且依赖「先播种 → 后读面板/任务」的进程内共享时序（cloud
-任务服务为进程内共享状态），并发会互相干扰。注册表已同步登记 `internal/archcheck/serial_budgets.tsv`
-（该文件 4 → 5，总数 +1）。
 
 ## cmd/sclient/cd_scope_test.go（+3 串行，2026-11-04）
 

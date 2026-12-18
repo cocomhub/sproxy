@@ -3,7 +3,7 @@
 
 package archcheck
 
-// issues_kind_label_gate_test.go 是**事项枚举展示**的漂移门禁（2026-12-04）：
+// issues_kind_label_gate_test.go 是**事项枚举展示**的漂移门禁（**R83**，2026-12-04）：
 //
 // 后端 `pkg/server/issues` 的 Kind 常量是 `/api/issues` 的 `kind` 取值；前端必须把它们
 // 翻成中文（`web/static/v2/issue-labels.js` 的映射）。两处不同步的后果分两种：

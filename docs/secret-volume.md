@@ -390,7 +390,7 @@ checksum 均正常。
 在**装配层翻译**为底座声明（config 装配 / 建卷 API / 重启恢复三入口共用
 `pkg/server.TranslateNestedVolume`），持久化形态与物理落点均不变（无数据迁移）。
 
-过渡层（`pkg/sync.SubFS`、`pkg/server.volume_links.go`、`pkg/volume/nested_target.go`、
+过渡层（`pkg/sync.SubFS`、`pkg/server/volume_links.go`、`pkg/volume/nested_target.go`、
 `registry.Set.DelegatePool/IsDelegated`、逐面 `checkWrapperOccupiedWrite`/`occupiedGuardFS`/
 `syncexec.WriteGuard`、`resolveNestedTargetFS`/`adoptNestedDir` 重启收养）**已全部删除**。
 迁移清单与文件级映射见 `docs/archive/stage2-migration.md`；当前状态：

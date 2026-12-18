@@ -282,23 +282,23 @@ tun/tap（P2/P3）——见 §10 Backlog。
 | 规划项 | 内容 | 设计依据 | 优先级 |
 |--------|------|----------|--------|
 | V1 可交互 Hub 拓扑 | 缩放/平移/自适应布局/节点详情面板/全屏（现 `topologySvg` 固定画布无交互） | [designs/webui-interactive-topology](./designs/2026-09-28-webui-interactive-topology.md) | S1 |
-| V2 响应式布局 + 容器解放 | `.container` 自适应 + ≥1280 / 768–1279 / <768 断点 + 表格触屏友好（现 `max-width:1000px` 无断点） | [designs/webui-responsive-layout](./designs/2026-09-28-webui-responsive-layout.md) | S1 |
+| V2 响应式布局 + 容器解放 | ~~`.container` 自适应 + ≥1280 / 768–1279 / <768 断点 + 表格触屏友好~~ ✅ **已落地**（v2 `components.css` 14 组 `@media` 断点 + 表格横向滚动） | [designs/webui-responsive-layout](./designs/2026-09-28-webui-responsive-layout.md) | S1 |
 | V3 表格虚拟滚动 + 固定表头/首列 | 大目录（>1000）windowed 渲染，表头/文件名列 sticky | [designs/webui-virtual-scroll-table](./designs/2026-09-28-webui-virtual-scroll-table.md) | S2 |
-| V4 统一对话框/确认组件 | 替换原生 `confirm()`/`prompt()`：`showConfirm` + 进度对话框 + ARIA/键盘 | [designs/webui-dialog-component](./designs/2026-09-28-webui-dialog-component.md) | S2 |
-| V5 上传队列卡片 | 文件名/大小/进度/速度/剩余/暂停取消（拖拽放置高亮已落地） | [designs/webui-drag-upload-queue](./designs/2026-09-28-webui-drag-upload-queue.md) | S2 |
+| V4 统一对话框/确认组件 | ~~替换原生 `confirm()`/`prompt()`~~ ✅ **已落地**（`web/static/v2/confirm.js` 唯一实现：ARIA + 焦点陷阱 + danger 时焦点在取消） | [designs/webui-dialog-component](./designs/2026-09-28-webui-dialog-component.md) | S2 |
+| V5 上传队列卡片 | ~~文件名/大小/进度/速度/剩余/暂停取消~~ ✅ **已落地**（`web/static/v2/pending-upload.js` + `upload-pool.js` + `upload-chunked.js`，含拖拽放置高亮） | [designs/webui-drag-upload-queue](./designs/2026-09-28-webui-drag-upload-queue.md) | S2 |
 | V6 所见即所得反馈体系 | 危险操作分级确认、操作后定位/高亮、骨架屏、空态引导 | [designs/webui-wysiwyg-feedback](./designs/2026-09-28-webui-wysiwyg-feedback.md) | S2 |
 | V7 残余 | 外部卷（egress/secretdata）holder_owner 专属浏览区 + 统一完善（①② 播放器/明文目录浏览已落地） | — | P3 |
-| i18n 动态文案迁移 | app.js 全部动态文案迁 `i18n.js`（框架已落地，当前仅覆盖关键按钮/导航） | [archive/webui-i18n](./archive/2026-09-24-webui-i18n.md) | P3 |
+| i18n 动态文案迁移 | ~~全部动态文案迁 `i18n.js`~~ ✅ **已落地**（60 个 v2 模块经 `v2i18n`；`i18n-coverage` / `i18n_textcontent_gate` / `i18n_dup_keys` 三门禁守中英覆盖） | [archive/webui-i18n](./archive/2026-09-24-webui-i18n.md) | P3 |
 
 ### 10.3 组网 / 代理 / 第三方接入
 
 | 规划项 | 内容 | 设计依据 | 优先级 |
 |--------|------|----------|--------|
 | MCP 工具面扩充 + SSE 加固 | 目录浏览/事件流/同步状态/分享撤销工具 + SSE 认证强化（现 9 工具） | [archive/mcp-server](./archive/2026-09-24-mcp-server.md) | P1 |
-| SOCKS5 UDP-ASSOCIATE | 现仅 CONNECT；UDP 经 mesh 隧道 | — | P2 |
+| SOCKS5 UDP-ASSOCIATE | ~~现仅 CONNECT~~ ✅ **已落地**（`sclient udp map` 端口映射经 mesh 出口转发） | — | P2 |
 | 服务端 mesh 出口/代理入口 | sproxy 自身充当 mesh 出口/代理（现仅 sclient 侧发起） | — | P2 |
 | 隧道 dial 强化 | 多类型目标 dial + 跨 hub 中继可配置并行通道 | — | P3 |
-| http-proxy 全局路由 + 出口编排 | http-proxy 接入 `--route`/出口组策略编排 | [archive/mesh-route-rules](./archive/2026-09-24-mesh-route-rules.md) | P3 |
+| http-proxy 全局路由 | 出口编排（`--exit`/`--exit-auto`/`--exit-only`/`--exit-exclude`）**已落地**；剩 `--route` 全局路由 | [archive/mesh-route-rules](./archive/2026-09-24-mesh-route-rules.md) | P3 |
 | OIDC/LDAP 演示收敛 + 协议加深 | OIDC/LDAP 演示一致性 + S3 兼容加深 + WebDAV 多卷接入 | [archive/oidc-ldap](./archive/2026-09-24-oidc-ldap.md) | P3 |
 
 ### 10.4 架构 / 可维护 / 其它能力
