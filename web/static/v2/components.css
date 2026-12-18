@@ -107,6 +107,21 @@ body {
 .mb-2 { margin-bottom: 2px !important; } .mb-4 { margin-bottom: 4px !important; } .mb-6 { margin-bottom: 6px !important; }
 .mb-8 { margin-bottom: 8px !important; } .mb-10 { margin-bottom: 10px !important; } .mb-12 { margin-bottom: 12px !important; }
 .my-8 { margin: 8px 0 !important; } .my-10 { margin: 10px 0 !important; }
+/* 固定宽度工具类：`.w-N` 的 N 就是 px 值（同 `.mt-*` 的命名约定），替换内联 `style="width:Npx"`。
+   出现最多的是表格列宽（`<th class="w-110">`）与工具条筛选框（`<input class="w-180">`）。
+   `!important` 同字号/间距类：内联样式天然压过一切非重要作者规则，收进类后必须仍是「最终裁决」，
+   否则会被定义得更晚的组件规则（如 `.drawer { width:420px }`）反压。
+   只登记 index.html 实际出现过的值，不新造体系。 */
+.w-34 { width: 34px !important; } .w-64 { width: 64px !important; } .w-70 { width: 70px !important; }
+.w-80 { width: 80px !important; } .w-90 { width: 90px !important; } .w-96 { width: 96px !important; }
+.w-100 { width: 100px !important; } .w-110 { width: 110px !important; } .w-120 { width: 120px !important; }
+.w-130 { width: 130px !important; } .w-140 { width: 140px !important; } .w-150 { width: 150px !important; }
+.w-170 { width: 170px !important; } .w-180 { width: 180px !important; } .w-190 { width: 190px !important; }
+.w-200 { width: 200px !important; } .w-210 { width: 210px !important; } .w-220 { width: 220px !important; }
+.w-240 { width: 240px !important; }
+/* 表格动作列的「1% 技巧」：声明 1% 让 auto 布局把该列**收缩到内容宽**，把剩余宽度让给主信息列
+   （文件 / 云任务 / 事项表的「操作」列，2026-12-11 实测）。语义是「收缩」而非「1% 宽」，故单独命名。 */
+.w-shrink { width: 1% !important; }
 /* `.row`：卡片内「标签 + 控件」横排行。2026-12-17 实测：HTML 里 6 处 `class="row"` 配
    内联 flex，但类**没有定义**（同 `.card-title` 那类死类）⇒ 把排布收进类里。
    默认底部对齐（贴合标签里带 `<br>` + 输入的基线），需要垂直居中时加 `.row-center`。 */
@@ -185,6 +200,9 @@ body.pv-open, body.dr-open { overflow: hidden; }
 }
 
 .table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+/* 固定列宽布局：列宽由各 `<th class="w-N">` 决定，内容不再撑列（缓存「按原始文件」表用）。
+   `.table` 已是 width:100%，无需重复。 */
+.table-fixed { table-layout: fixed; }
 .table th {
   padding: 8px 12px; text-align: left; background: var(--surface-2);
   border-bottom: 1px solid var(--border); color: var(--text-2);
@@ -378,6 +396,8 @@ body.pv-open, body.dr-open { overflow: hidden; }
   border-left: 1px solid var(--border); box-shadow: var(--shadow-2);
   transform: translateX(105%); transition: transform 180ms var(--ease); }
 .drawer.show { transform: none; }
+/* 卷详情抽屉比默认（420px）宽：内容含分块矩阵与多列物理卷表。 */
+.drawer-wide { width: min(760px, 96vw); }
 .drawer header { display: flex; align-items: center; gap: 8px; padding: 12px 14px;
   border-bottom: 1px solid var(--border); }
 .drawer header h3 { margin: 0; font-size: 14px; font-weight: 650; overflow: hidden;
