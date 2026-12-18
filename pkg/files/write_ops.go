@@ -412,6 +412,9 @@ func (s *Service) writeFileSettle(f *fileOp, rel string, prev int64, input Write
 		Verify: true, ExpectedChecksum: input.ExpectedChecksum,
 		ClientSize: input.ClientSize, Mtime: input.Mtime,
 		MetaExtra: input.MetaExtra, // 单次上传的 meta_extra 透传（本地卷 sidecar / 外部卷 ctx）
+		// HTTP `POST /upload` 的唯一计量落点是处理器成功尾部（write.go）⇒ 抑制内核上报，
+		// 否则本地卷上传被处理器与内核（writeTargetSettleCommon）双重计数（字节恒翻倍）。
+		NoUploadMetric: true,
 	}, route, limitedSrc, f.logger)
 	if werr != nil {
 		return WriteFileResult{}, werr
