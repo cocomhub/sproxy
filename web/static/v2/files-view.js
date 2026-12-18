@@ -852,7 +852,14 @@
         o.value = v.name; o.textContent = v.name;
         sel.appendChild(o);
       });
+      var prevVolume = state.volume;
       try { state.volume = localStorage.getItem(VOL_KEY) || ''; } catch (e) { state.volume = ''; }
+      // 已保存卷可能已被删除/改名 ⇒ 不得把不存在的卷名继续当当前卷（否则上传/列表
+      // 都会指向无效目标）；回落聚合视图，单卷部署由下方单卷自选兜底。
+      if (state.volume && !vols.some(function (v) { return v && v.name === state.volume; })) {
+        state.volume = '';
+        try { localStorage.removeItem(VOL_KEY); } catch (e) { /* 忽略 */ }
+      }
       // 只有一个卷时「全部卷」与它等价 ⇒ 自动选中它，避免单卷部署（最常见）无法上传。
       // 多卷才是真聚合视图（上传目标不可预期 ⇒ 禁用，由用户显式选卷）。
       if (!state.volume && vols.length === 1) {
@@ -862,6 +869,10 @@
       sel.value = state.volume;
       syncUploadGate();
       syncVolumeChrome();
+      // 首屏 load() 先于卷清单一同发出（此时 state.volume 还是空串 ⇒ 列表是默认/聚合内容）；
+      // 异步恢复 localStorage 保存卷后必须按该卷重载一次，否则卷选择框/标题显示 X、
+      // 表格却仍是别的卷的文件（2026-12-19 实测刷新后卷与列表错配）。
+      if (state.booted && state.volume !== prevVolume) { load(); }
       // 卷异步到达 ⇒ 重算空态：列表与卷两个请求并行竞速，列表先返回时「上传 / 新建目录」按钮
       // 会被判为 hidden（见 applyEmptyState 注释）。仅在**当前正显示空态**时重算 —— 否则会覆盖
       // 错误/截断提示，也会在列表尚未返回时闪出假空态（列表若仍在途，它自己的回包会重算）。
