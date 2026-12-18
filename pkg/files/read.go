@@ -469,6 +469,22 @@ func (s *Service) recordDownloadSuccess(r *http.Request, dp DownloadPath, start 
 	mr.RecordVolumeIO(dp.VolumeName, "download", time.Since(start), true)
 }
 
+// RecordAnonymousDownload 记一次**无 owner 主体**的成功下发（全局字节 + 卷 IO），供分享面
+// （公网直链，匿名访问）复用本域的下载计量口径：口径实现只有一份（与 recordDownloadSuccess
+// 同序同标签），差别仅在**不记 per-owner 字节**——匿名访问没有可归属的用量主体。
+//
+// 为什么放在本域而不是分享面自带一份：分享面的两个下发分支必须与 /download 主链同口径
+// （transform 派生经 ServeTransform 已计、主链已计），若在分享面复制计量顺序，任何口径
+// 调整（新增标签/语义）都会漏掉分享面，形成与「派生 vs 原始」同类的系统性缺口。
+func (s *Service) RecordAnonymousDownload(volume string, n int64, latency time.Duration) {
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
+		return
+	}
+	mr.RecordDownload(n)
+	mr.RecordVolumeIO(volume, "download", latency, true)
+}
+
 // serveVerifiedFallback 以 /download 主链**同口径**下发原文件（评审 P1：transform 回退分支
 // 此前直接 http.ServeContent(seeker) —— 未包 firstErrReadSeeker、不调 finishDownload，
 // 而 ServeContent 吞掉 io.Copy 错误 ⇒ 损坏内容被静默截断 200（无 Warn、无失败指标、不中断

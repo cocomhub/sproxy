@@ -433,8 +433,31 @@ func (s *Service) streamFile(w http.ResponseWriter, r *http.Request, token strin
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(http.StatusOK)
-	if _, err := iocopy.CopyWithContext(r.Context(), w, f); err != nil {
+	start := time.Now()
+	// 限速（rate_limit.bandwidth）与 /download 主链同口径、同桶：分享直链是唯一对公网开放的
+	// 大文件通道，此前直接写 w ⇒ 开启限速后匿名下载仍不限速（单客户端可拉满带宽）。限速器
+	// 未装配/开关关闭时 fileService 原样返回 w（零回归）。
+	out := w
+	if fs := s.fileSvc(); fs != nil {
+		out = fs.LimitWriter(w, r)
+	}
+	n, err := iocopy.CopyWithContext(r.Context(), out, f)
+	if err != nil {
 		s.logger.Warn("分享文件流式传输中断", "token", token, "error", err)
+		return
+	}
+	s.recordStreamDownload(link.Volume, n, time.Since(start))
+}
+
+// recordStreamDownload 记一次**成功**的分享直链下发（全局字节 + 卷 IO），与 /download 主链
+// 同口径。传输中断（非 nil 错误）不记：只记成功下发的字节。
+//
+// 分享面的两个下发分支必须同口径：transform 派生经 fileService.ServeTransform（已计量），
+// 原始流式此前**完全无计量**（评审缺口）——派生分支与主链都计，唯此处漏，形成不对称。
+// 口径实现留在文件服务域（RecordAnonymousDownload），本域只转发，不复制计量顺序。
+func (s *Service) recordStreamDownload(volume string, n int64, latency time.Duration) {
+	if fs := s.fileSvc(); fs != nil {
+		fs.RecordAnonymousDownload(volume, n, latency)
 	}
 }
 
