@@ -3081,6 +3081,40 @@ query 参数：`path`（必填）、**`size`**（直传对象字节数，非负�
              "request_id": "…", "source_ip": "10.0.0.2", "ts": "2026-09-01T12:00:00Z"}], "total": 1}
 ```
 
+**上传记录（`action=upload`）额外字段**（可选，普通事件省略）：
+
+```json
+{"action": "upload", "object_type": "file", "object": "big.bin", "result": "success",
+ "volume": "baidu3", "step": "upload", "start_ms": 1766074842000,
+ "dur_ms": 314200, "bytes": 2147483648, "bw_bps": 6834000,
+ "meta": {"upload_trace": {
+   "version": 1, "mode": "chunked", "status": "completed",
+   "started_at": "2026-12-19T00:20:42+08:00", "total_ms": 314200,
+   "bytes": 2147483648, "bw_bps": 6834000,
+   "phases": [
+     {"name": "ingest", "start_ms": 0, "dur_ms": 25200, "bytes": 2147483648},
+     {"name": "merge", "start_ms": 25200, "dur_ms": 1200},
+     {"name": "encrypt", "start_ms": 26400, "dur_ms": 140000, "bytes": 2147483648},
+     {"name": "remote_upload", "start_ms": 26400, "dur_ms": 230000, "bytes": 2147483648},
+     {"name": "verify", "start_ms": 256400, "dur_ms": 52000},
+     {"name": "write", "start_ms": 26400, "dur_ms": 287800}
+   ],
+   "md5": {"status": "pending", "total_files": 1, "converged_files": 0,
+           "first_pass_converged": false, "total_blobs": 26,
+           "converged_blobs": 8, "pending_blobs": 18}
+ }}}
+```
+
+- `phases` 为受控枚举（`ingest` / `merge` / `route` / `encrypt` / `remote_upload` / `verify` / `write` / `commit`）；阶段可重叠（`encrypt` 与 `remote_upload` 块级并发），**总耗时看 `dur_ms`，不可把阶段相加**。
+- `md5.status=converged` 且 `first_pass_converged=true` 表示首次上传完成时该文件全部 blob 的远端 md5 已权威且一致（必须计入收敛数，不能只统计后台修复）；`pending` 时 `converged_files=0`，并给出 `pending_blobs`。
+- **上传记录聚合统计**：当查询带 `action=upload` 时，响应额外返回 `upload_summary`（覆盖全部匹配记录，不受 `limit` 截断影响）：
+  ```json
+  {"upload_summary": {"total_files": 3, "converged_files": 2,
+    "first_pass_converged_files": 1, "pending_files": 1,
+    "total_blobs": 40, "converged_blobs": 22, "pending_blobs": 18}}
+  ```
+  按 `(owner, volume, object)` 去重并取最新一条上传记录统计；`converged_files` 包含首次即收敛与后续已收敛，`first_pass_converged_files` 单列首次即收敛。
+
 - **历史不完整必须显式**（`partial` + `partial_reasons`，2026-12-04 读面契约）：
   热段（journal）或冷段（归档）读取失败会被跳过（失败隔离），响应置 `"partial": true` 并给出原因。
   审计尤其危险：**少一段历史会被当成「当时没发生」**（UI 在列表上方提示）。

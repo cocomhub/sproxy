@@ -1311,6 +1311,8 @@
       "Search hit the result limit and was truncated; narrow the query or pick a volume",
     "（统计不完整，实际可能更多）": " (incomplete statistics — actual may be higher)",
     "统计不完整：": "Statistics incomplete: ",
+    "上传记录：共 {{total}} 个文件 · 已收敛 {{conv}}（首次上传即收敛 {{first}}）· 待收敛 {{pending}}":
+      "Upload records: {{total}} files · converged {{conv}} (first-pass {{first}}) · pending {{pending}}",
     "审计历史读取不完整": "Audit history is incomplete",
     "还有更早的审计记录（当前只显示最近 ": "Older audit records exist (showing latest ",
     "未知（该卷暂无用量来源）": "Unknown (no usage source for this volume)",

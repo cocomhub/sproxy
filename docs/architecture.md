@@ -665,6 +665,27 @@ StateStore 全量拉回 + 反序列化；`SetStateStore` 切换后端时两者�
 保证「有派生状态的实现能被缓存层探测到变化」。
 **范围**：本期仅非本地卷（外部/封装）；本地卷沿用既有实现（门禁 R46 登记为只减不增）。
 
+## 上传阶段耗时与 MD5 统计（`upload_trace`，2026-12-19）
+
+- **收集器**：`pkg/sync/upload_trace.go`（ctx 注入，无全局状态；未注入时所有上报 no-op）。字段含
+  `version/mode/status/started_at/total_ms/bytes/bw_bps/phases[]/md5`；`phases` 为受控枚举
+  （`ingest`/`merge`/`route`/`encrypt`/`remote_upload`/`verify`/`write`/`commit`），可重叠，总耗时单独用
+  `total_ms`（不能累加阶段）。
+- **入口**：简单上传在 `pkg/files/write.go` 创建 trace（`ingest`=multipart 接收）；分块上传在
+  `UploadComplete` 以会话 `CreatedAt` 为起点（`ingest`=分块墙钟、`merge`=合并/全文件校验）；
+  `WriteFile` 记录 `route`/`write`，`secretdata` 上报 `encrypt` 并记录 `verify` 阶段，
+  `baidupcs` 上报 `remote_upload`；`files.attachProgressPhases` 把上传进度的首末时刻写入 trace。
+- **MD5 文件级统计**：`UploadMD5Summary{status,total_files,converged_files,first_pass_converged,
+  total_blobs,converged_blobs,pending_blobs}`。默认（本地卷/无需远端 md5）按「首次即收敛」初始化；
+  `secretdata.verifyBatchAndRepair` 根据 `sync.VerifyResult.MD5Converged`（`baidupcs` 仅在远端 md5 权威且
+  等于期望时置真）覆盖：全部权威 ⇒ `status=converged/converged_files=1/first_pass_converged=true`，
+  否则 `pending/converged_files=0` 并给出 `pending_blobs`。**首次上传即收敛与后台修复收敛都在计数语义内，
+  不可只记录后台待复查项。**
+- **持久化与读面**：简单上传与分块上传成功都写 `action=upload` 审计事件（补上了此前分块路径缺失的上传审计），
+  事件携带 `step/start_ms/dur_ms/bytes/bw_bps/meta.upload_trace`；`GET /api/audit?action=upload` 额外返回
+  `upload_summary`（按 owner/volume/object 去重取最新，聚合总文件数/收敛数/首次即收敛数/待收敛数/blob 数）。
+  现有 `audit.Entry` 已具备 `Step/StartMS/DurMS/Bytes/BwBps/Meta`，无需新存储。
+
 ## 远程卷本地缓存（Cache Volume / Cache Pool，2026-11-27）
 
 远程卷（webdav/sftp/ftp/s3/baidupcs/federated 等）的**内容**本地缓存：以一组本地目录组成缓存池，

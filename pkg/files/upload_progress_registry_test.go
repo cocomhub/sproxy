@@ -147,3 +147,35 @@ func TestFillStageProgress_CandidatesAndCompat(t *testing.T) {
 		t.Fatalf("未命中不得填充任何字段（向后兼容），got %+v", empty)
 	}
 }
+
+// TestProgressRegistry_AttachToTrace 锁定阶段首末上报时刻进入 upload_trace（bytes 取累计最大值）。
+func TestProgressRegistry_AttachToTrace(t *testing.T) {
+	t.Parallel()
+	base := time.Unix(100, 0)
+	now := base
+	reg := newUploadProgressRegistry()
+	reg.now = func() time.Time { return now }
+	fn := reg.fnFor("user/trace.bin")
+	fn(syncpkg.StageEncrypt, 0, 100)
+	now = base.Add(500 * time.Millisecond)
+	fn(syncpkg.StageEncrypt, 100, 100)
+	now = base.Add(700 * time.Millisecond)
+	fn(syncpkg.StageRemote, 0, 100)
+	now = base.Add(1500 * time.Millisecond)
+	fn(syncpkg.StageRemote, 100, 100)
+	tr := syncpkg.NewUploadTrace("simple", base)
+	reg.attachToTrace("user/trace.bin", tr)
+	snap := tr.Snapshot(base.Add(2 * time.Second))
+	by := map[string]syncpkg.UploadPhaseTiming{}
+	for _, p := range snap.Phases {
+		by[p.Name] = p
+	}
+	enc, okE := by[string(syncpkg.PhaseEncrypt)]
+	rem, okR := by[string(syncpkg.PhaseRemote)]
+	if !okE || enc.StartMS != 0 || enc.DurMS != 500 || enc.Bytes != 100 {
+		t.Fatalf("encrypt 阶段耗时/bytes 不符: %+v", enc)
+	}
+	if !okR || rem.StartMS != 700 || rem.DurMS != 800 || rem.Bytes != 100 {
+		t.Fatalf("remote 阶段耗时/bytes 不符: %+v", rem)
+	}
+}

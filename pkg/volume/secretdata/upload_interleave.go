@@ -85,6 +85,7 @@ func (s *SecretdataFS) endWrite() {
 
 // writeFileEncrypted 常规（非去重）路径：分块加密 → 上传分块 + meta → 原子切换索引。
 func (s *SecretdataFS) writeFileEncrypted(ctx context.Context, wc writeCtx) (err error) {
+	syncpkg.ReportUploadProgress(ctx, syncpkg.StageEncrypt, 0, wc.size)
 	// 审计：encrypt 阶段 span（仅 ctx 携带 audit logger 时生效；nil-safe no-op）。
 	// 明密文对比 + 密文字节：明文 = len(data)，密文 = 临时分块目录字节和（见下）。
 	encSpan := audit.BeginSpan(ctx, "encrypt")
@@ -401,13 +402,33 @@ func (s *SecretdataFS) verifyBatchAndRepair(ctx context.Context, iu *interleaved
 		iu.cleanupLocals()
 		return nil
 	}
+	verifyStart := time.Now()
 	results := s.verifyManyBounded(ctx, bv, items)
+	syncpkg.RecordUploadPhase(ctx, syncpkg.PhaseVerify, verifyStart, time.Now(), 0)
 	if len(results) != len(items) {
 		// 后端返回长度不符（不支持逐项校验）⇒ 无法判定，跳过批量校验（上传阶段已带
 		// DeferVerify 的前提是 putDeferredIfRequested 的双断言，这里只是防御）。
 		iu.cleanupLocals()
 		return nil
 	}
+	convergedBlobs := 0
+	for i := range results {
+		if results[i].State == syncpkg.VerifyOK && results[i].MD5Converged {
+			convergedBlobs++
+		}
+	}
+	pendingBlobs := len(results) - convergedBlobs
+	summary := syncpkg.UploadMD5Summary{
+		Status: "converged", TotalFiles: 1, ConvergedFiles: 1, FirstPassConverged: true,
+		TotalBlobs: len(results), ConvergedBlobs: convergedBlobs, PendingBlobs: 0,
+	}
+	if pendingBlobs > 0 {
+		summary.Status = "pending"
+		summary.ConvergedFiles = 0
+		summary.FirstPassConverged = false
+		summary.PendingBlobs = pendingBlobs
+	}
+	syncpkg.SetUploadMD5(ctx, summary)
 	bad := collectVerifyFailures(results)
 	if len(bad) == 0 {
 		iu.cleanupLocals()

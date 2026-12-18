@@ -29,33 +29,8 @@ const (
 	AuditResultError = "error"
 )
 
-// AuditEvent 是一次敏感操作的结构化审计事件（**对外 JSON 视图**）。
-//
-// 字段带显式 json tag：/api/audit 直接序列化给 Web UI，前端 app-render.auditTableHtml 按
-// 小写字段读取（action/actor/mesh/object_type/object/result/detail/ts）——务必与前端契约
-// 一一对应（无 tag 会按大写字段名序列化，导致审计表整行显示占位符 "-"）。
-//
-// 与 pkg/audit.Entry 的关系：Entry 是**统一条目模型**（唯一实现），本结构是它的**读面投影**
-// （auditEventFromEntry 是唯一转换点）。写入侧不再有第二套实现。
-type AuditEvent struct {
-	Action string `json:"action"` // 操作名：delete / rename / version_restore / config_update / cloud_cancel …
-	Actor  string `json:"actor"`  // 操作主体：AccessKey（SproxySig）或 APIKey 名；未认证为空串
-	Mesh   string `json:"mesh"`   // 所属 mesh（SproxySig 派生；APIKey/未认证为空串）
-	// Owner 是**归属租户**（可选）：代表他人操作（mesh 中继/管理员代管）时必须显式给，
-	// 否则回退为 `authn.ActorFrom(ctx)`（评审 R13 P2：此前无该字段 ⇒ 归属被记成操作者）。
-	Owner string `json:"owner,omitempty"`
-	// RequestID / SourceIP 是可选的**请求维度**（审计取证）：来自 ctx（trace id / 客户端 IP）。
-	RequestID string `json:"request_id,omitempty"`
-	SourceIP  string `json:"source_ip,omitempty"`
-	// Volume 是**卷维度**（评审 R13）：此前 Entry.Volume 从未赋值、读面也没有该字段
-	// ⇒ 取证时无法回答「这件事发生在哪个卷」。
-	Volume     string    `json:"volume,omitempty"`
-	ObjectType string    `json:"object_type"` // 对象类型：file / task / config
-	Object     string    `json:"object"`      // 对象标识：文件路径 / 任务 ID / config
-	Result     string    `json:"result"`      // 结果：success / denied / error
-	Detail     string    `json:"detail"`      // 补充信息（如 rename 的目标、version_id、失败原因）
-	TS         time.Time `json:"ts"`          // 事件发生时间
-}
+// AuditEvent 是审计读面对外事件（定义在 audit 域包；此处别名保持既有引用零改动）。
+type AuditEvent = audit.AuditEvent
 
 // firstNonEmpty 返回第一个非空字符串（审计 Owner 的「显式优先、否则回退」语义）。
 func firstNonEmpty(vals ...string) string {
@@ -67,32 +42,11 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// auditEventFromEntry 把统一审计条目投影为对外审计事件（**唯一转换点**）。
-func auditEventFromEntry(e audit.Entry) AuditEvent {
-	return AuditEvent{
-		Action:     e.Action,
-		Actor:      e.Actor,
-		Mesh:       e.Mesh,
-		ObjectType: e.ObjType,
-		Object:     e.Object,
-		Owner:      e.Owner,
-		RequestID:  e.RequestID,
-		SourceIP:   e.SourceIP,
-		Volume:     e.Volume,
-		Result:     string(e.Result),
-		Detail:     e.Detail,
-		TS:         e.TS,
-	}
-}
+// auditEventFromEntry 把统一审计条目投影为对外审计事件（委托 audit 域包唯一实现）。
+func auditEventFromEntry(e audit.Entry) AuditEvent { return audit.EventFromEntry(e) }
 
 // auditEventsFromEntries 批量投影（nil 入参 ⇒ 空切片，保持 JSON `[]` 而非 null）。
-func auditEventsFromEntries(es []audit.Entry) []AuditEvent {
-	out := make([]AuditEvent, 0, len(es))
-	for _, e := range es {
-		out = append(out, auditEventFromEntry(e))
-	}
-	return out
-}
+func auditEventsFromEntries(es []audit.Entry) []AuditEvent { return audit.EventsFromEntries(es) }
 
 // auditVolumeFallback 只在「既无显式值、ctx 也未绑定」时，为**单卷部署**的文件/卷域事件
 // 补上唯一卷名（此时按构造必然落在该卷，是真值而非猜测）。
@@ -128,11 +82,14 @@ func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 	if evt.TS.IsZero() {
 		evt.TS = time.Now()
 	}
+	if evt.Action == "upload" {
+		audit.EnrichUploadTrace(ctx, &evt.UploadTraceFields, evt.TS)
+	}
 	if h.auditSvc != nil {
 		if evt.Volume == "" && auditVolumeFrom(ctx) == "" {
 			evt.Volume = h.auditVolumeFallback(evt)
 		}
-		_ = h.auditSvc.Emit(ctx, audit.Entry{
+		entry := audit.Entry{
 			Scope:   audit.ScopeID(systemAuditScope),
 			Kind:    audit.KindEvent,
 			Type:    audit.TypeSensitive,
@@ -146,7 +103,9 @@ func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 			Detail:  evt.Detail,
 			Volume:  evt.Volume, // 显式 > ctx（fillContext）；空则由服务端补齐
 			TS:      evt.TS,
-		})
+		}
+		evt.ApplyToEntry(&entry)
+		_ = h.auditSvc.Emit(ctx, entry)
 	}
 	// 通知中心 dispatch：按规则路由到渠道（异步，绝不阻塞审计/业务）；nil = 未启用零回归。
 	if h.notifyCenter != nil {

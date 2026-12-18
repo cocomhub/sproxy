@@ -34,6 +34,7 @@ import (
 	"github.com/cocomhub/sproxy/internal/iocopy"
 	"github.com/cocomhub/sproxy/internal/size"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // hashPool 复用 SHA-256 hash 对象，减少每次上传的分配。
@@ -124,6 +125,8 @@ func uploadTargetPath(r *http.Request, multipartName string) (string, error) {
 
 func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	trace := syncpkg.NewUploadTrace("simple", start)
+	ctx := syncpkg.WithUploadTrace(r.Context(), trace)
 	ioOK := false
 	defer func() {
 		if mr := s.rt.metricsRecorder(); mr != nil && !ioOK {
@@ -137,6 +140,8 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = file.Close() }()
+	trace.SetBytes(handler.Size)
+	trace.RecordPhase(syncpkg.PhaseIngest, start, time.Now(), handler.Size)
 
 	remotePathStr, perr := uploadTargetPath(r, handler.Filename)
 	if perr != nil {
@@ -153,7 +158,7 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.WriteFile(r.Context(), WriteFileInput{
+	res, err := s.WriteFile(ctx, WriteFileInput{
 		Owner:            s.rt.actorOf(r),
 		RemotePath:       remotePathStr,
 		ExplicitVol:      r.FormValue("volume"),

@@ -156,8 +156,8 @@ func TestVerifyBigObject_UnreliableMD5RegistersReconcile(t *testing.T) {
 	})
 	s.reconcile = rec
 	r := s.verifyOne(t.Context(), syncpkg.VerifyItem{Key: "k", MD5: md5Local, Size: bigSize, BlockMD5s: []string{blkA, blkB}})
-	if r.State != syncpkg.VerifyOK {
-		t.Fatalf("① block_list 一致内容应判 OK（不阻断上传）：state=%s reason=%s", r.State, r.Reason)
+	if r.State != syncpkg.VerifyOK || r.MD5Converged {
+		t.Fatalf("① block_list 一致内容应判 OK 且 MD5 未权威：state=%s md5=%v reason=%s", r.State, r.MD5Converged, r.Reason)
 	}
 	if len(rec.rel) != 1 || rec.rel[0] != "k" || rec.localCopy[0] != "" {
 		t.Fatalf("① 必须登记 md5 待复查且无本地副本：rel=%v local=%v", rec.rel, rec.localCopy)
@@ -174,8 +174,8 @@ func TestVerifyBigObject_UnreliableMD5RegistersReconcile(t *testing.T) {
 	})
 	s2.reconcile = rec2
 	r = s2.verifyOne(t.Context(), syncpkg.VerifyItem{Key: "k", MD5: md5Local, Size: bigSize, BlockMD5s: []string{blkA, blkB}})
-	if r.State != syncpkg.VerifyOK || len(rec2.rel) != 0 {
-		t.Fatalf("② md5 已权威不得登记/失败：state=%s rel=%v", r.State, rec2.rel)
+	if r.State != syncpkg.VerifyOK || !r.MD5Converged || len(rec2.rel) != 0 {
+		t.Fatalf("② md5 已权威不得登记/失败且应标记 MD5Converged：state=%s md5=%v rel=%v", r.State, r.MD5Converged, rec2.rel)
 	}
 
 	// ③ md5 不可靠但 block_list 逐块不一致 ⇒ Mismatch（真不一致优先，不得登记待复查掩盖）。
@@ -197,7 +197,7 @@ func TestVerifyBigObject_UnreliableMD5RegistersReconcile(t *testing.T) {
 	})
 	s4.reconcile = rec4
 	r = s4.verifyOne(t.Context(), syncpkg.VerifyItem{Key: "k", MD5: md5Local, Size: bigSize, BlockMD5s: []string{blkA, blkB}})
-	if r.State != syncpkg.VerifyOK || len(rec4.rel) != 1 {
-		t.Fatalf("④ 不可判定但 size 近似应 OK + 登记待复查：state=%s rel=%v", r.State, rec4.rel)
+	if r.State != syncpkg.VerifyOK || r.MD5Converged || len(rec4.rel) != 1 {
+		t.Fatalf("④ 不可判定但 size 近似应 OK(未收敛) + 登记待复查：state=%s md5=%v rel=%v", r.State, r.MD5Converged, rec4.rel)
 	}
 }
