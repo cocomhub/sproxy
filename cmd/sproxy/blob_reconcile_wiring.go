@@ -39,9 +39,12 @@ func setupBaidupcsReconcileWiring(ic issueReporter) *blobReconcileWiring {
 		if ic == nil {
 			return
 		}
-		ic.ReportStorageIssue(volume, string(issues.KindBlobMD5Unconverged), rel,
-			fmt.Sprintf("内容已确认在云端（block_list 逐块对账通过）但远端 md5 未权威（百度分片上传语义）。"+
-				"已保留本地副本（%s），将连续上传 2 次并复查；达重试上限转人工。", localCopy), true)
+		detail := "内容已确认在云端但远端 md5 未权威（百度分片上传语义）。后台将读回密文同名覆盖重传并复查；达重试上限转人工。"
+		if localCopy != "" {
+			detail = fmt.Sprintf("内容已确认在云端（block_list 逐块对账通过）但远端 md5 未权威（百度分片上传语义）。"+
+				"已保留本地副本（%s），将连续上传 2 次并复查；达重试上限转人工。", localCopy)
+		}
+		ic.ReportStorageIssue(volume, string(issues.KindBlobMD5Unconverged), rel, detail, true)
 	})
 	return reconcileWiring
 }

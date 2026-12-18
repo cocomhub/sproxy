@@ -1222,6 +1222,8 @@ contexts:
 百度 PCS 对**分片上传**的对象会在 `ls -l` 里标 `(可能不正确)`——这是**后端固有行为**，
 不是 sproxy 缺陷。sproxy 会把这类存量对象自动登记为事项（`blob_md5_unconverged`），
 由 issues-retry 每 5 分钟调 `RepairOne`（读回密文 → 同名覆盖 → 复验）逐个收敛。
+延迟批量校验（secretdata 大对象 `VerifyMany`）同样适用：`block_list` 逐块一致但远端 md5 未权威时，
+校验仍判内容一致（不阻断上传），同时登记 `blob_md5_unconverged`（无本地副本，后台走 `RepairOne` 读回同名重传收敛）。
 
 **配置**（不配置 ⇒ 该卷不扫描；sproxy 不猜卷根）：
 

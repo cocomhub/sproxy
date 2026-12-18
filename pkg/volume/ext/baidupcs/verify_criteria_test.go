@@ -125,3 +125,79 @@ func TestUploadBlockSize_EqualsSyncBlockMD5Size(t *testing.T) {
 		t.Fatalf("md5 可靠上限 %d 必须等于 syncpkg.BlockMD5Size %d", md5ReliableMaxSize, syncpkg.BlockMD5Size)
 	}
 }
+
+// verifyReconcileRecorder 记录 VerifyMany / verifyBigObject 触发的待复查登记。
+type verifyReconcileRecorder struct {
+	rel       []string
+	localCopy []string
+}
+
+func (r *verifyReconcileRecorder) ReportBlobMD5Pending(rel, localCopy string) {
+	r.rel = append(r.rel, rel)
+	r.localCopy = append(r.localCopy, localCopy)
+}
+
+// TestVerifyBigObject_UnreliableMD5RegistersReconcile 锁定「大对象 block_list 一致但远端 md5
+// 未权威」不得静默放过：内容校验可判 OK（不阻断上传），但必须登记 blob md5 待复查（后台
+// 读回同名重传收敛），且 md5 已权威时不得误报。
+func TestVerifyBigObject_UnreliableMD5RegistersReconcile(t *testing.T) {
+	t.Parallel()
+	blkA := strings.Repeat("a", 32)
+	blkB := strings.Repeat("b", 32)
+	md5Local := strings.Repeat("1", 32)
+	md5Other := strings.Repeat("2", 32)
+	const bigSize = int64(8 << 20)
+
+	// ① 大对象 md5 不可靠（标注可能不正确）+ block_list 一致 ⇒ VerifyOK + 登记待复查（无本地副本）。
+	rec := &verifyReconcileRecorder{}
+	s := newVerifyCriteriaStorage(t, &verifyCriteriaAdapter{
+		meta:   &ObjectMeta{Key: "k", ETag: md5Other, MD5Unreliable: true, Size: bigSize},
+		blocks: []string{blkA, blkB},
+	})
+	s.reconcile = rec
+	r := s.verifyOne(t.Context(), syncpkg.VerifyItem{Key: "k", MD5: md5Local, Size: bigSize, BlockMD5s: []string{blkA, blkB}})
+	if r.State != syncpkg.VerifyOK {
+		t.Fatalf("① block_list 一致内容应判 OK（不阻断上传）：state=%s reason=%s", r.State, r.Reason)
+	}
+	if len(rec.rel) != 1 || rec.rel[0] != "k" || rec.localCopy[0] != "" {
+		t.Fatalf("① 必须登记 md5 待复查且无本地副本：rel=%v local=%v", rec.rel, rec.localCopy)
+	}
+	if !strings.Contains(r.Reason, "md5") {
+		t.Fatalf("① Reason 应说明 md5 未权威待复查：%s", r.Reason)
+	}
+
+	// ② md5 已权威（无不可靠标记且 ETag 等于期望整文件 md5）+ block_list 一致 ⇒ OK 且不登记。
+	rec2 := &verifyReconcileRecorder{}
+	s2 := newVerifyCriteriaStorage(t, &verifyCriteriaAdapter{
+		meta:   &ObjectMeta{Key: "k", ETag: md5Local, Size: bigSize},
+		blocks: []string{blkA, blkB},
+	})
+	s2.reconcile = rec2
+	r = s2.verifyOne(t.Context(), syncpkg.VerifyItem{Key: "k", MD5: md5Local, Size: bigSize, BlockMD5s: []string{blkA, blkB}})
+	if r.State != syncpkg.VerifyOK || len(rec2.rel) != 0 {
+		t.Fatalf("② md5 已权威不得登记/失败：state=%s rel=%v", r.State, rec2.rel)
+	}
+
+	// ③ md5 不可靠但 block_list 逐块不一致 ⇒ Mismatch（真不一致优先，不得登记待复查掩盖）。
+	rec3 := &verifyReconcileRecorder{}
+	s3 := newVerifyCriteriaStorage(t, &verifyCriteriaAdapter{
+		meta:   &ObjectMeta{Key: "k", ETag: md5Other, MD5Unreliable: true, Size: bigSize},
+		blocks: []string{blkA, strings.Repeat("c", 32)},
+	})
+	s3.reconcile = rec3
+	r = s3.verifyOne(t.Context(), syncpkg.VerifyItem{Key: "k", MD5: md5Local, Size: bigSize, BlockMD5s: []string{blkA, blkB}})
+	if r.State != syncpkg.VerifyMismatch || len(rec3.rel) != 0 {
+		t.Fatalf("③ block_list 不一致应 Mismatch 且不登记 md5 待复查：state=%s rel=%v", r.State, rec3.rel)
+	}
+
+	// ④ block_list 不可判定 + size 近似 + md5 不可靠 ⇒ OK（不硬判失败）且仍登记待复查。
+	rec4 := &verifyReconcileRecorder{}
+	s4 := newVerifyCriteriaStorage(t, &verifyCriteriaAdapter{
+		meta: &ObjectMeta{Key: "k", ETag: md5Other, MD5Unreliable: true, Size: bigSize},
+	})
+	s4.reconcile = rec4
+	r = s4.verifyOne(t.Context(), syncpkg.VerifyItem{Key: "k", MD5: md5Local, Size: bigSize, BlockMD5s: []string{blkA, blkB}})
+	if r.State != syncpkg.VerifyOK || len(rec4.rel) != 1 {
+		t.Fatalf("④ 不可判定但 size 近似应 OK + 登记待复查：state=%s rel=%v", r.State, rec4.rel)
+	}
+}
