@@ -362,10 +362,10 @@ func (h *Handlers) routeUploadForTarget(ctx context.Context, owner, rel, volName
 		return h.routeUploadForFiles(ctx, owner, rel, volName, size, "")
 	}
 	owner = normalizeOwner(owner)
+	// 三个拒绝分支都必须是契约错误（*files.HTTPError）：调用方（s3WriteError / DAV /
+	// presign）只认该类型，裸 *routeError 会让拒绝退化成 500（ACL/未知卷应 403、配额满 507）。
 	view := volume.AllowedVolumes(h.volSet.All(), owner)
 	if len(view) == 0 {
-		// 契约错误（*files.HTTPError）：调用方（s3WriteError / DAV / presign）只认该类型，
-		// 返回裸 *routeError 会让显式卷被拒时回落 500（应为 403）。与下方预留失败分支同口径。
 		return files.UploadRoute{}, toFilesHTTPError(newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil))
 	}
 	v, ok := h.volSet.ByNameFor(owner, volName)
@@ -374,8 +374,6 @@ func (h *Handlers) routeUploadForTarget(ctx context.Context, owner, rel, volName
 	}
 	route, err := h.reserveVolume(ctx, owner, rel, v.Name, size)
 	if err != nil {
-		// 预留失败必须是契约错误（*files.HTTPError）：调用方（s3WriteError / DAV / presign）
-		// 只认该类型，裸 *routeError 会退化成 500（配额满应 507、越权应 403）。
 		return files.UploadRoute{}, toFilesHTTPError(err)
 	}
 	release := route.release
