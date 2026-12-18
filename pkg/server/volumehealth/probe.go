@@ -115,11 +115,15 @@ func (p *Prober) probe(name string, probe Probe) string {
 	state := Healthy
 	if err := probe.Ping(ctx); err != nil {
 		if errors.Is(err, ErrUnsupported) {
-			return Unknown
-		}
-		state = Degraded
-		if p.opts.OnDegraded != nil {
-			p.opts.OnDegraded(ctx, name, err.Error())
+			// 「探针未实现」是**稳定态**，同样写入短时缓存：否则每次 State 都重探（缓存永不命中，
+			// SWR/单飞契约失效——如封装无探测能力内层的 enclosure 卷每次列表 API 都重复探测）。
+			// 不触发告警（无可探测的健康信号，既非 degraded 也非 recovered）。
+			state = Unknown
+		} else {
+			state = Degraded
+			if p.opts.OnDegraded != nil {
+				p.opts.OnDegraded(ctx, name, err.Error())
+			}
 		}
 	} else if p.opts.OnRecovered != nil {
 		p.opts.OnRecovered(ctx, name)
