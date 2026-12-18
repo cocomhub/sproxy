@@ -292,7 +292,11 @@ func (s *Service) writeTargetLocalSettle(ctx context.Context, owner, rel, remote
 	}
 	if input.Exclusive {
 		if !input.NoQuota {
-			route.Commit(0, written)
+			// 结算必须经 settleSize 折算：`written` 是 iocopy 返回的**逻辑**字节，而 Commit 的
+			// 两参数契约要求**物理**字节（见 service.go 的 Commit 口径注释）——加密卷/实测足迹
+			// 卷上直传逻辑字节会低估配额并与删除侧（releaseChargeFor 同源）产生账本漂移。
+			// 与非 Exclusive 路径（writeTargetSettleCommon）同口径。
+			route.Commit(0, s.settleSize(route, owner, remotePath, written))
 		}
 		return WriteTargetResult{
 			VolumeName: route.VolumeName, Checksum: serverChecksum, Size: written,
