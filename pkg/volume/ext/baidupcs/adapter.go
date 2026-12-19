@@ -146,6 +146,10 @@ func (a *binaryAdapter) runBinary(ctx context.Context, args ...string) (bool, er
 // "不可覆盖目录"）。修复：传 `path.Dir(targetPath)` 作 CLI 目标目录——CLI 用本地文件
 // basename 保存，与库路径语义对齐（同目录同 basename）。
 func (a *binaryAdapter) Upload(ctx context.Context, localPath, targetPath string, overwrite bool) error {
+	// 0 字节文件：上游 CLI 的 `pcsutil.WalkDir` 会直接跳过空文件（不创建对象），不得走 CLI。
+	if done, zerr := a.uploadZeroFileIfEmpty(ctx, localPath, targetPath, overwrite); done {
+		return zerr
+	}
 	policy := "skip"
 	if overwrite {
 		policy = "overwrite"
@@ -180,6 +184,19 @@ func (a *binaryAdapter) Upload(ctx context.Context, localPath, targetPath string
 		return err
 	}
 	return fmt.Errorf("baidupcs upload 失败且无库兜底")
+}
+
+// uploadZeroFileIfEmpty 处理 0 字节本地文件：有库兜底（BDUSS 会话）经专用创建能力落真 0
+// 字节对象；无会话 fail-closed。返回 handled=false 表示非空文件（继续普通 CLI 上传）。
+func (a *binaryAdapter) uploadZeroFileIfEmpty(ctx context.Context, localPath, targetPath string, overwrite bool) (bool, error) {
+	fi, serr := os.Stat(localPath)
+	if serr != nil || fi.Size() != 0 {
+		return false, nil
+	}
+	if c, ok := a.cfg.Fallback.(zeroByteCreator); ok {
+		return true, c.CreateEmpty(ctx, targetPath, overwrite)
+	}
+	return true, fmt.Errorf("baidupcs: 0 字节文件需要库会话（当前二进制无 BDUSS 兜底）: %w", ErrUnsupported)
 }
 
 // Download 二进制优先下载，失败（缺失/超时/非零退出）回退库。
@@ -323,6 +340,9 @@ func newLibraryAdapter(pcs *Client, logger *slog.Logger) *libraryAdapter {
 func (a *libraryAdapter) Upload(ctx context.Context, localPath, targetPath string, overwrite bool) error {
 	if a.pcs == nil {
 		return fmt.Errorf("baidupcs: library adapter without client")
+	}
+	if fi, serr := os.Stat(localPath); serr == nil && fi.Size() == 0 {
+		return a.CreateEmpty(ctx, targetPath, overwrite)
 	}
 	a.log.Info("baidupcs 库兜底 Upload（分片上传器）", "local", localPath, "target", targetPath)
 	resumeKey := ""

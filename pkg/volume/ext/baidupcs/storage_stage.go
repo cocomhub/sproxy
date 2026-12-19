@@ -110,10 +110,18 @@ func (s *Storage) fillStagedLists(st *stagedUpload) error {
 }
 
 // blockMD5ListOf 按 uploadBlockSize（4MiB，与上传分块一致）读回文件逐块计算 md5 列表。
-// 空文件 → 空列表（秒传对 0 字节无意义，RapidUpload 跳过）。
+// 空文件 → `[emptyContentMD5]`：百度 0 字节对象在远端 meta/block_list 中同样以空内容 MD5
+// 作为唯一（空）块（见 empty_file.go；真机 meta 返回 block_list 长度 1），对账/创建都须一致。
 func blockMD5ListOf(path string, size int64) ([]string, error) {
 	if size <= 0 {
-		return nil, nil
+		fi, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		size = fi.Size()
+	}
+	if size == 0 {
+		return []string{emptyContentMD5}, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {

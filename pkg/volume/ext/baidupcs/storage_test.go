@@ -767,12 +767,12 @@ func TestBlockMD5ListOf(t *testing.T) {
 	if blist[0] == md5Hex(string(big)) {
 		t.Fatal("分块 md5 不得等于整文件 md5（否则秒传仍 miss）")
 	}
-	// 空文件 → 空列表。
+	// 空文件 → 单元素空内容 MD5（与远端 0 字节对象的 block_list 同构）。
 	empty := filepath.Join(t.TempDir(), "empty.bin")
 	_ = os.WriteFile(empty, nil, 0o600)
 	elist, eerr := blockMD5ListOf(empty, 0)
-	if eerr != nil || elist != nil {
-		t.Fatalf("空文件应空列表, got %v %v", elist, eerr)
+	if eerr != nil || len(elist) != 1 || !strings.EqualFold(elist[0], emptyContentMD5) {
+		t.Fatalf("空文件应为 [emptyMD5], got %v %v", elist, eerr)
 	}
 }
 

@@ -61,6 +61,12 @@ func (s *Storage) uploadStaged(ctx context.Context, key, remote string, st *stag
 	}
 	defer release()
 
+	// 0 字节文件：走专用 precreate+create 链路（CLI WalkDir 跳过空文件；uploadcore.Plan 要求
+	// size>0 ⇒ 不得进入内核/普通分片路径）。非生产替身未实现专用能力时交回 adapter.Upload。
+	if st != nil && st.size == 0 {
+		return s.uploadZeroByte(ctx, remote, st)
+	}
+
 	mode := s.coreMode
 	// 远端卷上传阶段进度（二期 T3）：起点 0 / 终点 size（与加密阶段同为**明文口径**，便于 UI 分区）。
 	// 未注入回调时 ReportUploadProgress 静默 no-op（零回归）。
