@@ -35,10 +35,12 @@ type cacheProbeFS struct {
 	// goroutine 并发读写 ⇒ 普通 int 会被 -race 抓（实测失败）。
 	reads      atomic.Int64
 	wholeReads atomic.Int64
+	rangeBytes atomic.Int64
 }
 
 func (f *cacheProbeFS) OpenRangeRead(ctx context.Context, path string, offset, size int64) (io.ReadCloser, error) {
 	f.reads.Add(1)
+	f.rangeBytes.Add(size)
 	return f.LocalFS.OpenRangeRead(ctx, path, offset, size)
 }
 
@@ -74,12 +76,29 @@ func newCacheEnv(t *testing.T, cacheBudget sizex.ByteSize) (*SecretdataFS, *cach
 	return fs, inner, content
 }
 
-// TestBlockletCache_MultiWindowReadsChunkOnce：同一块的 4 个 256KiB 窗口 ⇒ 底层 Range
-// 请求只发 **1 次**（缓存后其余窗口按明文偏移切）。这是「窗口读 vs 网络读」解耦的核心断言。
-func TestBlockletCache_MultiWindowReadsChunkOnce(t *testing.T) {
+// TestBlockletCache_LargeReadCachesChunkForSubsequentWindows：覆盖半块的大范围读会整块
+// 预取并缓存明文；后续同一块的 256KiB 窗口全部命中内存缓存（无新增底层 Range 请求）。
+// （小范围读不预取整块的行为由 range_prefetch_test.go 锁定。）
+func TestBlockletCache_LargeReadCachesChunkForSubsequentWindows(t *testing.T) {
 	t.Parallel()
 	fs, inner, content := newCacheEnv(t, 0) // 默认预算
 	before := inner.reads.Load()
+	rcBig, err := fs.OpenRangeRead(context.Background(), "big.bin", 0, 2<<20)
+	if err != nil {
+		t.Fatalf("OpenRangeRead(big): %v", err)
+	}
+	big, rerr := io.ReadAll(rcBig)
+	_ = rcBig.Close()
+	if rerr != nil {
+		t.Fatalf("ReadAll big: %v", rerr)
+	}
+	if !bytes.Equal(big, content[:2<<20]) {
+		t.Fatalf("大范围读内容与源不一致：len=%d", len(big))
+	}
+	if inner.reads.Load() == before {
+		t.Fatal("大范围读应发生底层 Range 请求")
+	}
+	afterBig := inner.reads.Load()
 
 	var got []byte
 	for off := 0; off < 1<<20; off += 256 << 10 {
@@ -97,8 +116,8 @@ func TestBlockletCache_MultiWindowReadsChunkOnce(t *testing.T) {
 	if !bytes.Equal(got, content[:1<<20]) {
 		t.Fatalf("多窗口拼出内容与源不一致：len=%d", len(got))
 	}
-	if (inner.reads.Load() - before) != 2 {
-		t.Fatalf("同一块 4 窗口底层 Range 请求次数=%d，应为 2（salt 32B 1 次 + 数据跨度 1 次；其余窗口缓存命中）", (inner.reads.Load() - before))
+	if inner.reads.Load() != afterBig {
+		t.Fatalf("整块已缓存后小窗口不应新增底层请求：delta=%d", inner.reads.Load()-afterBig)
 	}
 }
 
@@ -136,9 +155,9 @@ func TestBlockletCache_OverwriteInvalidates(t *testing.T) {
 	t.Parallel()
 	fs, inner, _ := newCacheEnv(t, 0)
 
-	// 先读触发缓存回填（**必须读尽**：OpenRangeRead 返回惰性流，未读不发请求）。
+	// 先读满整块触发缓存回填（**必须读尽**：OpenRangeRead 返回惰性流，未读不发请求）。
 	before := inner.reads.Load()
-	rc0, oerr := fs.OpenRangeRead(context.Background(), "big.bin", 0, 256<<10)
+	rc0, oerr := fs.OpenRangeRead(context.Background(), "big.bin", 0, 4<<20)
 	if oerr != nil {
 		t.Fatalf("首次读: %v", oerr)
 	}

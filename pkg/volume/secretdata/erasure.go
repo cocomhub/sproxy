@@ -239,25 +239,25 @@ func (s *SecretdataFS) readChunkRangeBytes(ctx context.Context, e *metaEntry, ke
 }
 
 func (s *SecretdataFS) readChunkRangeBytesImpl(ctx context.Context, e *metaEntry, keyBytes, salt []byte, ci shardseal.ChunkInfo, rel string, offset, end int64) ([]byte, error) {
-	// **设计定稿（2026-10-23 实测结论）**：
-	//   ① 小块（≤ blockCache 预算 64MiB）→ 整块明文缓存（一次拉取/解密，后续窗口直接切）；
-	//   ② 大块 → **逐窗口对齐拉取**：`readChunkRangeBySegments` 的 `alignSpanToWindow` 把
-	//      每个窗口的密文跨度对齐到 maxRangeSpan(4MiB) 边界 ⇒ 相邻窗口区间互不重叠且与
-	//      客户端分块(4MiB)对齐 ⇒ 每窗 1-2 次 Range GET（~1-2s），且磁盘缓存按窗口区间命中。
-	//      **不做整块预取**：实测（sfH/sfI）块首窗整块预取 = 25×4MiB 串行 ⇒ 单请求 78s+、
-	//      4 并发 chunk 排队 ⇒ 超客户端 300s 超时 ⇒ chunk 500 ⇒ 下载零填充错位（sha 全错）。
+	// **设计定稿（2026-12-19 修订：范围感知）**：
+	//   ① 已缓存整块明文 → 直接裁切（零网络）；
+	//   ② 请求覆盖块 ≥ 一半且块 ≤ blockCache 预算（默认 64MiB）⇒ 整块取回并缓存明文，
+	//      供顺序读/后续窗口直接切（保留大范围读的收益）；
+	//   ③ 小范围请求（< 半块）⇒ **只走段级 Range 读**（readChunkRangeBySegments，取相交
+	//      blocklet 段 + salt），绝不整块预取：GCM 最小认证单位是 blocklet，4KiB/64KiB 孤立
+	//      Range 不应拉 5–15MB 整块并污染缓存池（2026-12-19 真机实测修正）。
+	//   大块（> 预算）恒走段级 Range，保持既有窗口拉取行为。
 	if s.blockCache == nil {
 		return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
 	}
-	rr := syncpkg.AssertRangeReader(s.inner)
-	if rr == nil {
+	if syncpkg.AssertRangeReader(s.inner) == nil {
 		return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
 	}
 	key := s.chunkPlainCacheKey(e, ci)
 	if plain, ok := s.blockCache.Get(key); ok {
 		return sliceChunkPlain(plain, ci, offset, end)
 	}
-	if ci.OrigSize <= s.blockCache.Budget() {
+	if shouldPrefetchWholeChunk(ci, offset, end, s.blockCache.Budget()) {
 		plain, rerr := s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, ci.Offset, ci.Offset+ci.OrigSize)
 		if rerr != nil {
 			return nil, rerr
