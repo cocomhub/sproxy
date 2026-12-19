@@ -18,6 +18,7 @@ import (
 	"context"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	cachepkg "github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
@@ -52,6 +53,16 @@ func shouldPrefetchWholeChunk(ci shardseal.ChunkInfo, offset, end, budget int64)
 	return span*wholeChunkPrefetchMinDenominator >= ci.OrigSize*wholeChunkPrefetchMinNumerator
 }
 
+// prefetchWholeForRequest 在 shouldPrefetchWholeChunk 之上叠加请求级 RangeIntent：
+// 孤立小范围 ExactRead（单次 HTTP Range ≤ 精确阈值）即使窗口覆盖半块也不得整块预取/
+// 写块缓存；顺序提升（PromoteCache）不置 ExactRead，保持默认按比例判断。
+func prefetchWholeForRequest(ctx context.Context, ci shardseal.ChunkInfo, offset, end, budget int64) bool {
+	if in, ok := syncpkg.RangeIntentFrom(ctx); ok && in.ExactRead {
+		return false
+	}
+	return shouldPrefetchWholeChunk(ci, offset, end, budget)
+}
+
 // shouldUseExactRangeRead 判断请求是否需向缓存层传精确区间标记：仅当「非整块预取路径」
 // 且请求跨度属于小范围（<半缓存窗口）时开启；整块预取/大范围顺序读不标记（仍可落窗口）。
 // span<=0 或 ≥ 半窗返回 false。
@@ -63,8 +74,12 @@ func shouldUseExactRangeRead(offset, end int64, prefetchWhole bool) bool {
 	return span > 0 && span < exactRangeReadMaxSpan
 }
 
-// rangeReadContext 为需段读的小范围请求加 cache.WithExactRangeRead 标记；大范围/整块预取透传原 ctx。
+// rangeReadContext 为需段读的小范围/请求级精确区间加 cache.WithExactRangeRead 标记；
+// 大范围/整块预取（且无 ExactRead intent）透传原 ctx。
 func rangeReadContext(ctx context.Context, offset, end int64, prefetchWhole bool) context.Context {
+	if in, ok := syncpkg.RangeIntentFrom(ctx); ok && in.ExactRead {
+		return cachepkg.WithExactRangeRead(ctx)
+	}
 	if shouldUseExactRangeRead(offset, end, prefetchWhole) {
 		return cachepkg.WithExactRangeRead(ctx)
 	}

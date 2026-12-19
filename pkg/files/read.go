@@ -368,7 +368,7 @@ func (s *Service) Download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	of, err := s.OpenPath(r.Context(), dp)
+	of, err := s.OpenPath(s.downloadRangeContextForRequest(r, dp), dp)
 	if err != nil {
 		if he := asHTTPError(err); he != nil {
 			s.sendJSON(w, UploadResponse{Success: false, Message: he.Message}, he.Status)

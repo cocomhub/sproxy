@@ -663,6 +663,13 @@ fail-closed；两口令不得合置一处。实现见 `pkg/volume/secrets/passph
     小 Range/seek 不直接拉 4MiB）；`/download/chunk` 由 `WithChunkReadLength` 按 `min(length,4MiB)`
     选窗；`SkipChunkAhead` 同时跳过 Range 尾部半块回读补验（底层 secretdata 逐 blocklet GCM/窗口
     checksum 已覆盖），避免 `VerifyReadSeeker` 为补验把 64KiB Range 扩成整块回读；
+  - **请求级 RangeIntent（2026-12-19 扩展）**：`/download` 单区间 Range 解析为 `sync.RangeIntent`
+    （显式闭区间/后缀/开放区间；多区间/If-Range/transform 不注入）。`RangeSeeker` 把窗口裁剪到
+    请求终点（1MiB 请求窗口 = 256K+512K+256K，不越界多读）；外部源对**孤立 ≤4MiB 单区间**归一化
+    `ExactRead`：secretdata 禁止整块预取/整块内存缓存，CachedFS miss 直读请求区间不建 Part。
+    顺序相邻请求（`offset==上次 end`、间隔 ≤30s，第 2 段起）提升 `PromoteCache`：解除精确读，
+    允许 CFS Part 回填（视频 256KiB 步进顺序播放能复用 4MiB 窗口），非相邻跳转/过期/TTL 重置；
+    追踪器仅进程内、有界 512 键，不持久化、不影响正确性。
   - 仅**未实现 `RangeReader` 的底层**才回退「整块下载 + 段内定位」。块内 blocklet 索引内建；`OpenRead`
     的可 seek 句柄经 `sync.RangeSeeker`（4MiB 窗口、跨窗续读）复用**同一**原语，无第二套实现。
 - **流式写覆盖边界**：可 seek 源（multipart 上传 / `*os.File` / 转存本地产物 / sync / 备份恢复 /

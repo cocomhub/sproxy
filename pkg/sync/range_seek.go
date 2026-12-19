@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 // RangeSeeker 把「可选 RangeReader + 已知 size」适配为 io.ReadSeeker，供
@@ -44,6 +45,9 @@ type RangeSeeker struct {
 	initialWindow int64
 	maxWindow     int64
 	adaptive      bool
+	// readEnd 是 RangeIntent 声明的请求区间独占终点（>0 生效）：窗口/EOF 均裁剪到
+	// 该位置，避免为 1MiB 等中等 Range 多读窗口外字节或越过请求终点继续续读。
+	readEnd int64
 
 	rc    io.ReadCloser // 当前区间流；nil = 未打开
 	rcEnd int64         // 当前区间流的逻辑终点（rc 读到此处即段末）
@@ -125,15 +129,42 @@ func newRangeSeekerWithWindows(ctx context.Context, fs FS, rel string, size, ini
 		initialWindow: initialWindow,
 		maxWindow:     maxWindow,
 		adaptive:      adaptive,
+		readEnd:       rangeIntentReadEnd(ctx),
 	}
 	rs.openRange = func(off int64) (io.ReadCloser, error) {
 		if off < 0 || off > rs.size {
 			return nil, fmt.Errorf("sync: RangeSeeker 区间偏移 %d 越出 [0,%d]", off, rs.size)
 		}
-		want := min(rs.size-off, rs.window)
+		want := clampRangeWant(min(rs.size-off, rs.window), off, rs.readEnd)
+		if want <= 0 {
+			return EmptyRangeReader(), nil
+		}
 		return rr.OpenRangeRead(ctx, rel, off, want)
 	}
 	return rs, nil
+}
+
+// rangeIntentReadEnd 从 ctx 的 RangeIntent 取请求独占终点（无/非法/后缀 ⇒ 0=不限制）。
+func rangeIntentReadEnd(ctx context.Context) int64 {
+	in, ok := RangeIntentFrom(ctx)
+	if !ok || in.Offset < 0 || in.Length <= 0 || in.Offset > math.MaxInt64-in.Length {
+		return 0
+	}
+	return in.Offset + in.Length
+}
+
+// clampRangeWant 把窗口裁剪到请求区间终点（readEnd<=0 表示不限制）。
+func clampRangeWant(want, off, readEnd int64) int64 {
+	if readEnd <= 0 {
+		return want
+	}
+	if off >= readEnd {
+		return 0
+	}
+	if rem := readEnd - off; rem < want {
+		return rem
+	}
+	return want
 }
 
 // externalRangeWindow 是外部/网盘卷的 RangeSeeker 窗口（2026-10-21）：
@@ -142,11 +173,8 @@ const externalRangeWindow = 256 << 10
 
 // Read 从当前 offset 读入 p。窗口流耗尽时重开 [off, off+window) 的 RangeRead 续读。
 func (s *RangeSeeker) Read(p []byte) (int, error) {
-	if s.off >= s.size {
-		if s.rc != nil {
-			s.rc.Close()
-			s.rc = nil
-		}
+	if s.off >= s.size || (s.readEnd > 0 && s.off >= s.readEnd) {
+		s.closeRC()
 		return 0, io.EOF
 	}
 	if s.rc == nil {
@@ -156,16 +184,37 @@ func (s *RangeSeeker) Read(p []byte) (int, error) {
 	}
 	n, err := s.rc.Read(p)
 	s.off += int64(n)
-	if errors.Is(err, io.EOF) && s.rcEnd < s.size {
-		// 窗口流读完但文件未耗尽：关旧段、自适应窗口翻倍、重开下一窗口续读。
-		s.rc.Close()
-		s.rc = nil
+	if !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	return s.handleWindowEOF(n)
+}
+
+// handleWindowEOF 处理底层段流 EOF：到请求/窗口末则续读，到请求终点则结束。
+func (s *RangeSeeker) handleWindowEOF(n int) (int, error) {
+	if s.readEnd > 0 && s.off >= s.readEnd {
+		s.closeRC()
+		if n > 0 {
+			return n, nil
+		}
+		return 0, io.EOF
+	}
+	if s.rcEnd < s.size {
+		s.closeRC()
 		if s.adaptive {
 			s.growWindow()
 		}
 		return n, nil
 	}
-	return n, err
+	return n, io.EOF
+}
+
+// closeRC 关闭并清空当前段流（幂等）。
+func (s *RangeSeeker) closeRC() {
+	if s.rc != nil {
+		s.rc.Close()
+		s.rc = nil
+	}
 }
 
 // Seek 实现 io.Seeker：SeekEnd 返回 size（廉价，不真 seek）；SeekStart 设置偏移，
@@ -228,7 +277,7 @@ func (s *RangeSeeker) Close() error {
 // open 重开 [off, min(size, off+window)) 的 RangeRead 窗口流（评审 C1：窗口上界
 // 限制单次物化，激活 Read 段末续读分支）。
 func (s *RangeSeeker) open() error {
-	if s.off >= s.size {
+	if s.off >= s.size || (s.readEnd > 0 && s.off >= s.readEnd) {
 		return io.EOF
 	}
 	rc, err := s.openRange(s.off)
@@ -236,8 +285,8 @@ func (s *RangeSeeker) open() error {
 		return fmt.Errorf("sync: RangeSeeker 打开区间 [%d,%d) 失败: %w", s.off, s.off+s.window, err)
 	}
 	s.rc = rc
-	end := min(s.off+s.window, s.size)
-	s.rcEnd = end
+	want := clampRangeWant(min(s.size-s.off, s.window), s.off, s.readEnd)
+	s.rcEnd = s.off + want
 	return nil
 }
 

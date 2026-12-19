@@ -8,11 +8,70 @@ package httpx
 // 为什么需要（2026-12-05 收敛）：`pkg/files`（HTTP 下载）与 `pkg/server/s3`（S3 GET）
 // 各写了一份逐字相同的 `singleRangeEnd` + `armVerify`。两处必须**逐字一致**——它们决定
 // 「Close 时补不补验尾部半块」，一旦分叉，同一文件的校验行为会随入口而变。
+//
+// 2026-12-19：新增 `SingleRange`/`ParseSingleRangeHeader` 作为跨度解析唯一实现，供下载
+// 路径的请求级 Range 提示（窗口裁剪/精确读/顺序提升）与 `SingleRangeEnd` 共用。
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
+
+// SingleRange 是单区间 `bytes=` 头的跨度表示：
+//   - 显式闭区间 `bytes=start-end`：Start=start、End=end、Length=end-start+1；
+//   - 开放区间 `bytes=start-`：Start=start、End=-1、Length=0（长度未知）；
+//   - 后缀区间 `bytes=-N`：Start=-1、End=-1、Length=N（起点未知，终点为文件尾）。
+//
+// Length=0 表示长度未知（开放区间或 end 过大导致长度溢出 int64）；调用方不可据此
+// 把请求当成小范围（除非按文件大小补全后长度已知）。
+type SingleRange struct {
+	Start  int64
+	End    int64
+	Length int64
+}
+
+// ParseSingleRangeHeader 解析**单区间** `bytes=` Range 头。
+// 多区间、非 bytes 单位、非法/反向/负值、空头一律 ok=false（不猜测、不影响原请求语义）。
+func ParseSingleRangeHeader(header string) (SingleRange, bool) {
+	raw, hasPrefix := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
+	if !hasPrefix || strings.Contains(raw, ",") {
+		return SingleRange{}, false
+	}
+	startS, endS, hasDash := strings.Cut(raw, "-")
+	if !hasDash {
+		return SingleRange{}, false
+	}
+	startS = strings.TrimSpace(startS)
+	endS = strings.TrimSpace(endS)
+	if startS == "" {
+		// 后缀区间：bytes=-N（N>0）。
+		if endS == "" {
+			return SingleRange{}, false
+		}
+		n, err := strconv.ParseInt(endS, 10, 64)
+		if err != nil || n <= 0 {
+			return SingleRange{}, false
+		}
+		return SingleRange{Start: -1, End: -1, Length: n}, true
+	}
+	start, err := strconv.ParseInt(startS, 10, 64)
+	if err != nil || start < 0 {
+		return SingleRange{}, false
+	}
+	if endS == "" {
+		return SingleRange{Start: start, End: -1, Length: 0}, true
+	}
+	end, err := strconv.ParseInt(endS, 10, 64)
+	if err != nil || end < start {
+		return SingleRange{}, false
+	}
+	length := int64(0)
+	if end-start < math.MaxInt64 {
+		length = end - start + 1
+	}
+	return SingleRange{Start: start, End: end, Length: length}, true
+}
 
 // RangeExpectEndSetter 是「可声明本次下发独占结束偏移」的读流能力。
 //
@@ -28,29 +87,17 @@ type RangeExpectEndSetter interface{ SetExpectedEnd(end int64) }
 // `bytes=-N` 之所以不返回区间：它的结束恒为文件尾，EOF 路径已经覆盖，重复声明反而
 // 会让校验流对「少读」失去判据。
 func SingleRangeEnd(header string, size int64) (end int64, ok bool) {
-	raw, hasPrefix := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
-	if !hasPrefix || strings.Contains(raw, ",") || size <= 0 {
+	if size <= 0 {
 		return 0, false
 	}
-	startS, endS, hasDash := strings.Cut(raw, "-")
-	if !hasDash || strings.TrimSpace(startS) == "" {
+	span, ok := ParseSingleRangeHeader(header)
+	if !ok || span.Start < 0 || span.Start >= size {
 		return 0, false
 	}
-	start, serr := strconv.ParseInt(strings.TrimSpace(startS), 10, 64)
-	if serr != nil || start < 0 || start >= size {
-		return 0, false
-	}
-	if strings.TrimSpace(endS) == "" {
+	if span.End < 0 || span.End >= size-1 {
 		return size, true
 	}
-	end, eerr := strconv.ParseInt(strings.TrimSpace(endS), 10, 64)
-	if eerr != nil || end < start {
-		return 0, false
-	}
-	if end >= size-1 {
-		return size, true
-	}
-	return end + 1, true
+	return span.End + 1, true
 }
 
 // ArmExpectedEnd 在 `f` 支持 RangeExpectEndSetter 且请求是单区间 Range 时，声明独占结束偏移。

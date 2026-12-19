@@ -13,7 +13,11 @@
 // 窗口级加载语义），默认行为不变。
 package cache
 
-import "context"
+import (
+	"context"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+)
 
 type exactRangeReadKey struct{}
 
@@ -37,9 +41,16 @@ func exactRangeReadRequested(ctx context.Context) bool {
 
 // applyExactRangeDecision 在策略允许缓存（ActionCache）时把精确区间标记映射为 PartWhole：
 // 既有整文件/Part 条目命中不变，未命中直读请求区间且不新建 Part。
+// 请求级 RangeIntent.ExactRead（单次孤立小范围 HTTP Range）与显式 WithExactRangeRead
+// 同口径；顺序提升后的 RequestIntent（PromoteCache）不标记，可正常回填窗口。
 func applyExactRangeDecision(ctx context.Context, d Decision) Decision {
-	if exactRangeReadRequested(ctx) && d.Action == ActionCache {
+	if (exactRangeReadRequested(ctx) || rangeIntentExact(ctx)) && d.Action == ActionCache {
 		d.Part = PartWhole
 	}
 	return d
+}
+
+func rangeIntentExact(ctx context.Context) bool {
+	in, ok := syncpkg.RangeIntentFrom(ctx)
+	return ok && in.ExactRead
 }

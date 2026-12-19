@@ -712,6 +712,9 @@ type Service struct {
 	tagCache   map[string]tagReadCacheEntry
 	// metaInfoMiss 是外部卷 meta 404 的 2s 负缓存（避免反复扫全部卷）。
 	metaInfoMiss map[string]metaMissEntry
+	// rangeSeq 识别 /download 的连续小 Range 请求（提升缓存回填）；惰性初始化，
+	// 仅服务优化决策（不持久化、不影响正确性）。
+	rangeSeq rangeSequenceTracker
 }
 
 // SetVectorTopKDefault 注入语义搜索的默认返回条数（配置 `notify.ai_search.topk`）。
