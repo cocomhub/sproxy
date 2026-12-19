@@ -19,8 +19,8 @@ import (
 )
 
 // TestWriteTargetError_ZeroByteUnsupportedIs400 锁定「卷能力限制 ≠ 服务器故障」：
-// secretdata/加密卷要求 size>0，0 字节上传被拒时此前映射为 **500「保存文件失败」**
-// （真机 2026-12-11：用户与运维都无从判断）⇒ 必须 400 + 明确原因。
+// 任何后端返回 `syncpkg.ErrUnsupported`（能力边界，如某卷/旧后端不支持的操作）时必须映射为
+// 400 + 明确原因，不能落成 500「保存文件失败」（历史 2026-12-11 真机教训：用户与运维无从判断）。
 //
 // 注：**本地卷仍支持 0 字节上传 200**（既有 E2E 契约 `TestE2E_Upload_EmptyFile`），不要拒绝。
 func TestWriteTargetError_ZeroByteUnsupportedIs400(t *testing.T) {
@@ -44,11 +44,8 @@ func TestWriteTargetError_ZeroByteUnsupportedIs400(t *testing.T) {
 }
 
 // TestExternalWrite_UnsupportedIs400 锁定**外部卷写路径**的错误映射：
-// `a.route.Sink.WriteFile` 返回 `syncpkg.ErrUnsupported`（如 secretdata 不支持 0 字节）
-// 时必须 400 + 明确原因，而不是 500「保存文件失败」。
-//
-// 真机 2026-12-11：`vaultlocal`（secretdata）上传 0 字节 ⇒ 500，日志里才看得到
-// 「该卷不支持零字节文件」——说明映射漏在这条路径（writeTargetError 只覆盖另一条）。
+// `a.route.Sink.WriteFile` 返回 `syncpkg.ErrUnsupported`（卷能力边界）时必须 400 + 明确原因，
+// 而不是 500「保存文件失败」（历史 2026-12-11：该映射漏在外部卷路径）。
 func TestExternalWrite_UnsupportedIs400(t *testing.T) {
 	t.Parallel()
 	he := unsupportedOnVolumeHTTPError(fmt.Errorf("secretdata: 该卷不支持零字节文件: %w", syncpkg.ErrUnsupported))
@@ -88,7 +85,7 @@ func externalWriteFailCases() []struct {
 		werr error
 		want int
 	}{
-		// 卷能力边界（secretdata 不支持 0 字节）⇒ 400：客户端可改内容/换卷，不是服务端故障。
+		// 卷能力边界（后端返回 syncpkg.ErrUnsupported）⇒ 400：客户端可改内容/换卷，不是服务端故障。
 		{"能力边界_400", fmt.Errorf("secretdata: 该卷不支持零字节文件: %w", syncpkg.ErrUnsupported), http.StatusBadRequest},
 		// 后端不可达（网盘/WebDAV 连不上/超时）⇒ 502：可重试，且与「磁盘写坏」区分为两类。
 		{"后端不可达_502", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, http.StatusBadGateway},

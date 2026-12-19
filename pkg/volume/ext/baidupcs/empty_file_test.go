@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // zeroCapableAdapter 在 fakeStorageAdapter 之上补齐可选「空文件创建能力」，
@@ -205,7 +207,30 @@ func TestBinaryAdapter_UploadZeroByte_UsesCreatorOrUnsupported(t *testing.T) {
 	baNoFB := newBinaryAdapter(AdapterConfig{Logger: testLogger()})
 	baNoFB.run = func(context.Context, ...string) (bool, error) { return false, errors.New("no") }
 	err := baNoFB.Upload(t.Context(), empty, "/root/empty.bin", true)
-	if !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("binary-only 空文件应 ErrUnsupported，got %v", err)
+	if !errors.Is(err, ErrUnsupported) || !errors.Is(err, syncpkg.ErrUnsupported) {
+		t.Fatalf("binary-only 空文件应同时为 baidupcs/sync ErrUnsupported（上层映射 400），got %v", err)
+	}
+}
+
+// TestStorage_PutDeferredZeroByte_VerifyMany 锁定 0 字节文件的延迟批量校验路径：
+// PutDeferred 只写不检 → VerifyMany 按文件级 md5 判定 OK 且 MD5Converged=true。
+func TestStorage_PutDeferredZeroByte_VerifyMany(t *testing.T) {
+	t.Parallel()
+	ad := newZeroCapableAdapter()
+	s := newTestStorage(t, ad)
+	ctx := t.Context()
+	local := filepath.Join(t.TempDir(), "empty.bin")
+	if err := os.WriteFile(local, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutDeferred(ctx, "dir/empty.bin", local, 0, &PutHints{DeferVerify: true}); err != nil {
+		t.Fatalf("PutDeferred 0B: %v", err)
+	}
+	if ad.createCalls.Load() != 1 || ad.uploadCalls.Load() != 0 {
+		t.Fatalf("PutDeferred 0B 应走 CreateEmpty: create=%d upload=%d", ad.createCalls.Load(), ad.uploadCalls.Load())
+	}
+	results := s.VerifyMany(ctx, []syncpkg.VerifyItem{{Key: "dir/empty.bin", Size: 0, MD5: emptyContentMD5}})
+	if len(results) != 1 || results[0].State != syncpkg.VerifyOK || !results[0].MD5Converged {
+		t.Fatalf("VerifyMany 0B 应 OK/MD5Converged: %+v", results)
 	}
 }
