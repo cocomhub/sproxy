@@ -29,26 +29,80 @@ func TestRangeSequenceTracker_PromoteSequential(t *testing.T) {
 	t.Parallel()
 	tr := &rangeSequenceTracker{}
 	now := time.Unix(1000, 0)
-	if tr.observe("k", 0, 1024, now) {
+	const step = int64(256 << 10)
+	if tr.observe("k", 0, step, now) {
 		t.Fatal("首个区间不得直接 promote")
 	}
-	if !tr.observe("k", 1024, 2048, now.Add(time.Second)) {
-		t.Fatal("相邻第二段应 promote")
+	if !tr.observe("k", step, 2*step, now.Add(time.Second)) {
+		t.Fatal("相邻第二段（累计 512KiB）应 promote")
 	}
-	if !tr.observe("k", 2048, 3072, now.Add(2*time.Second)) {
+	if !tr.observe("k", 2*step, 3*step, now.Add(2*time.Second)) {
 		t.Fatal("连续相邻第三段应持续 promote")
 	}
-	if tr.observe("k", 5000, 6000, now.Add(3*time.Second)) {
+	jump := int64(5 << 20)
+	if tr.observe("k", jump, jump+step, now.Add(3*time.Second)) {
 		t.Fatal("非相邻跳转应重置（不 promote）")
 	}
-	if !tr.observe("k", 6000, 7000, now.Add(4*time.Second)) {
+	if !tr.observe("k", jump+step, jump+2*step, now.Add(4*time.Second)) {
 		t.Fatal("跳转后的相邻段应重新 promote")
 	}
-	if tr.observe("k", 7000, 8000, now.Add(4*time.Second+rangeSequenceTTL+time.Second)) {
+	if tr.observe("k", jump+2*step, jump+3*step, now.Add(4*time.Second+rangeSequenceTTL+time.Second)) {
 		t.Fatal("TTL 过期后的相邻段应重置（不 promote）")
 	}
-	if tr.observe("other", 1024, 2048, now.Add(5*time.Second)) {
+	if tr.observe("other", step, 2*step, now.Add(5*time.Second)) {
 		t.Fatal("不同 key 不应互相 promote")
+	}
+}
+
+func TestRangeSequenceTracker_SmallAdjacentNeedsCumulativeSpan(t *testing.T) {
+	t.Parallel()
+	tr := &rangeSequenceTracker{}
+	now := time.Unix(1100, 0)
+	const step = int64(64 << 10)
+	for i := range 9 {
+		promote := tr.observe("k", int64(i)*step, int64(i+1)*step, now.Add(time.Duration(i)*time.Second))
+		if i < 7 && promote {
+			t.Fatalf("第 %d 段累计 %d 字节 <512KiB 不得 promote", i+1, int64(i+1)*step)
+		}
+		if i >= 7 && !promote {
+			t.Fatalf("第 %d 段累计 %d 字节应 promote", i+1, int64(i+1)*step)
+		}
+	}
+}
+
+func TestRangeSequenceTracker_InterleavedStreams(t *testing.T) {
+	t.Parallel()
+	tr := &rangeSequenceTracker{}
+	now := time.Unix(1200, 0)
+	const step = int64(256 << 10)
+	a, b := int64(0), int64(8<<20)
+	if tr.observe("k", a, a+step, now) {
+		t.Fatal("流 A 首段不得 promote")
+	}
+	if tr.observe("k", b, b+step, now.Add(time.Second)) {
+		t.Fatal("流 B 首段不得 promote")
+	}
+	if !tr.observe("k", a+step, a+2*step, now.Add(2*time.Second)) {
+		t.Fatal("交错后流 A 第二段应 promote（不得被 B 覆盖重置）")
+	}
+	if !tr.observe("k", b+step, b+2*step, now.Add(3*time.Second)) {
+		t.Fatal("交错后流 B 第二段应 promote（不得被 A 覆盖重置）")
+	}
+}
+
+func TestRangeSequenceTracker_TracksBounded(t *testing.T) {
+	t.Parallel()
+	tr := &rangeSequenceTracker{}
+	now := time.Unix(1300, 0)
+	for i := range rangeSequenceMaxTracks + 3 {
+		start := int64(i) << 30
+		tr.observe("k", start, start+1, now.Add(time.Duration(i)*time.Second))
+	}
+	tr.mu.Lock()
+	n := len(tr.entries["k"].tracks)
+	tr.mu.Unlock()
+	if n > rangeSequenceMaxTracks {
+		t.Fatalf("每文件轨道上限失守: %d > %d", n, rangeSequenceMaxTracks)
 	}
 }
 
@@ -84,13 +138,13 @@ func TestDownloadRangeContext(t *testing.T) {
 		return syncpkg.RangeIntentFrom(ctx)
 	}
 
-	first, ok := intentOf(newReq(http.MethodGet, "/download?filename=f.bin", "bytes=0-1023"))
-	if !ok || first.Offset != 0 || first.Length != 1024 || first.PromoteCache {
-		t.Fatalf("首段 intent=%+v ok=%v，应为 offset=0 len=1024 promote=false", first, ok)
+	first, ok := intentOf(newReq(http.MethodGet, "/download?filename=f.bin", "bytes=0-262143"))
+	if !ok || first.Offset != 0 || first.Length != 262144 || first.PromoteCache {
+		t.Fatalf("首段 intent=%+v ok=%v，应为 offset=0 len=262144 promote=false", first, ok)
 	}
 	now = now.Add(time.Second)
-	second, ok := intentOf(newReq(http.MethodGet, "/download?filename=f.bin", "bytes=1024-2047"))
-	if !ok || second.Offset != 1024 || second.Length != 1024 || !second.PromoteCache {
+	second, ok := intentOf(newReq(http.MethodGet, "/download?filename=f.bin", "bytes=262144-524287"))
+	if !ok || second.Offset != 262144 || second.Length != 262144 || !second.PromoteCache {
 		t.Fatalf("相邻第二段 intent=%+v ok=%v，应为 promote=true", second, ok)
 	}
 

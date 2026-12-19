@@ -23,42 +23,98 @@ const (
 	rangeSequenceTTL = 30 * time.Second
 	// rangeSequenceMaxEntries 限制追踪器条目上限（有界内存，避免长期运行累积文件键）。
 	rangeSequenceMaxEntries = 512
-	// rangeSequencePromoteAfter 是提升为顺序缓存所需的最少连续相邻请求数（第 2 段即提升）。
+	// rangeSequenceMaxTracks 限制每个文件保留的并发顺序流（交错读者互不覆盖）。
+	rangeSequenceMaxTracks = 4
+	// rangeSequencePromoteAfter 是提升为顺序缓存所需的最少连续相邻请求数（第 2 段）。
 	rangeSequencePromoteAfter = 2
+	// rangeSequencePromoteMinBytes 是提升所需的最小连续累计字节：避免 64KiB 等极小相邻两段
+	// 立刻触发 4–8MiB 缓存回填造成共享池污染；256KiB 两段（512KiB）即达到提升门槛。
+	rangeSequencePromoteMinBytes = 512 << 10
 )
 
-type rangeSequenceEntry struct {
+// rangeSequenceTrack 是一条连续顺序访问流：start 固定为首段起点，end 随相邻段推进；
+// count 封顶在提升阈值（防止计数溢出/无意义增长）。
+type rangeSequenceTrack struct {
+	start int64
 	end   int64
-	at    time.Time
 	count int
+	at    time.Time
 }
 
-// rangeSequenceTracker 记录每个文件的最近一次单区间结束位置，识别相邻顺序小请求。
+// rangeSequenceEntry 是单个文件键下的最近并发顺序流集合（有界条数）。
+type rangeSequenceEntry struct {
+	tracks []rangeSequenceTrack
+	at     time.Time
+}
+
+// rangeSequenceTracker 记录每个文件的最近顺序访问流，识别相邻顺序小请求。
 // 仅服务当前进程内 `/download` 优化决策，不持久化、不影响正确性；零值可用。
 type rangeSequenceTracker struct {
 	mu      sync.Mutex
 	entries map[string]rangeSequenceEntry
 }
 
-// observe 记录一次单区间访问并返回本次是否应允许缓存回填（连续相邻达到阈值）。
+func freshRangeAt(at, now time.Time) bool {
+	dt := now.Sub(at)
+	return dt >= 0 && dt <= rangeSequenceTTL
+}
+
+// observe 记录一次单区间访问并返回本次是否应允许缓存回填：
+// 仅当本次与某条新鲜顺序流相邻，且该流连续请求数 ≥2、累计跨度 ≥512KiB 时提升。
 func (t *rangeSequenceTracker) observe(key string, start, end int64, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.entries == nil {
 		t.entries = make(map[string]rangeSequenceEntry)
 	}
-	count := 1
-	if prev, ok := t.entries[key]; ok && prev.end == start && now.Sub(prev.at) >= 0 && now.Sub(prev.at) <= rangeSequenceTTL {
-		count = min(prev.count+1, rangeSequencePromoteAfter)
+	entry := t.entries[key]
+	promoted := false
+	matched := false
+	for i := range entry.tracks {
+		tr := &entry.tracks[i]
+		if tr.end != start || !freshRangeAt(tr.at, now) {
+			continue
+		}
+		tr.end = end
+		tr.count = min(tr.count+1, rangeSequencePromoteAfter)
+		tr.at = now
+		promoted = tr.count >= rangeSequencePromoteAfter && end-tr.start >= rangeSequencePromoteMinBytes
+		matched = true
+		break
 	}
-	t.entries[key] = rangeSequenceEntry{end: end, at: now, count: count}
+	if !matched {
+		entry.tracks = append(entry.tracks, rangeSequenceTrack{start: start, end: end, count: 1, at: now})
+	}
+	entry.tracks = pruneRangeTracks(entry.tracks, now)
+	entry.at = now
+	t.entries[key] = entry
 	if len(t.entries) > rangeSequenceMaxEntries {
 		t.pruneLocked(now)
 	}
-	return count >= rangeSequencePromoteAfter
+	return promoted
 }
 
-// pruneLocked 先清过期条目，仍超限时逐出最旧条目（上限有界，避免 map 无界增长）。
+// pruneRangeTracks 清理过期轨道并保留最新 rangeSequenceMaxTracks 条（默认路径仅过期清理）。
+func pruneRangeTracks(tracks []rangeSequenceTrack, now time.Time) []rangeSequenceTrack {
+	out := tracks[:0]
+	for _, tr := range tracks {
+		if freshRangeAt(tr.at, now) {
+			out = append(out, tr)
+		}
+	}
+	for len(out) > rangeSequenceMaxTracks {
+		oldest := 0
+		for i := 1; i < len(out); i++ {
+			if out[i].at.Before(out[oldest].at) {
+				oldest = i
+			}
+		}
+		out = append(out[:oldest], out[oldest+1:]...)
+	}
+	return out
+}
+
+// pruneLocked 先清过期文件条目，仍超限时逐出最旧条目（上限有界，避免 map 无界增长）。
 func (t *rangeSequenceTracker) pruneLocked(now time.Time) {
 	for k, v := range t.entries {
 		if now.Sub(v.at) > rangeSequenceTTL {
