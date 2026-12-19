@@ -11,6 +11,7 @@ package e2e
 // 判据：真实入口 + route mock —— `error` 必须显示「失败」且带 `pill-bad`（红色）。
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mxschmitt/playwright-go"
@@ -212,6 +213,63 @@ func TestAuditUploadSummary_ShowsTotalAndFirstPassConverged(t *testing.T) {
 	}
 	if s, ok := cellOverflow.(string); ok && s != "" {
 		t.Fatalf("430px 窄屏操作列容不下按钮+padding: %s", s)
+	}
+}
+
+const e2eAuditZeroBlobBody = `{"events":[
+ {"ts":"2026-12-19T05:00:00+08:00","action":"upload","actor":"alice","volume":"mydisk","object":"zero.bin","result":"success","detail":"volume=mydisk sink=true","step":"upload","dur_ms":1000,"bytes":0,"meta":{"upload_trace":{"version":1,"mode":"simple","status":"completed","total_ms":1000,"bytes":0,"phases":[{"name":"ingest","start_ms":0,"dur_ms":0,"bytes":0},{"name":"write","start_ms":0,"dur_ms":900,"bytes":0}],"md5":{"status":"converged","total_files":1,"converged_files":1,"first_pass_converged":true,"total_blobs":0,"converged_blobs":0,"pending_blobs":0}}}}],
+ "total":1,"partial":false,
+ "upload_summary":{"total_files":1,"converged_files":1,"first_pass_converged_files":1,"pending_files":0,"total_blobs":0,"converged_blobs":0,"pending_blobs":0,"untracked_files":0}}`
+
+// TestAuditUploadZeroBlobDisplay_NoZeroSlashZero 锁定无数据分块文件（0B/raw）：
+// 不得呈现「0 / 0 blob」/「blob 0/0」误导文案，KPI/行/展开面板统一显示无数据分块。
+func TestAuditUploadZeroBlobDisplay_NoZeroSlashZero(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	cacheE2EJSONRoute(t, page, "**/api/audit*", e2eAuditZeroBlobBody)
+	href := baseURL + "/ui/v2/#/system/audit?action=upload"
+	if _, err := page.Goto(href, playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("导航 %s: %v", href, err)
+	}
+	if err := waitLoc(page, "#v2-au-upload-body tr.au-row", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("上传记录行未渲染: %v", err)
+	}
+	for _, check := range []struct{ sel, want string }{
+		{"#v2-au-kpi-blobs", "—"},
+		{"#v2-au-kpi-blobs-sub", "无数据分块（文件级校验）"},
+	} {
+		waitTextVisible(t, page, check.sel, check.want, 8000)
+	}
+	if n, err := page.Locator("#v2-au-kpi-blobbar > *").Count(); err != nil || n != 0 {
+		t.Fatalf("无数据分块时汇总条应无分段，实际 %d err=%v", n, err)
+	}
+	rowText, rowErr := page.Locator("#v2-au-upload-body tr.au-row").First().InnerText()
+	if rowErr != nil {
+		t.Fatalf("读取行: %v", rowErr)
+	}
+	if !strings.Contains(rowText, "无数据分块") {
+		t.Fatalf("行收起态应显示「无数据分块」: %q", rowText)
+	}
+	if strings.Contains(rowText, "blob 0/0") || strings.Contains(rowText, "0 / 0 blob") {
+		t.Fatalf("行不应出现 0/0 blob 文案: %q", rowText)
+	}
+	if err := page.Locator("#v2-au-upload-body tr.au-row").First().Locator("[data-au-toggle]").Click(); err != nil {
+		t.Fatalf("展开行: %v", err)
+	}
+	waitTextVisible(t, page, ".au-detail-row .au-md-big", "无数据分块（文件级校验）", 5000)
+	detailText, detailErr := page.Locator(".au-detail-row").First().InnerText()
+	if detailErr != nil {
+		t.Fatalf("读取展开详情: %v", detailErr)
+	}
+	if strings.Contains(detailText, "0 blob 已收敛") || strings.Contains(detailText, "blob 0/0") {
+		t.Fatalf("展开面板不应出现 0/0 blob 文案: %q", detailText)
+	}
+	if n, _ := page.Locator(".au-detail-row .au-blob-bar").Count(); n != 0 {
+		t.Fatalf("无数据分块时不应渲染空 blob 进度条，实际 %d", n)
 	}
 }
 

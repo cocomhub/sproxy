@@ -98,6 +98,14 @@
     return t;
   }
 
+  function blobCounts(md5) {
+    var m = md5 || {};
+    var total = Number(m.total_blobs) || 0;
+    var conv = Number(m.converged_blobs) || 0;
+    var pending = Number(m.pending_blobs) || 0;
+    return { total: total, conv: conv, pending: pending, hasBlob: total > 0 };
+  }
+
   function md5Kind(md5) {
     if (!md5 || typeof md5 !== 'object') { return 'legacy'; }
     if (md5.status === 'pending' || (Number(md5.pending_blobs) || 0) > 0) { return 'pending'; }
@@ -307,9 +315,7 @@
     var first = Number(s.first_pass_converged_files) || 0;
     var pending = Number(s.pending_files) || 0;
     var untracked = Number(s.untracked_files) || 0;
-    var blobs = Number(s.total_blobs) || 0;
-    var convBlobs = Number(s.converged_blobs) || 0;
-    var pendBlobs = Number(s.pending_blobs) || 0;
+    var b = blobCounts(s);
 
     setText('v2-au-kpi-total', total);
     setText('v2-au-kpi-total-sub', untracked > 0
@@ -319,20 +325,20 @@
     setText('v2-au-kpi-converged-den', tr('/ {{n}} 文件', { n: total }));
     setText('v2-au-kpi-converged-sub', tr('其中首次上传即收敛 {{n}}', { n: first }));
     setText('v2-au-kpi-pending', pending);
-    setText('v2-au-kpi-pending-sub', pendBlobs > 0
-      ? tr('{{n}} 个 blob 等待后台复查', { n: pendBlobs })
+    setText('v2-au-kpi-pending-sub', b.pending > 0
+      ? tr('{{n}} 个 blob 等待后台复查', { n: b.pending })
       : tr('无待收敛 blob'));
-    setText('v2-au-kpi-blobs', convBlobs);
-    setText('v2-au-kpi-blobs-den', tr('/ {{n}}', { n: blobs }));
-    setText('v2-au-kpi-blobs-sub', pendBlobs > 0
-      ? tr('待收敛 {{n}}', { n: pendBlobs })
-      : tr('全部 blob 已收敛'));
+    setText('v2-au-kpi-blobs', b.hasBlob ? b.conv : '—');
+    setText('v2-au-kpi-blobs-den', b.hasBlob ? tr('/ {{n}}', { n: b.total }) : '');
+    setText('v2-au-kpi-blobs-sub', b.pending > 0
+      ? tr('待收敛 {{n}}', { n: b.pending })
+      : (b.hasBlob ? tr('全部 blob 已收敛') : tr('无数据分块（文件级校验）')));
 
     var bar = node('v2-au-kpi-blobbar');
     if (bar) {
       clear(bar);
       bar.setAttribute('aria-hidden', 'true');
-      blobSegments(convBlobs, blobs, 16).forEach(function (ok) {
+      blobSegments(b.conv, b.total, 16).forEach(function (ok) {
         var seg = mk('span', 'au-blob-mini-seg ' + (ok ? 'au-blob-mini-ok' : 'au-blob-mini-miss'));
         bar.appendChild(seg);
       });
@@ -349,14 +355,12 @@
   function md5SubText(ev) {
     var t = uploadTrace(ev);
     if (!t) { return tr('无 trace'); }
-    var md5 = t.md5 || {};
-    var conv = Number(md5.converged_blobs) || 0;
-    var total = Number(md5.total_blobs) || 0;
-    var pending = Number(md5.pending_blobs) || 0;
-    if (pending > 0) {
-      return tr('blob {{conv}}/{{total}} · 待 {{pending}}', { conv: conv, total: total, pending: pending });
+    var b = blobCounts(t.md5);
+    if (!b.hasBlob) { return tr('无数据分块'); }
+    if (b.pending > 0) {
+      return tr('blob {{conv}}/{{total}} · 待 {{pending}}', { conv: b.conv, total: b.total, pending: b.pending });
     }
-    return tr('blob {{conv}}/{{total}}', { conv: conv, total: total });
+    return tr('blob {{conv}}/{{total}}', { conv: b.conv, total: b.total });
   }
 
   function miniBarInto(cell, trace) {
@@ -495,9 +499,7 @@
   function md5Panel(t, ev) {
     var md5 = t.md5 || {};
     var kind = md5Kind(md5);
-    var total = Number(md5.total_blobs) || 0;
-    var conv = Number(md5.converged_blobs) || 0;
-    var pending = Number(md5.pending_blobs) || 0;
+    var b = blobCounts(md5);
     var panel = mk('div', 'au-md-panel');
     var head = mk('div', 'au-md-head');
     head.appendChild(mk('b', '', tr('MD5 收敛')));
@@ -505,19 +507,26 @@
     panel.appendChild(head);
 
     var big = mk('div', 'au-md-big');
-    big.appendChild(mk('strong', 'au-md-big-num', String(conv)));
-    big.appendChild(mk('span', 'au-md-big-unit', tr('/ {{total}} blob 已收敛', { total: total })));
+    if (b.hasBlob) {
+      big.appendChild(mk('strong', 'au-md-big-num', String(b.conv)));
+      big.appendChild(mk('span', 'au-md-big-unit', tr('/ {{total}} blob 已收敛', { total: b.total })));
+    } else {
+      big.appendChild(mk('strong', 'au-md-big-num', '—'));
+      big.appendChild(mk('span', 'au-md-big-unit', tr('无数据分块（文件级校验）')));
+    }
     panel.appendChild(big);
 
-    var bar = mk('div', 'au-blob-bar');
-    bar.setAttribute('role', 'img');
-    bar.setAttribute('aria-label', tr('blob 已收敛 {{conv}} / {{total}}，待收敛 {{pending}}', {
-      conv: conv, total: total, pending: pending
-    }));
-    blobSegments(conv, total, 24).forEach(function (ok) {
-      bar.appendChild(mk('span', 'au-blob-seg ' + (ok ? 'au-blob-ok' : 'au-blob-miss')));
-    });
-    panel.appendChild(bar);
+    if (b.hasBlob) {
+      var bar = mk('div', 'au-blob-bar');
+      bar.setAttribute('role', 'img');
+      bar.setAttribute('aria-label', tr('blob 已收敛 {{conv}} / {{total}}，待收敛 {{pending}}', {
+        conv: b.conv, total: b.total, pending: b.pending
+      }));
+      blobSegments(b.conv, b.total, 24).forEach(function (ok) {
+        bar.appendChild(mk('span', 'au-blob-seg ' + (ok ? 'au-blob-ok' : 'au-blob-miss')));
+      });
+      panel.appendChild(bar);
+    }
 
     var kv = mk('dl', 'au-md-kv');
     function kvItem(label, value, cls) {
@@ -528,14 +537,14 @@
       (kind === 'first' || md5.first_pass_converged === true) ? 'au-md-ok' : '');
     kvItem(tr('文件级'), String(Number(md5.converged_files) || 0) + ' / ' + String(Number(md5.total_files) || 1),
       (Number(md5.converged_files) || 0) >= (Number(md5.total_files) || 1) ? 'au-md-ok' : '');
-    kvItem(tr('待收敛 blob'), String(pending), pending > 0 ? 'au-md-warn' : '');
+    kvItem(tr('待收敛 blob'), b.hasBlob ? String(b.pending) : '—', b.pending > 0 ? 'au-md-warn' : '');
     kvItem(tr('判定范围'), tr('上传完成快照'));
     panel.appendChild(kv);
 
     var hint;
     if (kind === 'pending') {
       hint = mk('div', 'au-md-hint au-md-hint-warn');
-      hint.appendChild(mk('span', '', tr('后台会自动复查并修复 {{n}} 个 blob；修复进度见 ', { n: pending }) + ' '));
+      hint.appendChild(mk('span', '', tr('后台会自动复查并修复 {{n}} 个 blob；修复进度见 ', { n: b.pending }) + ' '));
       var link = mk('a', '', tr('问题中心 →'));
       link.href = '#/system/issues?q=blob_md5_unconverged';
       hint.appendChild(link);
@@ -818,6 +827,7 @@
     PHASE_META: PHASE_META,
     fmtDur: fmtDur, fmtAxis: fmtAxis, fmtBytes: fmtBytes, fmtRate: fmtRate,
     effectiveVolume: effectiveVolume, uploadTrace: uploadTrace, md5Kind: md5Kind,
+    blobCounts: blobCounts, md5SubText: md5SubText,
     eventKind: eventKind, topPhases: topPhases, waterfallRows: waterfallRows,
     miniSegments: miniSegments, blobSegments: blobSegments, filterUploadEvents: filterUploadEvents,
     summarizeUploads: summarizeUploads,

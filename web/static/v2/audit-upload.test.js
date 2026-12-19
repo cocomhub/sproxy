@@ -113,6 +113,17 @@ test('summarizeUploads：与后端同口径去重/首次即收敛/旧记录单�
   assert.strictEqual(s.total_blobs, 4);
 });
 
+test('blobCounts/md5SubText：0 分块（空文件/无数据块）不得显示 0/0 blob', () => {
+  assert.deepStrictEqual(u.blobCounts({ total_blobs: 0 }), { total: 0, conv: 0, pending: 0, hasBlob: false });
+  assert.deepStrictEqual(u.blobCounts({ total_blobs: 3, converged_blobs: 2, pending_blobs: 1 }), { total: 3, conv: 2, pending: 1, hasBlob: true });
+  const zero = { meta: { upload_trace: { md5: { status: 'converged', total_blobs: 0, converged_blobs: 0, pending_blobs: 0 } } } };
+  assert.strictEqual(u.md5SubText(zero), '无数据分块');
+  const normal = { meta: { upload_trace: { md5: { total_blobs: 2, converged_blobs: 2, pending_blobs: 0 } } } };
+  assert.strictEqual(u.md5SubText(normal), 'blob 2/2');
+  const pending = { meta: { upload_trace: { md5: { total_blobs: 6, converged_blobs: 5, pending_blobs: 1 } } } };
+  assert.strictEqual(u.md5SubText(pending), 'blob 5/6 · 待 1');
+});
+
 test('blobSegments：分段上限避免大 blob 数渲染膨胀；无 blob 返回空', () => {
   assert.deepStrictEqual(u.blobSegments(0, 0, 8), []);
   assert.deepStrictEqual(u.blobSegments(2, 2, 8), [true, true]);
