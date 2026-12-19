@@ -5,6 +5,36 @@ package httpx
 
 import "testing"
 
+// TestNormalizeRangeHeaderForZeroSuffix 锁定：`bytes=-0` / 含零长度后缀的 Range 规范化为不可满足区间，
+// 避免 http.ServeContent 生成 206 空体且 Content-Range 起止倒置（end < start）。
+func TestNormalizeRangeHeaderForZeroSuffix(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		header string
+		size   int64
+		want   string
+	}{
+		{name: "zero suffix", header: "bytes=-0", size: 100, want: "bytes=100-"},
+		{name: "zero suffix with spaces", header: "bytes= -0", size: 100, want: "bytes=100-"},
+		{name: "zero suffix in multi", header: "bytes=0-9,-0", size: 100, want: "bytes=100-"},
+		{name: "zero suffix zero size", header: "bytes=-0", size: 0, want: "bytes=0-"},
+		{name: "nonzero suffix unchanged", header: "bytes=-1", size: 100, want: "bytes=-1"},
+		{name: "explicit zero unchanged", header: "bytes=0-0", size: 100, want: "bytes=0-0"},
+		{name: "multi unchanged", header: "bytes=0-9,20-29", size: 100, want: "bytes=0-9,20-29"},
+		{name: "empty unchanged", header: "", size: 100, want: ""},
+		{name: "invalid unchanged", header: "bytes=abc", size: 100, want: "bytes=abc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NormalizeRangeHeaderForSize(tc.header, tc.size); got != tc.want {
+				t.Fatalf("NormalizeRangeHeaderForSize(%q, %d) = %q, want %q", tc.header, tc.size, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestParseSingleRangeHeader 锁定单区间 Range 头的跨度解析：显式闭区间给出长度，
 // 开放区间/后缀给出未知端点哨兵，多区间/非法一律 ok=false（不做猜测）。
 func TestParseSingleRangeHeader(t *testing.T) {

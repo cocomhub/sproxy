@@ -149,6 +149,23 @@ func TestS3_RangeRequest_206And416(t *testing.T) {
 	}
 }
 
+// TestS3_ZeroSuffixRange_416 锁定 S3 GET 的 `Range: bytes=-0` 也是不可满足区间 ⇒ 416，
+// 不能返回 206 空体 + 起止倒置的 Content-Range。
+func TestS3_ZeroSuffixRange_416(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	if rec := f.do(http.MethodPut, "/s3/bucket/zs.bin", []byte("0123456789"), true); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT 应 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec := f.doWithHeader(http.MethodGet, "/s3/bucket/zs.bin", nil, true, "Range", "bytes=-0")
+	if rec.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("bytes=-0 应 416, got %d: cr=%q body=%q", rec.Code, rec.Header().Get("Content-Range"), rec.Body.String())
+	}
+	if cr := rec.Header().Get("Content-Range"); cr == "bytes 10-9/10" {
+		t.Fatalf("不得返回倒置 Content-Range: %q", cr)
+	}
+}
+
 // TestS3Head_ReportsLastModifiedAndETag HEAD 必须给出「同步判定所需的两个值」。
 //
 // 缺陷（2026-12-04 审计）：HEAD 此前只有 `Content-Length` ⇒ `rclone`/`aws s3 sync`

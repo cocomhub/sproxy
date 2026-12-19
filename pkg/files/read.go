@@ -421,6 +421,9 @@ func (s *Service) Download(w http.ResponseWriter, r *http.Request) {
 	// 读取错误，随后**主动中断连接**（对齐 s3_server.go 的 ErrAbortHandler）。
 	// Range 端点提示（第 10 轮评审 P1）：块边界对齐且不读到 EOF 的 Range 此前整段零校验，
 	// 现由 Close 收尾补验尾部半块（多区间/非法 Range → 不设提示，维持既有行为不误报）。
+	if norm := httpx.NormalizeRangeHeaderForSize(r.Header.Get("Range"), of.Info.Size()); norm != r.Header.Get("Range") {
+		r.Header.Set("Range", norm)
+	}
 	closeErrIsVerify := httpx.ArmExpectedEnd(of.File, r.Header.Get("Range"), of.Info.Size())
 	tracked := &firstErrReadSeeker{inner: seeker}
 	http.ServeContent(limited, r, of.Info.Name(), of.Info.ModTime(), tracked)
@@ -495,6 +498,11 @@ func (s *Service) serveVerifiedFallback(w http.ResponseWriter, r *http.Request, 
 	limited := limitResponseWriter(s.rt.bandwidthLimiter(), owner, cw)
 	start := time.Now()
 	tracked := &firstErrReadSeeker{inner: seeker}
+	if size, serr := seeker.Seek(0, io.SeekEnd); serr == nil {
+		if norm := httpx.NormalizeRangeHeaderForSize(r.Header.Get("Range"), size); norm != r.Header.Get("Range") {
+			r.Header.Set("Range", norm)
+		}
+	}
 	http.ServeContent(limited, r, name, modTime, tracked)
 	s.finishDownload(r, dp, start, cw, tracked, nil)
 }
