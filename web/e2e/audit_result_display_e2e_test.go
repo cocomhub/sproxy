@@ -186,12 +186,32 @@ func TestAuditUploadSummary_ShowsTotalAndFirstPassConverged(t *testing.T) {
 	if err := page.SetViewportSize(430, 900); err != nil {
 		t.Fatalf("设置窄屏: %v", err)
 	}
-	overflow, err := page.Evaluate(`() => document.documentElement.scrollWidth - document.documentElement.clientWidth`, nil)
+	overflow, err := page.Evaluate(`() => {
+		const de = document.documentElement;
+		const t = document.querySelector('.au-upload-table');
+		const doc = de.scrollWidth - de.clientWidth;
+		const table = t ? t.scrollWidth - t.clientWidth : 0;
+		return doc > 1 || table > 1 ? (doc + '/' + table) : '';
+	}`, nil)
 	if err != nil {
 		t.Fatalf("检查窄屏横向溢出: %v", err)
 	}
-	if n, _ := overflow.(int); n > 1 {
-		t.Fatalf("430px 窄屏出现横向溢出 %vpx", n)
+	if s, ok := overflow.(string); ok && s != "" {
+		t.Fatalf("430px 窄屏横向溢出 doc/table=%s（操作列宽度必须容下按钮+padding）", s)
+	}
+	cellOverflow, err := page.Evaluate(`() => {
+		const td = document.querySelector('#v2-au-upload-body tr.au-row td.au-col-act');
+		if (!td) return 'missing';
+		const btn = td.querySelector('button');
+		const cs = getComputedStyle(td);
+		const need = (btn ? btn.offsetWidth : 0) + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+		return td.clientWidth + 1 < need ? (td.clientWidth + ' < ' + need) : '';
+	}`, nil)
+	if err != nil {
+		t.Fatalf("检查操作列宽度: %v", err)
+	}
+	if s, ok := cellOverflow.(string); ok && s != "" {
+		t.Fatalf("430px 窄屏操作列容不下按钮+padding: %s", s)
 	}
 }
 
