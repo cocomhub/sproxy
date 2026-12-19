@@ -49,10 +49,7 @@ func (t *rangeSequenceTracker) observe(key string, start, end int64, now time.Ti
 	}
 	count := 1
 	if prev, ok := t.entries[key]; ok && prev.end == start && now.Sub(prev.at) >= 0 && now.Sub(prev.at) <= rangeSequenceTTL {
-		count = prev.count + 1
-		if count > rangeSequencePromoteAfter {
-			count = rangeSequencePromoteAfter
-		}
+		count = min(prev.count+1, rangeSequencePromoteAfter)
 	}
 	t.entries[key] = rangeSequenceEntry{end: end, at: now, count: count}
 	if len(t.entries) > rangeSequenceMaxEntries {

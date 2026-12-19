@@ -56,7 +56,7 @@ func TestRangeSequenceTracker_BoundedEntries(t *testing.T) {
 	t.Parallel()
 	tr := &rangeSequenceTracker{}
 	now := time.Unix(2000, 0)
-	for i := 0; i < rangeSequenceMaxEntries+100; i++ {
+	for i := range rangeSequenceMaxEntries + 100 {
 		tr.observe("k"+string(rune('a'+i%26))+"-"+time.Duration(i).String(), 0, 1, now.Add(time.Duration(i)*time.Millisecond))
 	}
 	tr.mu.Lock()
