@@ -17,6 +17,8 @@ import (
 
 	bdlib "github.com/qjfoidnh/BaiduPCS-Go/baidupcs"
 
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+
 	"github.com/cocomhub/sproxy/internal/textx"
 )
 
@@ -196,7 +198,9 @@ func (a *binaryAdapter) uploadZeroFileIfEmpty(ctx context.Context, localPath, ta
 	if c, ok := a.cfg.Fallback.(zeroByteCreator); ok {
 		return true, c.CreateEmpty(ctx, targetPath, overwrite)
 	}
-	return true, fmt.Errorf("baidupcs: 0 字节文件需要库会话（当前二进制无 BDUSS 兜底）: %w", ErrUnsupported)
+	// 同时包 syncpkg.ErrUnsupported：上层 writeTargetError 唯一收口据此映射 400
+	// （仅 baidupcs.ErrUnsupported 会被当普通后端错误 → 500，用户无法判断能力边界）。
+	return true, fmt.Errorf("baidupcs: 0 字节文件需要库会话（当前二进制无 BDUSS 兜底）: %w: %w", ErrUnsupported, syncpkg.ErrUnsupported)
 }
 
 // Download 二进制优先下载，失败（缺失/超时/非零退出）回退库。
