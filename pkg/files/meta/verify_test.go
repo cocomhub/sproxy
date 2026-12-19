@@ -282,6 +282,43 @@ func TestVerifyReadSeeker_AlignedRangeEndsMidChunk_CloseVerifies(t *testing.T) {
 	}
 }
 
+// TestVerifyReadSeeker_SkipChunkAheadSkipsPartialSeal 锁定 SkipChunkAhead 也跳过
+// Close 的尾部半块补验：Range 在块中结束时不再回读块尾到 chunk 末尾（否则 HTTP Range
+// 64KiB 会触发 ~6.6MB 整块下载并污染缓存窗口）。
+type countingReadSeeker struct {
+	*bytes.Reader
+	read int64
+}
+
+func (c *countingReadSeeker) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.read += int64(n)
+	return n, err
+}
+
+func TestVerifyReadSeeker_SkipChunkAheadSkipsPartialSeal(t *testing.T) {
+	t.Parallel()
+	content := bytes.Repeat([]byte("abcdefgh"), 256) // 2048B → 4 块 × 512B
+	fm := refFileMeta(t, content, 512)
+	cr := &countingReadSeeker{Reader: bytes.NewReader(content)}
+	v := VerifyReadSeekerWithOpts(cr, fm, VerifyOpts{SkipChunkAhead: true})
+	const start, end = int64(512), int64(612)
+	if _, serr := v.Seek(start, io.SeekStart); serr != nil {
+		t.Fatalf("seek: %v", serr)
+	}
+	buf := make([]byte, end-start)
+	if _, rerr := io.ReadFull(v, buf); rerr != nil {
+		t.Fatalf("读区间: %v", rerr)
+	}
+	v.(RangeVerifier).SetExpectedEnd(end)
+	if cerr := v.(io.Closer).Close(); cerr != nil {
+		t.Fatalf("Close: %v", cerr)
+	}
+	if cr.read != end-start {
+		t.Fatalf("SkipChunkAhead 下 Close 不得回读块尾补验：读取字节=%d，期望=%d", cr.read, end-start)
+	}
+}
+
 // TestVerifyReadSeeker_PartialRangeFromStart：**部分 Range（从 0 起、端点 < 整文件）**在
 // Close 收尾时不得被判「短读/截断」。回归：此前 `Range: bytes=0-1023`（8KiB 文件）会在
 // finishDownload 的 Close 校验里报「内容长度 1024 短于 FileMeta.Size 8192（截断/静默丢失）」
