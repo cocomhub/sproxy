@@ -13,9 +13,25 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
+	"github.com/cocomhub/sproxy/pkg/files"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
+
+func TestFilesRuntimeRecord_CarriesAuditVolume(t *testing.T) {
+	t.Parallel()
+	h := &Handlers{auditLogger: testLogger()}
+	attachTestAudit(t, h)
+	ctx := files.WithAuditVolume(context.Background(), "volA")
+	filesRuntime{h: h}.Record(ctx, "upload", "a.bin", "success", "volume=volA sink=true")
+	es, degraded := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "upload"}, 10, true)
+	if len(degraded) != 0 || len(es) != 1 {
+		t.Fatalf("审计读取失败: n=%d degraded=%v", len(es), degraded)
+	}
+	if es[0].Volume != "volA" {
+		t.Fatalf("上传审计缺少结构化 Volume: %+v", es[0])
+	}
+}
 
 func TestAuditEventFromEntry_CarriesTraceFields(t *testing.T) {
 	t.Parallel()
@@ -112,6 +128,9 @@ func TestUploadAuditRecord_SimpleIncludesTraceAndSummary(t *testing.T) {
 	if ev.Action != "upload" || ev.Step != "upload" || ev.Bytes != int64(len(body)) {
 		t.Fatalf("上传记录字段不符: %+v", ev)
 	}
+	if ev.Volume != "default" {
+		t.Fatalf("上传审计必须写入结构化 Volume（不能只写在 detail）: %+v", ev.Volume)
+	}
 	snap, ok := audit.UploadTraceFromMeta(ev.Meta)
 	if !ok || snap.Mode != "simple" || len(snap.Phases) < 2 {
 		t.Fatalf("upload_trace 缺失阶段: ok=%v snap=%+v", ok, snap)
@@ -180,6 +199,9 @@ func TestUploadAuditRecord_ChunkedIncludesTraceAndSummary(t *testing.T) {
 	}
 	if ev == nil {
 		t.Fatalf("分块上传成功应产生 upload 审计记录: %+v", out.Events)
+	}
+	if ev.Volume != "default" {
+		t.Fatalf("分块上传审计必须写入结构化 Volume: %+v", ev.Volume)
 	}
 	snap, ok := audit.UploadTraceFromMeta(ev.Meta)
 	if !ok || snap.Mode != "chunked" || snap.Bytes != int64(len(body)) || !snap.MD5.FirstPassConverged {

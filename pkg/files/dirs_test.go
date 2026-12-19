@@ -344,10 +344,11 @@ type auditRow struct {
 	object string
 	result string
 	detail string
+	volume string
 }
 
-func (r testRuntime) Record(_ context.Context, action, object, result, detail string) {
-	r.e.audits = append(r.e.audits, auditRow{action: action, object: object, result: result, detail: detail})
+func (r testRuntime) Record(ctx context.Context, action, object, result, detail string) {
+	r.e.audits = append(r.e.audits, auditRow{action: action, object: object, result: result, detail: detail, volume: AuditVolumeFrom(ctx)})
 }
 
 // testMetaPolicy 是最小 FileMetaPolicy 替身：Enabled 恒 true；WriteMeta 写入 meta 桶

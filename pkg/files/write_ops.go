@@ -182,7 +182,7 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 		res.VolumeName = route.VolumeName
 		s.attachProgressPhases(trace, rel)
 		// 审计：外部/远端 sink 直写路径上传成功（上传记录含阶段耗时与 MD5 统计）。
-		s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" sink=true")
+		s.rt.recordFileAudit(WithAuditVolume(ctx, route.VolumeName), "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" sink=true")
 		return normalizeUploadOutcome(res, overwrote), nil
 	}
 	root := route.Tenant.Root()
@@ -214,7 +214,7 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	if res, handled, dedupErr := s.tryDedupUploadHandled(f, rel, prev, input, route); handled {
 		trace.RecordPhase(syncpkg.PhaseWrite, dedupStart, time.Now(), input.ClientSize)
 		// 审计：去重命中（零拷贝硬链）也属成功上传，必须可追溯（与主路径同 action）。
-		s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" dedup=true")
+		s.rt.recordFileAudit(WithAuditVolume(ctx, route.VolumeName), "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" dedup=true")
 		if dedupErr != nil {
 			return res, dedupErr
 		}
@@ -231,7 +231,7 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	res.VolumeName = route.VolumeName
 	s.attachProgressPhases(trace, rel)
 	// 审计（域层 ⇒ 覆盖 HTTP/DAV/S3/CLI）：新文件上传成功（含物理占用与卷归属）。
-	s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName)
+	s.rt.recordFileAudit(WithAuditVolume(ctx, route.VolumeName), "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName)
 	return normalizeUploadOutcome(res, overwrote), nil
 }
 

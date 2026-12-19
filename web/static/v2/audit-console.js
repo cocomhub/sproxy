@@ -16,6 +16,7 @@
 
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
+  var upload = (typeof window !== 'undefined' && window.v2auditUpload) ? window.v2auditUpload : null;
 
   /**
    * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
@@ -53,31 +54,6 @@
   function normalizeEvents(body) {
     if (!body || !Array.isArray(body.events)) { return []; }
     return body.events.filter(function (e) { return e && e.ts; });
-  }
-
-  // uploadSummaryText 渲染上传记录聚合（总文件数/已收敛/首次即收敛/待收敛）。
-  // 首次上传即收敛必须计入 converged（不能只统计后台待复查项）。
-  function uploadSummaryText(summary) {
-    if (!summary || typeof summary.total_files !== 'number') { return ''; }
-    var tpl = '上传记录：共 {{total}} 个文件 · 已收敛 {{conv}}（首次上传即收敛 {{first}}）· 待收敛 {{pending}}';
-    var params = {
-      total: summary.total_files,
-      conv: summary.converged_files || 0,
-      first: summary.first_pass_converged_files || 0,
-      pending: summary.pending_files || 0
-    };
-    if (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.tp) {
-      return window.v2i18n.tp(tpl, params);
-    }
-    return tpl.replace(/\{\{(\w+)\}\}/g, function (_, k) { return params[k] == null ? '' : params[k]; });
-  }
-
-  function renderUploadSummary(summary) {
-    var box = el('v2-au-upload-summary');
-    if (!box) { return; }
-    var text = uploadSummaryText(summary);
-    box.textContent = text;
-    box.hidden = !text;
   }
 
   // 审计结果是**协议枚举**（`pkg/audit` 的 Result：success/denied/error/pending）：
@@ -217,14 +193,43 @@
   }
 
   var loading = false;
+  var reloadQueued = false;
+
+  // setView 切换「上传记录（可观测视图）/ 审计事件（通用表）」。
+  // 只隐藏/显示同页两块，不改变路由语义（URL action=upload 即上传页签）。
+  function setView(mode) {
+    var upMode = mode === 'upload';
+    var up = el('v2-au-upload-panel');
+    if (up) { up.hidden = !upMode; }
+    var gen = el('v2-au-audit-panel');
+    if (gen) { gen.hidden = upMode; }
+    var q = el('v2-au-q');
+    if (q) { q.hidden = !upMode; }
+    var act = el('v2-au-action');
+    if (act) { act.hidden = upMode; }
+    var tabUp = el('v2-au-tab-upload');
+    if (tabUp) { tabUp.setAttribute('aria-selected', upMode ? 'true' : 'false'); }
+    var tabAu = el('v2-au-tab-audit');
+    if (tabAu) { tabAu.setAttribute('aria-selected', upMode ? 'false' : 'true'); }
+    if (upMode && upload) { upload.init(); }
+  }
 
   function load() {
-    if (loading) { return; }
+    if (loading) { reloadQueued = true; return; }
     loading = true;
+    reloadQueued = false;
     banner('');
+    var st = readState();
+    var upMode = st.action === 'upload';
+    setView(upMode ? 'upload' : 'audit');
     var d = (typeof window !== 'undefined') ? window.v2dom : null;
-    if (d && d.loadingState) { d.loadingState('v2-au-body', 'v2-au-empty', 6); }
-    var q = buildQuery(readState());
+    if (upMode) {
+      if (upload) { upload.showLoading(); }
+      else if (d && d.loadingState) { d.loadingState('v2-au-upload-body', 'v2-au-upload-empty', 7); }
+    } else if (d && d.loadingState) {
+      d.loadingState('v2-au-body', 'v2-au-empty', 6);
+    }
+    var q = buildQuery(st);
     var tok = latestToken('audit');
     api.json('GET', '/api/audit' + (q ? '?' + q : ''))
       .then(function (body) {
@@ -236,16 +241,28 @@
       if (body && body.truncated) {
         banner('还有更早的审计记录（当前只显示最近 ' + (body.total || 0) + ' 条）——可缩小时间范围或增大 limit', 'warn');
       }
-      renderUploadSummary(body && body.upload_summary);
-      render(normalizeEvents(body)); })
+      if (upMode) {
+        if (upload) { upload.render(body); }
+      } else {
+        render(normalizeEvents(body));
+      } })
       .catch(function (e) {
-        renderUploadSummary(null);
-        render([]);
+        if (upMode) {
+          if (upload) { upload.renderError(); }
+        } else {
+          render([]);
+        }
         // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论并存。
-        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-au-empty').unknown(); }
+        var domErr = (typeof window !== 'undefined') ? window.v2dom : null;
+        if (domErr && domErr.emptyGate) {
+          domErr.emptyGate(upMode ? 'v2-au-upload-empty' : 'v2-au-empty').unknown();
+        }
         banner(errText(e, '审计读取'), 'warn', errTech(e));
       })
-      .then(function () { loading = false; });
+      .then(function () {
+        loading = false;
+        if (reloadQueued) { reloadQueued = false; load(); }
+      });
   }
 
   function exportNdjson() {
@@ -280,6 +297,7 @@
     if (params) { applyParams(params); }
     if (inited) { load(); return; }
     inited = true;
+    if (upload) { upload.init(); }
     var apply = el('v2-au-apply');
     if (apply) {
       apply.addEventListener('click', function () {
@@ -290,10 +308,32 @@
     var reset = el('v2-au-reset');
     if (reset) {
       reset.addEventListener('click', function () {
-        ['v2-au-action', 'v2-au-actor', 'v2-au-volume', 'v2-au-since'].forEach(function (id) {
+        var wasUpload = (readState().action === 'upload');
+        ['v2-au-actor', 'v2-au-volume', 'v2-au-since'].forEach(function (id) {
           var n = el(id); if (n) { n.value = ''; }
         });
+        var act = el('v2-au-action');
+        if (act) { act.value = wasUpload ? 'upload' : ''; }
         var lim = el('v2-au-limit'); if (lim) { lim.value = '100'; }
+        if (upload) { upload.resetLocal(); }
+        syncHash();
+        load();
+      });
+    }
+    var tabUp = el('v2-au-tab-upload');
+    if (tabUp) {
+      tabUp.addEventListener('click', function () {
+        var act = el('v2-au-action'); if (act) { act.value = 'upload'; }
+        setView('upload');
+        syncHash();
+        load();
+      });
+    }
+    var tabAu = el('v2-au-tab-audit');
+    if (tabAu) {
+      tabAu.addEventListener('click', function () {
+        var act = el('v2-au-action'); if (act && act.value === 'upload') { act.value = ''; }
+        setView('audit');
         syncHash();
         load();
       });
@@ -303,8 +343,8 @@
     if (tbody) { load(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2audit = { init: init, load: load, buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass, uploadSummaryText: uploadSummaryText }; }
+  if (typeof window !== 'undefined') { window.v2audit = { init: init, load: load, buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass, uploadSummaryText: uploadSummaryText };
+    module.exports = { buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass };
   }
 })();

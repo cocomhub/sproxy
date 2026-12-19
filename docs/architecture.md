@@ -684,7 +684,8 @@ StateStore 全量拉回 + 反序列化；`SetStateStore` 切换后端时两者�
 - **持久化与读面**：简单上传与分块上传成功都写 `action=upload` 审计事件（补上了此前分块路径缺失的上传审计），
   事件携带 `step/start_ms/dur_ms/bytes/bw_bps/meta.upload_trace`；`GET /api/audit?action=upload` 额外返回
   `upload_summary`（按 owner/volume/object 去重取最新，聚合总文件数/收敛数/首次即收敛数/待收敛数/blob 数）。
-  现有 `audit.Entry` 已具备 `Step/StartMS/DurMS/Bytes/BwBps/Meta`，无需新存储。
+  现有 `audit.Entry` 已具备 `Step/StartMS/DurMS/Bytes/BwBps/Meta`，无需新存储。上传成功审计还通过 `files.WithAuditVolume` 把卷归属写入结构化 `Volume`（不只是 detail）；旧条目无 `Volume` 时读面 / 筛选 / 上传聚合回退解析 detail 的 `volume=`。
+- **Web UI 可观测视图**：`web/static/v2/audit-upload.js`（纯函数 + 视图渲染）+ `audit-console.js` 的「上传记录 / 审计事件」页签：汇总卡（可观测文件 / 已收敛含首次即收敛 / 待收敛 / Blob 收敛）、状态 chip、旧记录折叠与展开、行内分层阶段瀑布（`write` 宽阶段 + `encrypt`/`remote_upload`/`verify` 子阶段，总耗时单算）、MD5 收敛卡与问题中心深链；阶段数据缺失的旧记录默认不展示且不计入汇总。门禁见 `docs/webui-capabilities.md`。
 
 ## 远程卷本地缓存（Cache Volume / Cache Pool，2026-11-27）
 

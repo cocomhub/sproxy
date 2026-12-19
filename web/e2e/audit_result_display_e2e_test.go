@@ -61,12 +61,15 @@ func TestAuditResult_ErrorIsRedAndLocalized(t *testing.T) {
 }
 
 const e2eAuditUploadSummaryBody = `{"events":[
- {"ts":"2026-12-04T10:00:00Z","action":"upload","actor":"alice","volume":"main","object":"a.bin","result":"success","detail":"volume=main","step":"upload","dur_ms":1200,"bytes":1024,"meta":{"upload_trace":{"version":1,"mode":"simple","status":"completed","total_ms":1200,"phases":[{"name":"write","start_ms":0,"dur_ms":1000}],"md5":{"status":"converged","total_files":1,"converged_files":1,"first_pass_converged":true}}}}],
- "total":1,"partial":false,
- "upload_summary":{"total_files":3,"converged_files":2,"first_pass_converged_files":1,"pending_files":1,"total_blobs":5,"converged_blobs":3,"pending_blobs":2}}`
+ {"ts":"2026-12-19T03:38:51+08:00","action":"upload","actor":"alice","volume":"baidu3","object":"big.bin","result":"success","detail":"volume=baidu3 sink=true","step":"upload","dur_ms":14098,"bytes":67108864,"meta":{"upload_trace":{"version":1,"mode":"simple","status":"completed","total_ms":14098,"bytes":67108864,"bw_bps":4760169,"phases":[{"name":"ingest","start_ms":0,"dur_ms":201,"bytes":67108864},{"name":"route","start_ms":201,"dur_ms":1750},{"name":"write","start_ms":1952,"dur_ms":12145,"bytes":67108864},{"name":"encrypt","start_ms":2132,"dur_ms":703,"bytes":67108864},{"name":"remote_upload","start_ms":3984,"dur_ms":8623,"bytes":60747171},{"name":"verify","start_ms":12993,"dur_ms":689}],"md5":{"status":"pending","total_files":1,"converged_files":0,"first_pass_converged":false,"total_blobs":6,"converged_blobs":5,"pending_blobs":1}}}},
+ {"ts":"2026-12-19T03:37:48+08:00","action":"upload","actor":"alice","volume":"baidu3","object":"small.bin","result":"success","detail":"volume=baidu3 sink=true","step":"upload","dur_ms":10660,"bytes":1024,"meta":{"upload_trace":{"version":1,"mode":"simple","status":"completed","total_ms":10660,"bytes":1024,"bw_bps":96,"phases":[{"name":"ingest","start_ms":0,"dur_ms":0,"bytes":1024},{"name":"route","start_ms":0,"dur_ms":1657},{"name":"write","start_ms":1657,"dur_ms":9003,"bytes":1024},{"name":"encrypt","start_ms":1657,"dur_ms":31,"bytes":1024},{"name":"remote_upload","start_ms":2588,"dur_ms":6993,"bytes":1500258},{"name":"verify","start_ms":9960,"dur_ms":343}],"md5":{"status":"converged","total_files":1,"converged_files":1,"first_pass_converged":true,"total_blobs":2,"converged_blobs":2,"pending_blobs":0}}}},
+ {"ts":"2026-12-19T00:16:00+08:00","action":"upload","actor":"alice","volume":"baidu3","object":"legacy.bin","result":"success","detail":"volume=baidu3 sink=true"}],
+ "total":3,"partial":false,
+ "upload_summary":{"total_files":2,"converged_files":1,"first_pass_converged_files":1,"pending_files":1,"total_blobs":8,"converged_blobs":7,"pending_blobs":1,"untracked_files":1}}`
 
-// TestAuditUploadSummary_ShowsTotalAndFirstPassConverged 锁定上传记录聚合必须展示总文件数/收敛数，
-// 且「首次上传即收敛」单独体现（不能只显示后台待复查项）。
+// TestAuditUploadSummary_ShowsTotalAndFirstPassConverged 锁定上传记录可观测视图：
+// 汇总卡展示总文件/首次即收敛/待收敛/Blob 收敛；行内可展开阶段瀑布与 MD5 收敛卡；
+// 旧记录默认折叠；状态筛选生效；窄屏无横向溢出。
 func TestAuditUploadSummary_ShowsTotalAndFirstPassConverged(t *testing.T) {
 	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
 	baseURL, _, cleanup := testServerCfg(t, nil)
@@ -75,17 +78,176 @@ func TestAuditUploadSummary_ShowsTotalAndFirstPassConverged(t *testing.T) {
 	defer stop()
 
 	cacheE2EJSONRoute(t, page, "**/api/audit*", e2eAuditUploadSummaryBody)
-	cacheE2EOpenConsoleSection(t, page, baseURL, "audit")
-	if err := waitLoc(page, "#v2-au-upload-summary", playwright.WaitForSelectorStateVisible, 8000); err != nil {
-		t.Fatalf("上传记录聚合未显示: %v", err)
+	href := baseURL + "/ui/v2/#/system/audit?action=upload"
+	if _, err := page.Goto(href, playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("导航 %s: %v", href, err)
 	}
-	text, err := page.Locator("#v2-au-upload-summary").TextContent()
+	if err := waitLoc(page, "#v2-au-upload-body tr.au-row", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("上传记录行未渲染: %v", err)
+	}
+
+	// 页签：上传记录选中；审计事件未选中。
+	if sel, err := page.Locator("#v2-au-tab-upload").GetAttribute("aria-selected"); err != nil || sel != "true" {
+		t.Fatalf("上传记录页签应选中: %q err=%v", sel, err)
+	}
+	if sel, err := page.Locator("#v2-au-tab-audit").GetAttribute("aria-selected"); err != nil || sel != "false" {
+		t.Fatalf("审计事件页签不应选中: %q err=%v", sel, err)
+	}
+	if hidden, err := page.Locator("#v2-au-action").IsHidden(); err != nil || !hidden {
+		t.Fatalf("上传视图应隐藏动作输入: hidden=%v err=%v", hidden, err)
+	}
+	if hidden, err := page.Locator("#v2-au-q").IsHidden(); err != nil || hidden {
+		t.Fatalf("上传视图应显示搜索框: hidden=%v err=%v", hidden, err)
+	}
+
+	// 汇总卡：总文件/已收敛/首次即收敛/待收敛/Blob 收敛。
+	for _, check := range []struct{ sel, want string }{
+		{"#v2-au-kpi-total", "2"},
+		{"#v2-au-kpi-converged", "1"},
+		{"#v2-au-kpi-converged-den", "/ 2 文件"},
+		{"#v2-au-kpi-converged-sub", "首次上传即收敛 1"},
+		{"#v2-au-kpi-pending", "1"},
+		{"#v2-au-kpi-blobs", "7"},
+		{"#v2-au-kpi-blobs-den", "/ 8"},
+		{"#v2-au-kpi-pending-sub", "1 个 blob 等待后台复查"},
+	} {
+		waitTextVisible(t, page, check.sel, check.want, 8000)
+	}
+	if n, err := page.Locator("#v2-au-kpi-blobbar .au-blob-mini-ok").Count(); err != nil || n != 7 {
+		t.Fatalf("Blob 条应收敛段 7，实际 %d err=%v", n, err)
+	}
+	if n, err := page.Locator("#v2-au-kpi-blobbar .au-blob-mini-miss").Count(); err != nil || n != 1 {
+		t.Fatalf("Blob 条应待收敛段 1，实际 %d err=%v", n, err)
+	}
+
+	// 行：2 条可观测；首次即收敛/待收敛 pill；旧记录默认不显示。
+	if n, _ := page.Locator("#v2-au-upload-body tr.au-row").Count(); n != 2 {
+		t.Fatalf("默认应只显示 2 条可观测记录，实际 %d", n)
+	}
+	bodyText, readErr := page.Locator("#v2-au-upload-body").InnerText()
+	if readErr != nil {
+		t.Fatalf("读取上传列表: %v", readErr)
+	}
+	for _, want := range []string{"big.bin", "small.bin", "首次即收敛", "待收敛", "blob 5/6 · 待 1"} {
+		if !containsAny(bodyText, []string{want}) {
+			t.Fatalf("列表缺少 %q: %q", want, bodyText)
+		}
+	}
+	waitTextVisible(t, page, "#v2-au-legacy-note", "另有 1 条旧版上传记录", 5000)
+
+	// 展开待收敛行：分层阶段瀑布 + MD5 收敛卡 + 问题中心深链。
+	if err := page.Locator("#v2-au-upload-body tr.au-row").First().Locator("[data-au-toggle]").Click(); err != nil {
+		t.Fatalf("展开待收敛行: %v", err)
+	}
+	if err := waitLoc(page, ".au-detail-row", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("详情未展开: %v", err)
+	}
+	detailText, detailErr := page.Locator(".au-detail-row").InnerText()
+	if detailErr != nil {
+		t.Fatalf("读取详情: %v", detailErr)
+	}
+	for _, want := range []string{"阶段瀑布", "内容到达", "写入内核", "加密", "远端上传", "写后校验", "MD5 收敛", "待收敛", "待收敛 blob", "问题中心"} {
+		if !containsAny(detailText, []string{want}) {
+			t.Fatalf("详情缺少 %q: %q", want, detailText)
+		}
+	}
+	waitTextVisible(t, page, ".au-md-big", "/ 6 blob 已收敛", 5000)
+	if got, err := page.Locator(".au-md-big .au-md-big-num").TextContent(); err != nil || got != "5" {
+		t.Fatalf("MD5 收敛数应为 5，实际 %q err=%v", got, err)
+	}
+	if n, _ := page.Locator(".au-detail-row .au-wf-row").Count(); n != 6 {
+		t.Fatalf("瀑布应展示 6 个阶段（含 3 个 write 子阶段），实际 %d", n)
+	}
+
+	// 筛选：首次即收敛 ⇒ 1 行；全部 ⇒ 2 行；显示旧记录 ⇒ 含 legacy 行。
+	if err := page.Locator(".au-filter-chip[data-au-kind=\"first\"]").Click(); err != nil {
+		t.Fatalf("点首次即收敛筛选: %v", err)
+	}
+	if n, _ := page.Locator("#v2-au-upload-body tr.au-row").Count(); n != 1 {
+		t.Fatalf("首次即收敛筛选应 1 行，实际 %d", n)
+	}
+	if err := page.Locator(".au-filter-chip[data-au-kind=\"all\"]").Click(); err != nil {
+		t.Fatalf("点全部筛选: %v", err)
+	}
+	if err := page.Locator("#v2-au-show-legacy").Check(); err != nil {
+		t.Fatalf("勾选显示旧记录: %v", err)
+	}
+	if n, _ := page.Locator("#v2-au-upload-body tr.au-legacy").Count(); n != 1 {
+		t.Fatalf("显示旧记录后应出现 1 条 legacy 行，实际 %d", n)
+	}
+
+	// 展开首次即收敛行（第二行 small.bin）验证无需复查提示。
+	if err := page.Locator("#v2-au-upload-body tr.au-row").Filter(playwright.LocatorFilterOptions{HasText: "small.bin"}).Locator("[data-au-toggle]").Click(); err != nil {
+		t.Fatalf("展开首次即收敛行: %v", err)
+	}
+	waitTextVisible(t, page, `#v2-au-upload-body tr.au-row:has-text("small.bin") + tr.au-detail-row`, "首次上传即收敛，无需后台复查。", 5000)
+
+	// 窄屏：上传表格与详情不得产生页面横向溢出。
+	if err := page.SetViewportSize(430, 900); err != nil {
+		t.Fatalf("设置窄屏: %v", err)
+	}
+	overflow, err := page.Evaluate(`() => document.documentElement.scrollWidth - document.documentElement.clientWidth`, nil)
 	if err != nil {
-		t.Fatalf("读取上传聚合: %v", err)
+		t.Fatalf("检查窄屏横向溢出: %v", err)
 	}
-	for _, want := range []string{"共 3 个文件", "已收敛 2", "首次上传即收敛 1", "待收敛 1"} {
-		if !containsAny(text, []string{want}) {
-			t.Fatalf("上传聚合缺少 %q: %q", want, text)
+	if n, _ := overflow.(int); n > 1 {
+		t.Fatalf("430px 窄屏出现横向溢出 %vpx", n)
+	}
+}
+
+// TestAuditUploadView_EnglishNoChinese 锁定上传可观测视图英文模式：文本与
+// aria-label/title/placeholder 都不得残留中文（含静态脚注与动态阶段/MD5 文案）。
+func TestAuditUploadView_EnglishNoChinese(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	cacheE2EJSONRoute(t, page, "**/api/audit*", e2eAuditUploadSummaryBody)
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("打开首页: %v", err)
+	}
+	if _, err := page.Evaluate(`() => localStorage.setItem('sproxy_v2_lang', 'en')`, nil); err != nil {
+		t.Fatalf("设置英文语言: %v", err)
+	}
+	href := baseURL + "/ui/v2/#/system/audit?action=upload"
+	if _, err := page.Goto(href, playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("导航 %s: %v", href, err)
+	}
+	if _, err := page.Reload(playwright.PageReloadOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("刷新: %v", err)
+	}
+	if err := waitLoc(page, "#v2-au-upload-body tr.au-row", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("上传记录行未渲染: %v", err)
+	}
+	if err := page.Locator("#v2-au-upload-body tr.au-row [data-au-toggle]").First().Click(); err != nil {
+		t.Fatalf("展开详情: %v", err)
+	}
+	if err := waitLoc(page, ".au-detail-row", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("详情未展开: %v", err)
+	}
+	probe := `() => {
+		const pane = document.querySelector('#v2-au-upload-panel');
+		const cjk = /[\u4e00-\u9fa5]/;
+		const text = pane.innerText;
+		const badText = text.split('\n').filter((l) => cjk.test(l)).slice(0, 10);
+		const badAttrs = Array.from(pane.querySelectorAll('[aria-label],[title],[placeholder]'))
+			.map((el) => el.getAttribute('aria-label') + '|' + el.getAttribute('title') + '|' + el.getAttribute('placeholder'))
+			.filter((s) => cjk.test(s)).slice(0, 10);
+		return { badText, badAttrs };
+	}`
+	res, err := page.Evaluate(probe, nil)
+	if err != nil {
+		t.Fatalf("检查英文残留: %v", err)
+	}
+	m, ok := res.(map[string]interface{})
+	if !ok {
+		t.Fatalf("检查结果类型异常: %T", res)
+	}
+	for _, key := range []string{"badText", "badAttrs"} {
+		if arr, ok := m[key].([]interface{}); ok && len(arr) > 0 {
+			t.Fatalf("英文模式仍有中文 %s: %v", key, arr)
 		}
 	}
 }

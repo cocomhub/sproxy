@@ -3115,6 +3115,8 @@ query 参数：`path`（必填）、**`size`**（直传对象字节数，非负�
     "untracked_files": 0}}
   ```
   按 `(owner, volume, object)` 去重并取最新一条上传记录统计；`converged_files` 为上传记录 `md5.status=converged` 的文件数（首次上传即收敛已计入），`first_pass_converged_files` 单列首次即收敛；`untracked_files` 为无 `upload_trace` 的旧版记录（不计入 `total_files`）。后台 `blob_md5_unconverged` 修复进度仍以 `GET /api/issues` 为准（不回写历史上传记录）。
+- **卷归属**：上传成功审计把结构化 `Volume` 写入事件（不再只拼在 `detail`）；旧条目 `volume` 为空时，读面投影、按卷筛选与上传聚合回退解析 `detail` 中的 `volume=<name>` 词元（避免多卷同名文件碰撞 / 按卷筛选漏旧记录）。
+- **Web UI**：`#/system/audit` 页签在 `action=upload` 时展示上传专用视图（汇总 KPI / 状态 chip / 阶段迷你条 / 行内阶段瀑布 + MD5 收敛卡，旧记录默认折叠）；`action` 非 `upload` 时仍为通用审计事件表。
 
 - **历史不完整必须显式**（`partial` + `partial_reasons`，2026-12-04 读面契约）：
   热段（journal）或冷段（归档）读取失败会被跳过（失败隔离），响应置 `"partial": true` 并给出原因。
@@ -3126,7 +3128,7 @@ query 参数：`path`（必填）、**`size`**（直传对象字节数，非负�
 
 query 参数：
 - `limit`：非负整数（默认 100，>500 clamp 到 500；非法回落默认）
-- `action` / `actor` / `mesh` / **`volume`**：过滤（`action` 支持前缀匹配，其余精确相等；空值不过滤）
+- `action` / `actor` / `mesh` / **`volume`**：过滤（`action` 支持前缀匹配，其余精确相等；空值不过滤）；`volume` 筛选兼容旧条目：条目 `volume` 为空时回退匹配 `detail` 中的 `volume=` 归属
 - `since`：RFC3339 时间，仅返回该时刻之后（`TS.After`）的事件；解析失败 400
 
 `volume` 语义：审计条目的**卷维度**——显式值 > 请求 `?volume=` 绑定 > 单卷部署补默认卷名；

@@ -27,6 +27,45 @@ func TestUploadTraceFromMeta_StructAndMap(t *testing.T) {
 	}
 }
 
+func TestEventFromEntry_LegacyDetailVolume(t *testing.T) {
+	t.Parallel()
+	ev := EventFromEntry(Entry{
+		Action: "upload", Object: "a.bin", Detail: "volume=v2 sink=true", Result: ResultSuccess,
+	})
+	if ev.Volume != "v2" {
+		t.Fatalf("旧条目空 Volume 应从 detail 的 volume= 归一: %q", ev.Volume)
+	}
+	explicit := EventFromEntry(Entry{Action: "upload", Object: "a.bin", Volume: "v1", Detail: "volume=v2 sink=true"})
+	if explicit.Volume != "v1" {
+		t.Fatalf("显式 Volume 优先: %q", explicit.Volume)
+	}
+}
+
+func TestEntryFilter_VolumeFallbackFromDetail(t *testing.T) {
+	t.Parallel()
+	legacy := Entry{Action: "upload", Object: "a.bin", Detail: "volume=v2 sink=true"}
+	if !(EntryFilter{Volume: "v2"}).Match(legacy) {
+		t.Fatal("按卷筛选应兼容旧条目 detail 的 volume= 归属")
+	}
+	if (EntryFilter{Volume: "v1"}).Match(legacy) {
+		t.Fatal("旧条目的归属卷不匹配时不应命中")
+	}
+}
+
+func TestSummarizeUploads_LegacyDetailVolumeDistinguishesSameName(t *testing.T) {
+	t.Parallel()
+	mk := func(vol string, first bool) AuditEvent {
+		tr := syncpkg.NewUploadTrace("simple", time.Unix(1, 0))
+		tr.SetMD5(syncpkg.UploadMD5Summary{Status: "converged", TotalFiles: 1, ConvergedFiles: 1, FirstPassConverged: first, TotalBlobs: 1, ConvergedBlobs: 1})
+		return AuditEvent{Action: "upload", Owner: "o", Object: "same.bin", Detail: "volume=" + vol + " sink=true", Result: "success",
+			Meta: map[string]any{"upload_trace": tr.Snapshot(time.Unix(2, 0))}}
+	}
+	sum := SummarizeUploads([]AuditEvent{mk("v1", true), mk("v2", false)})
+	if sum.TotalFiles != 2 || sum.ConvergedFiles != 2 || sum.FirstPassConvergedFiles != 1 || sum.UntrackedFiles != 0 {
+		t.Fatalf("旧条目跨卷同名文件不得被去重合并: %+v", sum)
+	}
+}
+
 func TestSummarizeUploads_DedupeLatestAndCounts(t *testing.T) {
 	t.Parallel()
 	mk := func(obj string, md5 syncpkg.UploadMD5Summary) AuditEvent {
