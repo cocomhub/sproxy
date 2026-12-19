@@ -656,6 +656,13 @@ fail-closed；两口令不得合置一处。实现见 `pkg/volume/secrets/passph
     冷 Range 拉 5–15MB 并污染缓存池）；
   - **大范围请求（覆盖块 ≥ 半块且块 ≤ BlockletCacheBytes）**：保留整块预取 + 进程内明文 LRU（后续窗口
     直接切缓存）；
+  - **底层缓存窗口不再二次放大**：小范围段读（`<512KiB`）经 `cache.WithExactRangeRead` 上下文请求底层
+    CachedFS 在 miss 时精确直读请求区间（**不新建 4MiB 对齐窗口 Part**；既有整文件/Part 仍命中）——
+    否则 blocklet 256KiB 段读会被窗口缓存再放大为 4MiB×N Part（实测 64KiB Range 仍填 10.8MB/6.6MB）；
+  - **服务端 Range 窗口**：`/download` 的 `RangeSeeker` 自适应（首窗 256KiB→顺序读翻倍至 4MiB，
+    小 Range/seek 不直接拉 4MiB）；`/download/chunk` 由 `WithChunkReadLength` 按 `min(length,4MiB)`
+    选窗；`SkipChunkAhead` 同时跳过 Range 尾部半块回读补验（底层 secretdata 逐 blocklet GCM/窗口
+    checksum 已覆盖），避免 `VerifyReadSeeker` 为补验把 64KiB Range 扩成整块回读；
   - 仅**未实现 `RangeReader` 的底层**才回退「整块下载 + 段内定位」。块内 blocklet 索引内建；`OpenRead`
     的可 seek 句柄经 `sync.RangeSeeker`（4MiB 窗口、跨窗续读）复用**同一**原语，无第二套实现。
 - **流式写覆盖边界**：可 seek 源（multipart 上传 / `*os.File` / 转存本地产物 / sync / 备份恢复 /
