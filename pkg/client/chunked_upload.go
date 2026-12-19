@@ -296,8 +296,10 @@ func (c *FileClient) ChunkedUpload(ctx context.Context, localPath, remotePath st
 		modTime = time.Unix(0, opt.fileMTime) // E2EE 加密上传：用源文件 mtime
 	}
 
-	if fileSize <= 0 {
-		return nil, fmt.Errorf("不支持上传 0 字节文件（请确认源文件非空）")
+	if fileSize == 0 {
+		// 0 字节文件没有可分块内容：回落普通上传（与下载 0 字节常规语义一致，
+		// 避免 --chunked 在含 0 字节文件的批/递归上传中整批失败）。
+		return c.chunkedUploadZero(ctx, localPath, remotePath, opt)
 	}
 
 	var fileChecksum string
@@ -390,6 +392,34 @@ func (c *FileClient) ChunkedUpload(ctx context.Context, localPath, remotePath st
 	})
 }
 
+// chunkedUploadZero 把 0 字节分块上传回落到普通上传（复用 Upload 的断点重试/响应解析），
+// 保留 ChunkedOption 中的 meta_extra 与 mtime 语义；返回与分块一致的结果形状（TotalChunks=0）。
+func (c *FileClient) chunkedUploadZero(ctx context.Context, localPath, remotePath string, opt *chunkedOpts) (*ChunkedUploadResult, error) {
+	upOpts := make([]UploadOption, 0, 2)
+	if len(opt.metaExtra) > 0 {
+		upOpts = append(upOpts, WithMetaExtra(opt.metaExtra))
+	}
+	if opt.fileMTime > 0 {
+		upOpts = append(upOpts, WithFileMTime(opt.fileMTime))
+	}
+	res, err := c.Upload(ctx, localPath, remotePath, upOpts...)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, fmt.Errorf("上传失败: 服务端未返回结果")
+	}
+	filename := filepath.ToSlash(filepath.Clean(remotePath))
+	c.logger.InfoContext(ctx, "0 字节分块上传回落普通上传", "file_name", filename)
+	return &ChunkedUploadResult{
+		Success:      res.Success,
+		Filename:     filename,
+		FileChecksum: res.Checksum,
+		Message:      res.Message,
+		Outcome:      res.Outcome,
+	}, nil
+}
+
 // chunkUploadOpts 是 uploadChunks 的参数集合，用于减少函数参数数量（go:S107）。
 type chunkUploadOpts struct {
 	filePath     string
@@ -461,21 +491,29 @@ func getFileStat(ctx context.Context, c *FileClient, filename, kind string) (fil
 		statPath += c.volumeQueryPart()
 	}
 	statResp, err := c.doRequest(ctx, "HEAD", statPath, nil, nil)
-	if err == nil && statResp.StatusCode == http.StatusOK {
-		if s := statResp.Header.Get(httpx.HeaderFileSize); s != "" {
-			fileSize, _ = strconv.ParseInt(s, 10, 64)
-		}
-		checksum = statResp.Header.Get(headerFileChecksum)
-		if m := statResp.Header.Get(headerFileMTime); m != "" {
-			modTime, _ = strconv.ParseInt(m, 10, 64)
-		}
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("无法获取文件信息: %s: %w", filename, err)
 	}
-	if statResp != nil {
-		statResp.Body.Close()
-	}
-
-	if fileSize <= 0 {
+	if statResp == nil {
 		return 0, "", 0, fmt.Errorf("无法获取文件信息: %s", filename)
+	}
+	defer statResp.Body.Close()
+	if statResp.StatusCode != http.StatusOK {
+		return 0, "", 0, fmt.Errorf("无法获取文件信息: %s (HTTP %d)", filename, statResp.StatusCode)
+	}
+	// 200 响应里的 X-File-Size=0 是**合法的空文件**（常规文件系统语义），不得当错误；
+	// 但缺头/非数字/负数仍按元信息不可用 fail-closed。
+	sizeStr := strings.TrimSpace(statResp.Header.Get(httpx.HeaderFileSize))
+	if sizeStr == "" {
+		return 0, "", 0, fmt.Errorf("无法获取文件信息: %s（缺少 %s）", filename, httpx.HeaderFileSize)
+	}
+	fileSize, perr := strconv.ParseInt(sizeStr, 10, 64)
+	if perr != nil || fileSize < 0 {
+		return 0, "", 0, fmt.Errorf("无法获取文件信息: %s（非法 %s=%q）", filename, httpx.HeaderFileSize, sizeStr)
+	}
+	checksum = statResp.Header.Get(headerFileChecksum)
+	if m := statResp.Header.Get(headerFileMTime); m != "" {
+		modTime, _ = strconv.ParseInt(m, 10, 64)
 	}
 	return fileSize, checksum, modTime, nil
 }
