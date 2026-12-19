@@ -105,7 +105,7 @@ func TestExternalSource_RangeIntentNormalizesAndClips(t *testing.T) {
 // 相邻顺序提升（PromoteCache）解除精确读允许 CFS 回填。
 func TestExternalSource_OpenChunkRangeIntent(t *testing.T) {
 	t.Parallel()
-	data := bytes.Repeat([]byte{0x5E}, 2<<20)
+	data := bytes.Repeat([]byte{0x5E}, 4<<20)
 	base := syncpkg.NewLocalFS(t.TempDir(), nil)
 	if err := base.WriteFile(context.Background(), syncpkg.LogicalKey{}, "chunk.bin", bytes.NewReader(data), int64(len(data)), 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -149,5 +149,16 @@ func TestExternalSource_OpenChunkRangeIntent(t *testing.T) {
 	}
 	if len(fsys.intents) == 0 || fsys.intents[0].ExactRead || !fsys.intents[0].PromoteCache {
 		t.Fatalf("顺序提升 chunk 应保持 ExactRead=false/PromoteCache=true：%+v", fsys.intents)
+	}
+
+	// 默认 4MiB 整块 chunk：不标 ExactRead（允许正常缓存，保持整文件 --chunked 100% 缓存）。
+	fsys.sizes, fsys.intents = nil, nil
+	ctx4m := files.WithChunkReadLength(syncpkg.WithRangeIntent(context.Background(), syncpkg.RangeIntent{Offset: 0, Length: 4 << 20}), 4<<20)
+	readChunk(ctx4m, 0, 4<<20)
+	if len(fsys.sizes) != 1 || fsys.sizes[0] != 4<<20 {
+		t.Fatalf("4MiB chunk 窗口=%v，应为 [4MiB]", fsys.sizes)
+	}
+	if len(fsys.intents) == 0 || fsys.intents[0].ExactRead {
+		t.Fatalf("4MiB 整块 chunk 不应标 ExactRead：%+v", fsys.intents)
 	}
 }

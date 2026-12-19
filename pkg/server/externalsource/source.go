@@ -105,6 +105,13 @@ const exactRangeIntentMaxLen = int64(4 << 20)
 // normalizeRangeIntent 在已知文件大小时补全开放区间长度，并确定 ExactRead：
 // 只有非顺序提升且长度已知 ≤ exactRangeIntentMaxLen 的单区间请求才进入精确读。
 func normalizeRangeIntent(ctx context.Context, size int64) context.Context {
+	return normalizeRangeIntentLimit(ctx, size, exactRangeIntentMaxLen)
+}
+
+// normalizeRangeIntentLimit 同 normalizeRangeIntent，但可指定精确读的长度上界：
+// `/download/chunk` 用 <4MiB（默认整块 4MiB 仍走缓存，与整文件 chunked 下载兼容；
+// 小于 4MiB 的小分块孤立请求不被窗口放大）。
+func normalizeRangeIntentLimit(ctx context.Context, size, maxExact int64) context.Context {
 	in, ok := syncpkg.RangeIntentFrom(ctx)
 	if !ok {
 		return ctx
@@ -112,7 +119,7 @@ func normalizeRangeIntent(ctx context.Context, size int64) context.Context {
 	if in.Offset >= 0 && in.Length <= 0 && size >= in.Offset {
 		in.Length = size - in.Offset
 	}
-	in.ExactRead = !in.PromoteCache && in.Length > 0 && in.Length <= exactRangeIntentMaxLen
+	in.ExactRead = !in.PromoteCache && in.Length > 0 && in.Length <= maxExact
 	return syncpkg.WithRangeIntent(ctx, in)
 }
 
@@ -155,7 +162,7 @@ func (s *ExternalDownloadSource) OpenChunk(ctx context.Context) (files.SeekReadC
 	if _, ok := s.fs.(meta.ChecksumProvider); !ok {
 		return s.Open(ctx)
 	}
-	ctx = normalizeRangeIntent(ctx, s.size)
+	ctx = normalizeRangeIntentLimit(ctx, s.size, exactRangeIntentMaxLen-1)
 	// 分块接口携带请求长度时按长度取窗口：小分块/小 Range 不放大成 4MiB 窗口；
 	// 未携带（内部/既有调用）保持固定 4MiB 窗口（零回归）。
 	if n, ok := files.ChunkReadLengthFrom(ctx); ok {
