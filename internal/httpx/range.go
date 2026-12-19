@@ -73,6 +73,43 @@ func ParseSingleRangeHeader(header string) (SingleRange, bool) {
 	return SingleRange{Start: start, End: end, Length: length}, true
 }
 
+// NormalizeRangeHeaderForSize 把不可满足的零长度后缀区间（`bytes=-0`，含多区间中的 `-0`）
+// 改写为明确的越界起点（`bytes=<size>-`），使 http.ServeContent 返回 416 而不是
+// 生成 206 空体 + 起止倒置的 Content-Range。其余情况原样返回。
+func NormalizeRangeHeaderForSize(header string, size int64) string {
+	raw, hasPrefix := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
+	if !hasPrefix {
+		return header
+	}
+	for part := range strings.SplitSeq(raw, ",") {
+		if !isZeroSuffixRangeToken(strings.TrimSpace(part)) {
+			continue
+		}
+		if size < 0 {
+			size = 0
+		}
+		return "bytes=" + strconv.FormatInt(size, 10) + "-"
+	}
+	return header
+}
+
+// isZeroSuffixRangeToken 报告单个 range token 是否为后缀长度为 0 的 `-0` 形式。
+func isZeroSuffixRangeToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	startS, endS, hasDash := strings.Cut(token, "-")
+	if !hasDash || strings.TrimSpace(startS) != "" {
+		return false
+	}
+	endS = strings.TrimSpace(endS)
+	if endS == "" || strings.HasPrefix(endS, "-") {
+		return false
+	}
+	n, err := strconv.ParseInt(endS, 10, 64)
+	return err == nil && n == 0
+}
+
 // RangeExpectEndSetter 是「可声明本次下发独占结束偏移」的读流能力。
 //
 // 实现方（如 `pkg/files/meta` 的逐分块校验流）据此在 Close 时补验尾部半块；

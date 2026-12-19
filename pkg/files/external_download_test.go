@@ -163,6 +163,34 @@ func TestService_Download_SourceRange206(t *testing.T) {
 	}
 }
 
+// TestService_Download_ZeroSuffixRangeIsUnsatisfiable 锁定 `Range: bytes=-0` 必须 416：
+// 不能返回 206 空体 + 起止倒置的 Content-Range（bytes=size-(size-1)/size）。
+func TestService_Download_ZeroSuffixRangeIsUnsatisfiable(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	const body = "0123456789abcdef"
+	env.resolveDownloadPath = func(r *http.Request) (DownloadPath, error) {
+		return DownloadPath{
+			Filename:   "movie.bin",
+			VolumeName: "secret",
+			Source:     &fakeSource{data: []byte(body)},
+		}, nil
+	}
+	env.rebuild()
+
+	req := readReq("alice", "GET", "/download?filename=movie.bin")
+	req.Header.Set("Range", "bytes=-0")
+	rr := httptest.NewRecorder()
+	env.svc.Download(rr, req)
+
+	if rr.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("bytes=-0 应 416, got %d: body=%q Content-Range=%q", rr.Code, rr.Body.String(), rr.Header().Get("Content-Range"))
+	}
+	if cr := rr.Header().Get("Content-Range"); cr != "" && cr == "bytes 16-15/16" {
+		t.Fatalf("不得返回倒置 Content-Range: %q", cr)
+	}
+}
+
 // TestService_Download_SourceExternalChecksum 锁定外部卷 `/download` 必须把读取源的
 // ChecksumSource 结果写入 OpenedFile：响应带 X-File-Checksum + 强 ETag，并可支持 If-Range
 // 命中 206 / 失配 200 全量（否则外部加密卷只有 Last-Modified，ETag 条件请求不可用）。
