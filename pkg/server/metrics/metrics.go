@@ -89,6 +89,13 @@ type Metrics struct {
 	volumeIOFailures *labeledCounters[volumeIOKey]
 	volumeIOLatency  *labeledCounters[volumeIOKey]
 
+	// ---- RangeIntent 可观测（2026-12-19）：请求级 Range 优化决策 ----
+	// endpoint=download/download_chunk；mode=exact/promote/normal；skipped 按 reason。
+	// 计数 + 请求字节 + 跳过原因：判断顺序提升是否生效、精确读覆盖与 If-Range/transform 跳过面。
+	rangeIntent        *labeledCounters[rangeIntentKey]
+	rangeIntentBytes   *labeledCounters[rangeIntentKey]
+	rangeIntentSkipped *labeledCounters[rangeIntentSkipKey]
+
 	// ---- 计量报告（roadmap 11.10-⑩）owner 维度：per-owner 上传/下载字节 ----
 	// 经 labeledCounters[ownerKey] 复用既有模式：基数 = owner 数（受配置界定）。
 	// 只增不改既有全局计数语义（两套并存，全局仍是 Snapshot 契约）。
@@ -221,6 +228,10 @@ type (
 	rateLimitRejectedKey struct{ scope, endpoint string }
 	// ownerKey 是计量报告 per-owner 指标的键：仅 owner 名。
 	ownerKey struct{ owner string }
+	// rangeIntentKey 是 RangeIntent 决策指标的键：endpoint + mode。
+	rangeIntentKey struct{ endpoint, mode string }
+	// rangeIntentSkipKey 是 RangeIntent 跳过指标的键：endpoint + reason。
+	rangeIntentSkipKey struct{ endpoint, reason string }
 )
 
 // labeledCounters 是「键 → 计数」的带标签计数器集合（互斥锁保护）。
@@ -374,6 +385,15 @@ func NewMetrics() *Metrics {
 		rateLimitRejected: newLabeledCounters(func(k rateLimitRejectedKey) string {
 			return fmt.Sprintf(`scope="%s",endpoint="%s"`, EscapeLabel(k.scope), EscapeLabel(k.endpoint))
 		}),
+		rangeIntent: newLabeledCounters(func(k rangeIntentKey) string {
+			return fmt.Sprintf(`endpoint="%s",mode="%s"`, EscapeLabel(k.endpoint), EscapeLabel(k.mode))
+		}),
+		rangeIntentBytes: newLabeledCounters(func(k rangeIntentKey) string {
+			return fmt.Sprintf(`endpoint="%s",mode="%s"`, EscapeLabel(k.endpoint), EscapeLabel(k.mode))
+		}),
+		rangeIntentSkipped: newLabeledCounters(func(k rangeIntentSkipKey) string {
+			return fmt.Sprintf(`endpoint="%s",reason="%s"`, EscapeLabel(k.endpoint), EscapeLabel(k.reason))
+		}),
 		requestDuration: NewDurationHistogram([]time.Duration{
 			5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond,
 			50 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond,
@@ -518,6 +538,51 @@ func (m *Metrics) RateLimitRejectedSamples() []LabeledSample {
 		return nil
 	}
 	return m.rateLimitRejected.samples()
+}
+
+// RecordRangeIntent 记一次携带 RangeIntent 的请求（endpoint=download/download_chunk；
+// mode=exact/promote/normal；bytes 为显式请求字节，未知/<=0 只记计数）。
+func (m *Metrics) RecordRangeIntent(endpoint, mode string, bytes int64) {
+	if m == nil || endpoint == "" || mode == "" {
+		return
+	}
+	key := rangeIntentKey{endpoint: endpoint, mode: mode}
+	m.rangeIntent.add(key)
+	if bytes > 0 {
+		m.rangeIntentBytes.addN(key, bytes)
+	}
+}
+
+// RecordRangeIntentSkipped 记一次因条件/端点不支持而未注入 RangeIntent 的请求。
+func (m *Metrics) RecordRangeIntentSkipped(endpoint, reason string) {
+	if m == nil || endpoint == "" || reason == "" {
+		return
+	}
+	m.rangeIntentSkipped.add(rangeIntentSkipKey{endpoint: endpoint, reason: reason})
+}
+
+// RangeIntentSamples 导出 RangeIntent 决策计数样本（nil 安全）。
+func (m *Metrics) RangeIntentSamples() []LabeledSample {
+	if m == nil {
+		return nil
+	}
+	return m.rangeIntent.samples()
+}
+
+// RangeIntentBytesSamples 导出 RangeIntent 请求字节样本（nil 安全）。
+func (m *Metrics) RangeIntentBytesSamples() []LabeledSample {
+	if m == nil {
+		return nil
+	}
+	return m.rangeIntentBytes.samples()
+}
+
+// RangeIntentSkippedSamples 导出 RangeIntent 跳过原因样本（nil 安全）。
+func (m *Metrics) RangeIntentSkippedSamples() []LabeledSample {
+	if m == nil {
+		return nil
+	}
+	return m.rangeIntentSkipped.samples()
 }
 
 // RecordVolumeIO 记一次卷 IO（upload/download）指标（roadmap §3 P1）：请求总数 + 失败数 +

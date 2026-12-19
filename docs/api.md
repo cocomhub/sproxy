@@ -1783,6 +1783,24 @@ sproxy_volume_io_latency_nanos_total{volume="main",op="upload"} 20000000
 - `op` ∈ `upload` | `download`；`ok`（请求成败）只影响失败计数器，总数与延迟都记（失败也耗时）；
 - 标签值按 Prometheus 文本格式转义；无样本时仍输出 `HELP`/`TYPE`。
 
+### RangeIntent 优化指标（`GET /metrics`，2026-12-19）
+
+`/download` 与 `/download/chunk` 的请求级 `RangeIntent` 决策可观测（标签值按 Prometheus 转义；无样本仍输出 HELP/TYPE）：
+
+```
+# 携带 RangeIntent 的请求数（endpoint=download|download_chunk；mode=exact|promote|normal|unknown）
+sproxy_range_intent_total{endpoint="download",mode="exact"} 12
+sproxy_range_intent_total{endpoint="download",mode="promote"} 4
+# 上述请求携带的显式请求字节数（未知长度/非正字节不计）
+sproxy_range_intent_requested_bytes_total{endpoint="download",mode="exact"} 49152
+# 未注入 RangeIntent 的原因（endpoint + reason）
+sproxy_range_intent_skipped_total{endpoint="download",reason="if_range"} 1
+```
+
+- `mode`：`exact`（孤立小范围，精确读）/ `promote`（相邻顺序提升）/ `normal`（超精确阈值或默认缓存路径）/ `unknown`（文件层长度未知，如开放区间；由外部源打开时再归一化）；
+- `reason`：`non_get` / `local_volume` / `no_source` / `if_range` / `transform` / `unsupported_range` / `invalid_range`；
+- 回填/命中字节仍以缓存池指标（`/api/cache/pools`）为准；本组指标反映 Range 策略是否生效与跳过面。
+
 ### 派生状态指标（`GET /metrics`，2026-10-29）
 
 卷状态缓存（list 数据源）与搜索索引（search 数据源）的可观测面——命中率判断缓存是否生效/

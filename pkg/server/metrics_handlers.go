@@ -313,6 +313,11 @@ func (h *Handlers) renderUsageAndVolumeIO(b *strings.Builder, m *metrics.Metrics
 	metrics.WriteLabeledCounter(b, "sproxy_volume_io_total", "Per-volume IO requests by operation (upload/download)", m.VolumeIOSamples())
 	metrics.WriteLabeledCounter(b, "sproxy_volume_io_failures_total", "Per-volume IO failures by operation (failure rate = failures / total)", m.VolumeIOFailuresSamples())
 	metrics.WriteLabeledCounter(b, "sproxy_volume_io_latency_nanos_total", "Per-volume cumulative IO latency in nanoseconds by operation", m.VolumeIOLatencySamples())
+
+	// 请求级 RangeIntent（2026-12-19）：判断顺序提升/精确读/跳过原因是否生效。
+	metrics.WriteLabeledCounter(b, "sproxy_range_intent_total", "Range download requests with request-level RangeIntent by endpoint and mode (exact/promote/normal)", m.RangeIntentSamples())
+	metrics.WriteLabeledCounter(b, "sproxy_range_intent_requested_bytes_total", "Requested bytes carried by RangeIntent by endpoint and mode", m.RangeIntentBytesSamples())
+	metrics.WriteLabeledCounter(b, "sproxy_range_intent_skipped_total", "Range download requests where RangeIntent was skipped by endpoint and reason", m.RangeIntentSkippedSamples())
 }
 
 // renderVolumeStateAndCache 输出卷磁盘水位、派生状态（卷状态缓存 + 搜索索引）与

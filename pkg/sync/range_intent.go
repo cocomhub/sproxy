@@ -21,6 +21,21 @@ type RangeIntent struct {
 	ExactRead bool
 }
 
+const (
+	// RangeIntentEndpointDownload / RangeIntentEndpointChunk 是 RangeIntent 指标的两个端点标签值。
+	RangeIntentEndpointDownload = "download"
+	RangeIntentEndpointChunk    = "download_chunk"
+	// RangeExactMaxBytes 是 `/download` 孤立单区间进入 ExactRead 的最大字节数（/download/chunk
+	// 取 `<RangeExactMaxBytes`：4MiB 默认整块 chunk 保持正常缓存）。
+	RangeExactMaxBytes = int64(4 << 20)
+	// RangeIntentModeExact / ModePromote / ModeNormal / ModeUnknown 是 metrics 的 mode 标签值。
+	// unknown = 文件层尚不知请求长度（如开放区间），由外部源归一化时再定性。
+	RangeIntentModeExact   = "exact"
+	RangeIntentModePromote = "promote"
+	RangeIntentModeNormal  = "normal"
+	RangeIntentModeUnknown = "unknown"
+)
+
 type rangeIntentKey struct{}
 
 // WithRangeIntent 返回携带访问意图的 ctx（nil ctx 时以 Background 兜底）。
