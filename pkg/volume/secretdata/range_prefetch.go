@@ -28,9 +28,11 @@ const (
 	wholeChunkPrefetchMinDenominator = 2
 )
 
-// exactRangeReadMaxSpan 是「小范围读不预填缓存窗口」的阈值（4MiB 缓存窗口的一半）。
-// 低于此值的请求即使走底层 Range 也不应让 CachedFS 再放大成 4MiB 对齐窗口 Part。
-const exactRangeReadMaxSpan = 2 << 20
+// exactRangeReadMaxSpan 是「小范围读不预填缓存窗口」的阈值。
+// 服务端 /download 的 RangeSeeker 首窗为 256KiB（小 Range/seek 不放大），次窗 512KiB
+// 起恢复缓存窗口回填（顺序全量下载仍能落盘缓存）；低于此值的请求即使走底层 Range 也
+// 不应让 CachedFS 再放大成 4MiB 对齐窗口 Part。
+const exactRangeReadMaxSpan = 512 << 10
 
 // shouldPrefetchWholeChunk 判断 [offset, end) 的读请求是否允许按整块预取并缓存块明文。
 //

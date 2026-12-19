@@ -57,9 +57,10 @@ func TestShouldUseExactRangeRead(t *testing.T) {
 	}{
 		{name: "4KiB 小范围", offset: 0, end: 4 << 10, want: true},
 		{name: "64KiB 小范围", offset: 8 * mib, end: 8*mib + 64<<10, want: true},
-		{name: "恰好 1MiB", offset: 0, end: mib, want: true},
-		{name: "略小于 2MiB", offset: 0, end: 2*mib - 1, want: true},
-		{name: "恰好 2MiB 不标记", offset: 0, end: 2 * mib, want: false},
+		{name: "首窗 256KiB", offset: 0, end: 256 << 10, want: true},
+		{name: "次窗 512KiB 不标记", offset: 0, end: 512 << 10, want: false},
+		{name: "1MiB 不标记", offset: 0, end: mib, want: false},
+		{name: "略小于 2MiB 不标记", offset: 0, end: 2*mib - 1, want: false},
 		{name: "顺序窗口 4MiB 不标记", offset: 0, end: 4 * mib, want: false},
 		{name: "整块预取不标记", offset: 0, end: 4 << 10, prefetchWhole: true, want: false},
 		{name: "零跨度为 false", offset: 10, end: 10, want: false},
