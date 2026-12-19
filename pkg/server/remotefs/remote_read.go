@@ -380,6 +380,9 @@ func (rh *remoteReadHandler) delegateDownload(w http.ResponseWriter, r *http.Req
 		writeRemoteError(w, http.StatusInternalServerError, remoteErrorMessage(http.StatusInternalServerError))
 		return
 	}
+	if norm := httpx.NormalizeRangeHeaderForSize(r.Header.Get("Range"), of.Info.Size()); norm != r.Header.Get("Range") {
+		r.Header.Set("Range", norm)
+	}
 	http.ServeContent(w, r, of.Info.Name(), of.Info.ModTime(), seeker)
 }
 

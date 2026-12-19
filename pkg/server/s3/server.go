@@ -595,11 +595,19 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 	}
 	// 校验流的 Range 端点提示（与 /download 同一实现）：块边界对齐的单区间请求在 Close 收尾
 	// 补验尾部半块；多区间/非法 Range 不设提示（避免误报）。
+	normalizeS3RangeHeader(r, st.Size())
 	_ = httpx.ArmExpectedEnd(rc, r.Header.Get("Range"), st.Size())
 	// **读取错误必须中断连接**：`http.ServeContent` 会**吞掉** io.Copy 错误且响应头已发出
 	// ⇒ 客户端只收到短包（200 + 静默截断对象）。包一层「非 EOF 即 panic(ErrAbortHandler)」，
 	// 与 /download 的 firstErrReadSeeker 同语义（测试 TestGetObject_VerifyFailureAbortsConnection）。
 	http.ServeContent(w, r, st.Name(), st.ModTime(), abortOnReadError{inner: rc, size: st.Size()})
+}
+
+// normalizeS3RangeHeader 将零长度后缀 Range 归一化为不可满足区间（ServeContent → 416）。
+func normalizeS3RangeHeader(r *http.Request, size int64) {
+	if norm := httpx.NormalizeRangeHeaderForSize(r.Header.Get("Range"), size); norm != r.Header.Get("Range") {
+		r.Header.Set("Range", norm)
+	}
 }
 
 // abortOnReadError 是 `http.ServeContent` 的输入包装，解决两件事：
