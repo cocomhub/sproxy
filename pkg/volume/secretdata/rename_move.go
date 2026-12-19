@@ -281,7 +281,11 @@ func (s *SecretdataFS) applyDirMoveLocked(from, to string) {
 	newIndex := make(map[string]*metaEntry, len(s.index))
 	for key, e := range s.index {
 		if strings.HasPrefix(key, prefix) {
-			newIndex[to+key[len(from):]] = e
+			nk := to + key[len(from):]
+			if e != nil {
+				e.rel = nk
+			}
+			newIndex[nk] = e
 		} else {
 			newIndex[key] = e
 		}
@@ -351,6 +355,7 @@ func (s *SecretdataFS) renameFileLocked(ctx context.Context, from, to string) er
 		return rerr
 	}
 	moved.dirSeg = targetContainer
+	moved.rel = to
 	delete(s.index, from)
 	s.index[to] = &moved
 	addDirKeysLocked(s.dirs, to)
