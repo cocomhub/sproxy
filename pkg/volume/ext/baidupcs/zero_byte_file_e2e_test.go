@@ -63,6 +63,7 @@ func assertEmptyRead(t *testing.T, s *Storage, ctx context.Context, key string) 
 
 // TestE2E_BaidupcsZeroByteFile 真实网盘空文件全流程（正例落真实副作用：远端真 0 字节对象）。
 func TestE2E_BaidupcsZeroByteFile(t *testing.T) {
+	t.Parallel()
 	bduss := e2eZeroBDUSS(t)
 	if strings.TrimSpace(bduss) == "" {
 		t.Skip("无百度凭据")
