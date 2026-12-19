@@ -160,3 +160,21 @@ func downloadRangeContext(r *http.Request, dp DownloadPath, owner string, tracke
 func (s *Service) downloadRangeContextForRequest(r *http.Request, dp DownloadPath) context.Context {
 	return downloadRangeContext(r, dp, normalizeOwner(s.rt.actorOf(r)), &s.rangeSeq, time.Now())
 }
+
+// chunkRangeContext 为外部卷 `/download/chunk` 构造带读取长度的 ctx，并注入同样的请求级
+// RangeIntent：相邻顺序小块同样可从第 2 段提升缓存；孤立 ≤4MiB 块保持 ExactRead 不放大。
+func (s *Service) chunkRangeContext(r *http.Request, dp DownloadPath, offset, length int64) context.Context {
+	return chunkRangeContext(r, dp, normalizeOwner(s.rt.actorOf(r)), &s.rangeSeq, offset, length, time.Now())
+}
+
+// chunkRangeContext 构建 `/download/chunk` 的 ctx（读取长度 + 相邻顺序提升意图）。
+func chunkRangeContext(r *http.Request, dp DownloadPath, owner string, tracker *rangeSequenceTracker, offset, length int64, now time.Time) context.Context {
+	ctx := WithChunkReadLength(r.Context(), length)
+	if r.Method != http.MethodGet || dp.Source == nil || offset < 0 || length <= 0 {
+		return ctx
+	}
+	key := owner + "\x00" + dp.VolumeName + "\x00" + dp.Rel
+	promote := tracker.observe(key, offset, offset+length, now)
+	intent := syncpkg.RangeIntent{Offset: offset, Length: length, PromoteCache: promote}
+	return syncpkg.WithRangeIntent(ctx, intent)
+}

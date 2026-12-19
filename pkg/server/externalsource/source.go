@@ -155,6 +155,7 @@ func (s *ExternalDownloadSource) OpenChunk(ctx context.Context) (files.SeekReadC
 	if _, ok := s.fs.(meta.ChecksumProvider); !ok {
 		return s.Open(ctx)
 	}
+	ctx = normalizeRangeIntent(ctx, s.size)
 	// 分块接口携带请求长度时按长度取窗口：小分块/小 Range 不放大成 4MiB 窗口；
 	// 未携带（内部/既有调用）保持固定 4MiB 窗口（零回归）。
 	if n, ok := files.ChunkReadLengthFrom(ctx); ok {
