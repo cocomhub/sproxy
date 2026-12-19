@@ -164,7 +164,11 @@ func (s *Service) downloadRangeContextForRequest(r *http.Request, dp DownloadPat
 // chunkRangeContext 为外部卷 `/download/chunk` 构造带读取长度的 ctx，并注入同样的请求级
 // RangeIntent：相邻顺序小块同样可从第 2 段提升缓存；孤立 ≤4MiB 块保持 ExactRead 不放大。
 func (s *Service) chunkRangeContext(r *http.Request, dp DownloadPath, offset, length int64) context.Context {
-	return chunkRangeContext(r, dp, normalizeOwner(s.rt.actorOf(r)), &s.rangeSeq, offset, length, time.Now())
+	owner := ""
+	if s != nil && s.rt.actor != nil {
+		owner = normalizeOwner(s.rt.actorOf(r))
+	}
+	return chunkRangeContext(r, dp, owner, &s.rangeSeq, offset, length, time.Now())
 }
 
 // chunkRangeContext 构建 `/download/chunk` 的 ctx（读取长度 + 相邻顺序提升意图）。
