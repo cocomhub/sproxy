@@ -107,6 +107,7 @@
 | CLI 二进制 `upload`：内部自动完整块列表秒传 → 收敛快 | 二进制路径性能基准 | 同上（对比结果输出：耗时/上传次数/ETag 权威） |
 | 库兜底（libraryAdapter + refreshByRapidUpload）：秒传刷新用**真实分块 md5 列表**（blockMD5s）→ 命中刚上传块索引 → md5 权威 | 库路径收敛机制（C-C1 修复：原 `RapidUploadNoCheckDir` 只发整文件 md5，>4MB 恒 miss） | 同上（对比结果输出） |
 | 生产默认装配（binaryAdapter 二进制优先 + 库 Fallback）：refreshByRapidUpload **透传 Fallback** 秒传能力 | 默认路径大文件收敛（C-C1 深化，与 metadata() 透传同构） | `TestRefreshByRapidUpload_FallbackBinary`（单测锁定） |
+| **0 字节文件可创建**（2026-12-19 真机验证） | 上游 CLI `pcsutil.WalkDir` **跳过 0 字节文件**（不创建对象）曾被误判为百度不支持空文件（官方开放平台 FAQ 亦称不提供空文件上传）；实际经 `RapidUpload` v2 precreate（`size=0`、content/slice/block 全部=空内容 MD5 `d41d8cd98f00b204e9800998ecf8427e`、`data_length=0`）拿 uploadid → `UploadCreateSuperFile`（`size=0`、`block_list=[空内容 MD5]`）可创建**真 0 字节远端对象**（Meta `size=0`/md5=空内容 MD5/block_list 1 项）。`Storage` 专用 `uploadZeroByte` 路径（不经 CLI / 不进入 uploadcore.Plan(size>0)）；`Get` 对 size=0 直接返回空流（不下载） | `TestE2E_BaidupcsZeroByteFile`（真机 Put/Stat/List/Get/覆盖/空↔非空/Copy/Move/Delete/StorageFS/libraryAdapter）；`TestStorage_ZeroByteLifecycle` / `TestBinaryAdapter_UploadZeroByte_UsesCreatorOrUnsupported` / `TestStageUploadFromPath_ZeroAndUnknownSize`（单测） |
 
 ### 7.5 BaiduPCS-Go 元信息子命令（`meta` / `ls`，binary-only 免下载）
 

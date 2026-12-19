@@ -20,6 +20,11 @@ func (s *Storage) Get(ctx context.Context, key string) (io.ReadCloser, *ObjectMe
 	if err != nil {
 		return nil, nil, mapPCSError(err)
 	}
+	// 0 字节文件没有需要下载的内容：直接返回空流（避免对空对象发下载请求，CLI 对 0B 的
+	// 处理也不可靠；内容确定性 = 空文件本身）。
+	if meta != nil && meta.Size == 0 {
+		return io.NopCloser(strings.NewReader("")), meta, nil
+	}
 	remote, err := s.remotePath(key)
 	if err != nil {
 		return nil, nil, err

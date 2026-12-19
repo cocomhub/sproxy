@@ -339,9 +339,11 @@ var _ = [1]struct{}{}[uploadBlockSize/syncpkg.BlockMD5Size-1]
 // 百度对 ≥4 MiB 的分片上传，`md5` 字段是分片组合值或标注「可能不正确」⇒ 不得据以判定一致。
 const md5ReliableMaxSize = int64(syncpkg.BlockMD5Size)
 
-// verifyZeroByteAfterUpload 是 0 字节文件的上传后复核（2026-12-11 真机）：
-// 百度对空对象不返回 ETag、无 block_list，且「size 容差」分支因 `size > 0` 不成立被跳过
-// ⇒ 此前判不一致 → 重传 3 次 → 500。空文件内容唯一确定：远端大小 0 即一致，非 0 才是真不一致。
+// verifyZeroByteAfterUpload 是 0 字节文件的上传后复核兜底：
+// 专用空文件创建链路（empty_file.go，2026-12-19）的远端 meta 正常返回 ETag=空内容 MD5，
+// 走上方 md5 相等分支；若某些元信息路径缺 ETag（空对象无 ETag/block_list），
+// 「size 容差」分支因 `size > 0` 不成立会被跳过 ⇒ 需此处按空文件唯一确定的语义判定：
+// 远端大小 0 即一致，非 0 才是真不一致。
 func (s *Storage) verifyZeroByteAfterUpload(key string, meta *ObjectMeta, attempt int) (*ObjectMeta, bool, error) {
 	if meta.Size == 0 {
 		return meta, true, nil
