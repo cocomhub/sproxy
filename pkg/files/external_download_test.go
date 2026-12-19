@@ -163,6 +163,71 @@ func TestService_Download_SourceRange206(t *testing.T) {
 	}
 }
 
+// TestService_Download_SourceExternalChecksum 锁定外部卷 `/download` 必须把读取源的
+// ChecksumSource 结果写入 OpenedFile：响应带 X-File-Checksum + 强 ETag，并可支持 If-Range
+// 命中 206 / 失配 200 全量（否则外部加密卷只有 Last-Modified，ETag 条件请求不可用）。
+func TestService_Download_SourceExternalChecksum(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	const body = "external checksum payload"
+	src := &fakeSource{data: []byte(body), checksum: "sha256:abc123"}
+	env.resolveDownloadPath = func(r *http.Request) (DownloadPath, error) {
+		return DownloadPath{Filename: "f.bin", VolumeName: "secret", Source: src}, nil
+	}
+	env.rebuild()
+
+	req := readReq("alice", "GET", "/download?filename=f.bin")
+	rr := httptest.NewRecorder()
+	env.svc.Download(rr, req)
+	if rr.Code != http.StatusOK || rr.Body.String() != body {
+		t.Fatalf("全量下载失败: code=%d body=%q", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("X-File-Checksum"); got != "sha256:abc123" {
+		t.Fatalf("X-File-Checksum=%q want sha256:abc123", got)
+	}
+	if got := rr.Header().Get("ETag"); got != `"sha256:abc123"` {
+		t.Fatalf("ETag=%q want quoted checksum", got)
+	}
+
+	reqMatch := readReq("alice", "GET", "/download?filename=f.bin")
+	reqMatch.Header.Set("Range", "bytes=2-9")
+	reqMatch.Header.Set("If-Range", `"sha256:abc123"`)
+	rrMatch := httptest.NewRecorder()
+	env.svc.Download(rrMatch, reqMatch)
+	if rrMatch.Code != http.StatusPartialContent || rrMatch.Body.String() != body[2:10] {
+		t.Fatalf("If-Range 命中应 206 区间: code=%d body=%q", rrMatch.Code, rrMatch.Body.String())
+	}
+
+	reqMiss := readReq("alice", "GET", "/download?filename=f.bin")
+	reqMiss.Header.Set("Range", "bytes=2-9")
+	reqMiss.Header.Set("If-Range", `"other"`)
+	rrMiss := httptest.NewRecorder()
+	env.svc.Download(rrMiss, reqMiss)
+	if rrMiss.Code != http.StatusOK || rrMiss.Body.String() != body {
+		t.Fatalf("If-Range 失配应 200 全量: code=%d body=%q", rrMiss.Code, rrMiss.Body.String())
+	}
+}
+
+// TestService_Download_SourceExternalNoChecksum 回归：未实现 ChecksumSource 的读取源
+// 不得伪造 ETag/X-File-Checksum。
+func TestService_Download_SourceExternalNoChecksum(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.resolveDownloadPath = func(r *http.Request) (DownloadPath, error) {
+		return DownloadPath{Filename: "plain.bin", VolumeName: "plain", Source: &plainSource{data: []byte("payload")}}, nil
+	}
+	env.rebuild()
+	req := readReq("alice", "GET", "/download?filename=plain.bin")
+	rr := httptest.NewRecorder()
+	env.svc.Download(rr, req)
+	if rr.Code != http.StatusOK || rr.Body.String() != "payload" {
+		t.Fatalf("下载失败: code=%d body=%q", rr.Code, rr.Body.String())
+	}
+	if rr.Header().Get("ETag") != "" || rr.Header().Get("X-File-Checksum") != "" {
+		t.Fatalf("无 ChecksumSource 不得伪造校验头: etag=%q checksum=%q", rr.Header().Get("ETag"), rr.Header().Get("X-File-Checksum"))
+	}
+}
+
 // TestService_Download_SourceFull200：外部卷服务端读取源无 Range → 200 全量整流。
 func TestService_Download_SourceFull200(t *testing.T) {
 	t.Parallel()

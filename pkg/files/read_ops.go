@@ -770,7 +770,16 @@ func (s *Service) openExternalSource(ctx context.Context, dp DownloadPath) (Open
 		s.logReadFailureThrottled(dp.Filename, dp.VolumeName, oerr)
 		return OpenedFile{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgOpenFileFailed}
 	}
-	return OpenedFile{File: seeker, Info: info}, nil
+	out := OpenedFile{File: seeker, Info: info}
+	// 外部读取源声明 ChecksumSource（secretdata/trusted 的明文 SHA-256）时一并透出：
+	// 供 `/download` 写 X-File-Checksum 与强 ETag（If-Range 条件请求/断点续传依赖）。
+	// Open 通常已读并缓存同一次请求的 FileMeta ⇒ 这里再取是零额外远端读。
+	if cs, ok := dp.Source.(ChecksumSource); ok && !dp.Ciphertext {
+		if sum, ok2 := cs.Checksum(ctx); ok2 {
+			out.Checksum = sum
+		}
+	}
+	return out, nil
 }
 
 // checksumStoreReady 返回可用于**逐条**查询的台账（未装配 ⇒ nil）；台账为空时按 owner
