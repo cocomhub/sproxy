@@ -139,10 +139,7 @@ func (s *ExternalDownloadSource) OpenChunk(ctx context.Context) (files.SeekReadC
 	// 分块接口携带请求长度时按长度取窗口：小分块/小 Range 不放大成 4MiB 窗口；
 	// 未携带（内部/既有调用）保持固定 4MiB 窗口（零回归）。
 	if n, ok := files.ChunkReadLengthFrom(ctx); ok {
-		win := min(n, int64(4<<20))
-		if win < 1 {
-			win = 1
-		}
+		win := max(min(n, int64(4<<20)), 1)
 		if rs, err := syncpkg.NewRangeSeekerWithHint(ctx, s.fs, s.rel, s.size, win); err == nil {
 			return rs, nil
 		}
