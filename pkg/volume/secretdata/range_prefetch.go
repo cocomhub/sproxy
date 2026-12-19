@@ -74,13 +74,26 @@ func shouldUseExactRangeRead(offset, end int64, prefetchWhole bool) bool {
 	return span > 0 && span < exactRangeReadMaxSpan
 }
 
-// rangeReadContext 为需段读的小范围/请求级精确区间加 cache.WithExactRangeRead 标记；
-// 大范围/整块预取（且无 ExactRead intent）透传原 ctx。
-func rangeReadContext(ctx context.Context, offset, end int64, prefetchWhole bool) context.Context {
-	if in, ok := syncpkg.RangeIntentFrom(ctx); ok && in.ExactRead {
-		return cachepkg.WithExactRangeRead(ctx)
+// rangeReadExact 判断本次读是否需向缓存层传精确区间标记：
+//   - 请求级 ExactRead（孤立小范围）恒 true；
+//   - 请求级 PromoteCache（已识别顺序访问）恒 false（允许 CFS PartWindow 回填）；
+//   - 其余按单窗口跨度回退 shouldUseExactRangeRead（零回归）。
+func rangeReadExact(ctx context.Context, offset, end int64, prefetchWhole bool) bool {
+	if in, ok := syncpkg.RangeIntentFrom(ctx); ok {
+		if in.ExactRead {
+			return true
+		}
+		if in.PromoteCache {
+			return false
+		}
 	}
-	if shouldUseExactRangeRead(offset, end, prefetchWhole) {
+	return shouldUseExactRangeRead(offset, end, prefetchWhole)
+}
+
+// rangeReadContext 为需段读的小范围/请求级精确区间加 cache.WithExactRangeRead 标记；
+// 大范围/整块预取/顺序提升（无 ExactRead intent）透传原 ctx。
+func rangeReadContext(ctx context.Context, offset, end int64, prefetchWhole bool) context.Context {
+	if rangeReadExact(ctx, offset, end, prefetchWhole) {
 		return cachepkg.WithExactRangeRead(ctx)
 	}
 	return ctx

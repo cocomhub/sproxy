@@ -30,6 +30,24 @@ func TestPrefetchWholeForRequest_ExactIntentSuppresses(t *testing.T) {
 	}
 }
 
+func TestRangeReadExact_RangeIntent(t *testing.T) {
+	t.Parallel()
+	promoted := syncpkg.WithRangeIntent(context.Background(), syncpkg.RangeIntent{PromoteCache: true})
+	if rangeReadExact(promoted, 0, 256<<10, false) {
+		t.Fatal("顺序提升（PromoteCache）必须关闭精确区间标记，允许 CFS Part 回填")
+	}
+	exact := syncpkg.WithRangeIntent(context.Background(), syncpkg.RangeIntent{ExactRead: true})
+	if !rangeReadExact(exact, 0, 4<<20, true) {
+		t.Fatal("请求级 ExactRead 即使大窗口/整块预取路径也必须精确标记")
+	}
+	if !rangeReadExact(context.Background(), 0, 256<<10, false) {
+		t.Fatal("无 intent 的 256KiB 小窗口应沿用原有精确标记（零回归）")
+	}
+	if rangeReadExact(context.Background(), 0, 4<<20, false) {
+		t.Fatal("无 intent 的 4MiB 窗口不应被精确标记（零回归）")
+	}
+}
+
 // TestRangeIntentExact_SegmentOnlyNoChunkCache 锁定请求级精确读在 secretdata 的端到端效果：
 // 2MiB 读（正常覆盖 4MiB 块的一半 ⇒ 会整块预取/内存缓存）带 ExactRead 时只取目标
 // blocklet 段（底层字节远小于整块），且不写整块明文缓存。
