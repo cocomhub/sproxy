@@ -286,6 +286,14 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	// （评审 P0：分享面静默损坏），密文长度当 Content-Length 还会导致客户端 unexpected EOF。
 	// 外部卷（含 secretdata）经 ownerSource.OpenRead（卷 FS 层透明解密），本地卷经
 	// openUserVisibleRead —— 两者都是「用户可见」语义（缺陷修复 2026-10-21）。
+	size, serr := shareSourceSize(src)
+	if serr != nil {
+		http.Error(w, "文件状态读取失败", http.StatusInternalServerError)
+		return
+	}
+	if s.serveShareRange(w, r, token, src, link, size) {
+		return
+	}
 	f, err := src.OpenRead(r.Context())
 	if err != nil {
 		http.Error(w, "文件读取失败", http.StatusInternalServerError)
@@ -293,21 +301,52 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	s.streamFile(w, r, token, link, f, size)
+}
+
+// shareSourceSize 返回分享源的用户可见长度（本地加密卷为明文长度）。
+func shareSourceSize(src *sourceview.Source) (int64, error) {
 	size := src.Size
 	if src.Local != nil {
-		// 本地卷以**用户可见长度**为准（加密卷逻辑长度 ≠ 文件系统物理长度）。
-		if s2, serr := rootfs.UserVisibleSize(src.Local, src.Rel); serr == nil {
-			size = s2
-		} else {
-			http.Error(w, "文件状态读取失败", http.StatusInternalServerError)
-			return
+		s2, serr := rootfs.UserVisibleSize(src.Local, src.Rel)
+		if serr != nil {
+			return 0, serr
 		}
+		size = s2
 	}
 	if size < 0 {
 		size = 0
 	}
+	return size, nil
+}
 
-	s.streamFile(w, r, token, link, f, size)
+// serveShareRange 处理分享 GET 的单区间 Range；返回 true 表示已写出响应（206/416/500），
+// false 表示无/不处理 Range，交回全量 200 分支。
+func (s *Service) serveShareRange(w http.ResponseWriter, r *http.Request, token string, src *sourceview.Source, link *Link, size int64) bool {
+	if strings.TrimSpace(r.Header.Get("Range")) == "" {
+		return false
+	}
+	rng, present, rerr := resolveShareRange(r.Header.Get("Range"), size)
+	if rerr != nil {
+		s.setHeaders(w, link)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+		http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
+		return true
+	}
+	if !present {
+		return false // 多区间暂不处理：保持全量 200 旧语义
+	}
+	f, oerr := src.OpenRangeRead(r.Context(), rng.Start, rng.Length)
+	if oerr != nil {
+		if s.logger != nil {
+			s.logger.Warn("分享 Range 文件打开失败", "token", token, "error", oerr)
+		}
+		http.Error(w, "文件读取失败", http.StatusInternalServerError)
+		return true
+	}
+	defer f.Close()
+	s.streamRangeFile(w, r, token, link, f, rng, size)
+	return true
 }
 
 // resolveShareAccess 校验分享链接有效性并消费（Peek → 源定位 → 文件存在 → Consume）。
@@ -445,6 +484,37 @@ func (s *Service) streamFile(w http.ResponseWriter, r *http.Request, token strin
 	if err != nil {
 		s.logger.Warn("分享文件流式传输中断", "token", token, "error", err)
 		return
+	}
+	s.recordStreamDownload(link.Volume, n, time.Since(start))
+}
+
+// streamRangeFile 写出分享单区间 206 响应；与 streamFile 共用分享响应头/限速/计量口径。
+func (s *Service) streamRangeFile(w http.ResponseWriter, r *http.Request, token string, link *Link,
+	f io.Reader, rng shareByteRange, size int64) {
+	if s == nil {
+		return
+	}
+	w.Header().Set(httpx.HeaderContentType, "application/octet-stream")
+	s.setHeaders(w, link)
+	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
+	w.Header().Set("Content-Length", strconv.FormatInt(rng.Length, 10))
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rng.Start, rng.End, size))
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.WriteHeader(http.StatusPartialContent)
+	start := time.Now()
+	out := w
+	if fs := s.fileSvc(); fs != nil {
+		out = fs.LimitWriter(w, r)
+	}
+	n, err := iocopy.CopyWithContext(r.Context(), out, io.LimitReader(f, rng.Length))
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("分享文件 Range 流式传输中断", "token", token, "error", err)
+		}
+		return
+	}
+	if n != rng.Length && s.logger != nil {
+		s.logger.Warn("分享文件 Range 响应短读", "token", token, "got", n, "want", rng.Length)
 	}
 	s.recordStreamDownload(link.Volume, n, time.Since(start))
 }
