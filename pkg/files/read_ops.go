@@ -774,7 +774,7 @@ func (s *Service) openExternalSource(ctx context.Context, dp DownloadPath) (Open
 	// 外部读取源声明 ChecksumSource（secretdata/trusted 的明文 SHA-256）时一并透出：
 	// 供 `/download` 写 X-File-Checksum 与强 ETag（If-Range 条件请求/断点续传依赖）。
 	// Open 通常已读并缓存同一次请求的 FileMeta ⇒ 这里再取是零额外远端读。
-	if cs, ok := dp.Source.(ChecksumSource); ok {
+	if cs, ok := dp.Source.(ChecksumSource); ok && !dp.Ciphertext {
 		if sum, ok2 := cs.Checksum(ctx); ok2 {
 			out.Checksum = sum
 		}
