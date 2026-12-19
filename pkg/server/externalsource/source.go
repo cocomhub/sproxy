@@ -98,11 +98,30 @@ func (s *ExternalDownloadSource) Stat(ctx context.Context) (fs.FileInfo, error) 
 	return externalFileInfo{name: s.rel, size: s.size, modTime: modTime}, nil
 }
 
+// exactRangeIntentMaxLen 是请求级精确读的最大长度：≤4MiB 的孤立单区间 Range
+// 只读目标区间（不预取整块、不新建窗口 Part）；顺序相邻请求提升后放行缓存回填。
+const exactRangeIntentMaxLen = int64(4 << 20)
+
+// normalizeRangeIntent 在已知文件大小时补全开放区间长度，并确定 ExactRead：
+// 只有非顺序提升且长度已知 ≤ exactRangeIntentMaxLen 的单区间请求才进入精确读。
+func normalizeRangeIntent(ctx context.Context, size int64) context.Context {
+	in, ok := syncpkg.RangeIntentFrom(ctx)
+	if !ok {
+		return ctx
+	}
+	if in.Offset >= 0 && in.Length <= 0 && size >= in.Offset {
+		in.Length = size - in.Offset
+	}
+	in.ExactRead = !in.PromoteCache && in.Length > 0 && in.Length <= exactRangeIntentMaxLen
+	return syncpkg.WithRangeIntent(ctx, in)
+}
+
 // Open 实现 files.DownloadSource：返回 RangeSeeker（io.ReadSeeker 适配 OpenRangeRead）。
 // 底层无 RangeReader → 报错（调用方退整流 200）。
 // 信任保证演进：fsys 为可信卷（装配层注入 fileMeta 读取器）→ 包装 VerifyReadSeeker
 // 逐分块校验（下载比对 meta，静默损坏 fail-closed 不发损坏内容）。
 func (s *ExternalDownloadSource) Open(ctx context.Context) (files.SeekReadCloser, error) {
+	ctx = normalizeRangeIntent(ctx, s.size)
 	seeker := s.newDownloadSeeker(ctx)
 	if s.fileMeta != nil {
 		if fm, ferr := s.cachedFileMeta(ctx); ferr == nil && fm != nil {

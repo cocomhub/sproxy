@@ -251,7 +251,7 @@ func (s *SecretdataFS) readChunkRangeBytesImpl(ctx context.Context, e *metaEntry
 	if s.blockCache != nil {
 		budget = s.blockCache.Budget()
 	}
-	prefetchWhole := shouldPrefetchWholeChunk(ci, offset, end, budget)
+	prefetchWhole := prefetchWholeForRequest(ctx, ci, offset, end, budget)
 	readCtx := rangeReadContext(ctx, offset, end, prefetchWhole)
 	if s.blockCache == nil {
 		return s.readChunkRangeBytesUncached(readCtx, e, keyBytes, salt, ci, rel, offset, end)
