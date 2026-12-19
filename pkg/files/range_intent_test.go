@@ -121,6 +121,34 @@ func TestRangeSequenceTracker_BoundedEntries(t *testing.T) {
 	}
 }
 
+func TestChunkRangeContext(t *testing.T) {
+	t.Parallel()
+	tr := &rangeSequenceTracker{}
+	now := time.Unix(3500, 0)
+	dp := DownloadPath{VolumeName: "v", Rel: "user/f.bin", Source: stubDownloadSource{}}
+	mk := func() *http.Request {
+		return httptest.NewRequest(http.MethodGet, "/download/chunk?filename=f.bin", nil)
+	}
+	firstCtx := chunkRangeContext(mk(), dp, "owner", tr, 0, 262144, now)
+	if n, ok := ChunkReadLengthFrom(firstCtx); !ok || n != 262144 {
+		t.Fatalf("首块 ChunkReadLength=%d ok=%v want 262144", n, ok)
+	}
+	first, ok := syncpkg.RangeIntentFrom(firstCtx)
+	if !ok || first.Offset != 0 || first.Length != 262144 || first.PromoteCache {
+		t.Fatalf("首块 intent=%+v ok=%v 不应 promote", first, ok)
+	}
+	secondCtx := chunkRangeContext(mk(), dp, "owner", tr, 262144, 262144, now.Add(time.Second))
+	second, ok := syncpkg.RangeIntentFrom(secondCtx)
+	if !ok || second.Offset != 262144 || second.Length != 262144 || !second.PromoteCache {
+		t.Fatalf("相邻第二块 intent=%+v ok=%v 应 promote", second, ok)
+	}
+	dpNoSource := DownloadPath{VolumeName: "v", Rel: "user/f.bin"}
+	noSource := chunkRangeContext(mk(), dpNoSource, "owner", tr, 0, 262144, now)
+	if _, ok := syncpkg.RangeIntentFrom(noSource); ok {
+		t.Fatal("无外部 Source 的 chunk 不得注入 intent")
+	}
+}
+
 func TestDownloadRangeContext(t *testing.T) {
 	t.Parallel()
 	tr := &rangeSequenceTracker{}
