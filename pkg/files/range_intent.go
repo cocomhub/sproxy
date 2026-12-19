@@ -11,6 +11,7 @@ package files
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -137,48 +138,172 @@ func (t *rangeSequenceTracker) pruneLocked(now time.Time) {
 	}
 }
 
-// downloadRangeContext 为外部卷 `/download` 的单区间请求注入 RangeIntent（失败/不支持
-// 场景返回原请求 ctx，零行为变化）。
-func downloadRangeContext(r *http.Request, dp DownloadPath, owner string, tracker *rangeSequenceTracker, now time.Time) context.Context {
-	ctx := r.Context()
-	if r.Method != http.MethodGet || dp.Source == nil || r.Header.Get("If-Range") != "" || r.URL.Query().Get("transform") != "" {
-		return ctx
+// rangeIntentMetrics 是可选计量能力：装配层 *metrics.Metrics 实现；测试/旧替身无需实现（类型断言）。
+type rangeIntentMetrics interface {
+	RecordRangeIntent(endpoint, mode string, bytes int64)
+	RecordRangeIntentSkipped(endpoint, reason string)
+}
+
+const (
+	rangeSkipNonGet           = "non_get"
+	rangeSkipLocalVolume      = "local_volume"
+	rangeSkipNoSource         = "no_source"
+	rangeSkipIfRange          = "if_range"
+	rangeSkipTransform        = "transform"
+	rangeSkipUnsupportedRange = "unsupported_range"
+	rangeSkipInvalidRange     = "invalid_range"
+)
+
+type rangeIntentDecision struct {
+	mode   string // exact/promote/normal/unknown；空 = 未注入（非 Range 或 skip）
+	skip   string // 非空 = 未注入并记录跳过原因
+	length int64
+}
+
+func rangeSequenceKey(owner string, dp DownloadPath) string {
+	return owner + "\x00" + dp.VolumeName + "\x00" + dp.Rel
+}
+
+// rangeIntentMode 按文件层已知信息归类最终 intent 模式（与 external source 归一化阈值同源：
+// /download ≤4MiB 精确；/download/chunk <4MiB 精确，4MiB 默认整块保持正常缓存）。
+func rangeIntentMode(promote bool, length int64, chunkEndpoint bool) string {
+	if promote {
+		return syncpkg.RangeIntentModePromote
 	}
-	span, ok := httpx.ParseSingleRangeHeader(r.Header.Get("Range"))
+	if length <= 0 {
+		return syncpkg.RangeIntentModeUnknown
+	}
+	limit := syncpkg.RangeExactMaxBytes
+	if chunkEndpoint {
+		limit--
+	}
+	if length <= limit {
+		return syncpkg.RangeIntentModeExact
+	}
+	return syncpkg.RangeIntentModeNormal
+}
+
+// buildDownloadRangeContext 为外部卷 `/download` 构造 RangeIntent 及决策元数据。
+func buildDownloadRangeContext(r *http.Request, dp DownloadPath, owner string, tracker *rangeSequenceTracker, now time.Time) (context.Context, rangeIntentDecision) {
+	ctx := r.Context()
+	rangeHeader := strings.TrimSpace(r.Header.Get("Range"))
+	if rangeHeader == "" {
+		return ctx, rangeIntentDecision{} // 非 Range 请求不计 intent 指标
+	}
+	if r.Method != http.MethodGet {
+		return ctx, rangeIntentDecision{skip: rangeSkipNonGet}
+	}
+	if dp.Source == nil {
+		return ctx, rangeIntentDecision{skip: rangeSkipLocalVolume}
+	}
+	if r.Header.Get("If-Range") != "" {
+		return ctx, rangeIntentDecision{skip: rangeSkipIfRange}
+	}
+	if r.URL.Query().Get("transform") != "" {
+		return ctx, rangeIntentDecision{skip: rangeSkipTransform}
+	}
+	span, ok := httpx.ParseSingleRangeHeader(rangeHeader)
 	if !ok {
-		return ctx
+		return ctx, rangeIntentDecision{skip: rangeSkipUnsupportedRange}
 	}
 	intent := syncpkg.RangeIntent{Offset: span.Start, Length: span.Length}
 	if span.Start >= 0 && span.Length > 0 {
-		key := owner + "\x00" + dp.VolumeName + "\x00" + dp.Rel
-		intent.PromoteCache = tracker.observe(key, span.Start, span.Start+span.Length, now)
+		intent.PromoteCache = tracker.observe(rangeSequenceKey(owner, dp), span.Start, span.Start+span.Length, now)
 	}
-	return syncpkg.WithRangeIntent(ctx, intent)
+	return syncpkg.WithRangeIntent(ctx, intent), rangeIntentDecision{
+		mode:   rangeIntentMode(intent.PromoteCache, span.Length, false),
+		length: span.Length,
+	}
 }
 
-// downloadRangeContextForRequest 是 Download 的实例入口（注入本 Service 的顺序追踪器）。
+// downloadRangeContext 为外部卷 `/download` 的单区间请求注入 RangeIntent（失败/不支持
+// 场景返回原请求 ctx，零行为变化；指标在 Request 入口记录）。
+func downloadRangeContext(r *http.Request, dp DownloadPath, owner string, tracker *rangeSequenceTracker, now time.Time) context.Context {
+	ctx, _ := buildDownloadRangeContext(r, dp, owner, tracker, now)
+	return ctx
+}
+
+// downloadRangeContextForRequest 是 Download 的实例入口（注入本 Service 的顺序追踪器并记录指标）。
 func (s *Service) downloadRangeContextForRequest(r *http.Request, dp DownloadPath) context.Context {
-	return downloadRangeContext(r, dp, normalizeOwner(s.rt.actorOf(r)), &s.rangeSeq, time.Now())
+	owner := ""
+	if s != nil && s.rt.actor != nil {
+		owner = normalizeOwner(s.rt.actorOf(r))
+	}
+	ctx, decision := buildDownloadRangeContext(r, dp, owner, &s.rangeSeq, time.Now())
+	s.recordRangeIntentResult(syncpkg.RangeIntentEndpointDownload, decision)
+	return ctx
 }
 
-// chunkRangeContext 为外部卷 `/download/chunk` 构造带读取长度的 ctx，并注入同样的请求级
-// RangeIntent：相邻顺序小块同样可从第 2 段提升缓存；孤立 ≤4MiB 块保持 ExactRead 不放大。
+// buildChunkRangeContext 构建 `/download/chunk` 的 ctx（读取长度 + 相邻顺序提升意图）。
+func buildChunkRangeContext(r *http.Request, dp DownloadPath, owner string, tracker *rangeSequenceTracker, offset, length int64, now time.Time) (context.Context, rangeIntentDecision) {
+	ctx := WithChunkReadLength(r.Context(), length)
+	if r.Method != http.MethodGet {
+		return ctx, rangeIntentDecision{skip: rangeSkipNonGet}
+	}
+	if dp.Source == nil {
+		return ctx, rangeIntentDecision{skip: rangeSkipNoSource}
+	}
+	if offset < 0 || length <= 0 {
+		return ctx, rangeIntentDecision{skip: rangeSkipInvalidRange}
+	}
+	promote := tracker.observe(rangeSequenceKey(owner, dp), offset, offset+length, now)
+	intent := syncpkg.RangeIntent{Offset: offset, Length: length, PromoteCache: promote}
+	return syncpkg.WithRangeIntent(ctx, intent), rangeIntentDecision{
+		mode:   rangeIntentMode(promote, length, true),
+		length: length,
+	}
+}
+
+// chunkRangeContext 为 `/download/chunk` 构造带读取长度的 ctx，并注入同样的请求级
+// RangeIntent：相邻顺序小块可从第 2 段提升缓存；孤立 <4MiB 块保持 ExactRead 不放大。
 func (s *Service) chunkRangeContext(r *http.Request, dp DownloadPath, offset, length int64) context.Context {
 	owner := ""
 	if s != nil && s.rt.actor != nil {
 		owner = normalizeOwner(s.rt.actorOf(r))
 	}
-	return chunkRangeContext(r, dp, owner, &s.rangeSeq, offset, length, time.Now())
+	ctx, decision := buildChunkRangeContext(r, dp, owner, &s.rangeSeq, offset, length, time.Now())
+	s.recordRangeIntentResult(syncpkg.RangeIntentEndpointChunk, decision)
+	return ctx
 }
 
-// chunkRangeContext 构建 `/download/chunk` 的 ctx（读取长度 + 相邻顺序提升意图）。
+// chunkRangeContext 构建 `/download/chunk` 的 ctx（纯函数入口，测试/既有调用兼容）。
 func chunkRangeContext(r *http.Request, dp DownloadPath, owner string, tracker *rangeSequenceTracker, offset, length int64, now time.Time) context.Context {
-	ctx := WithChunkReadLength(r.Context(), length)
-	if r.Method != http.MethodGet || dp.Source == nil || offset < 0 || length <= 0 {
-		return ctx
+	ctx, _ := buildChunkRangeContext(r, dp, owner, tracker, offset, length, now)
+	return ctx
+}
+
+func (s *Service) recordRangeIntentResult(endpoint string, decision rangeIntentDecision) {
+	if decision.skip != "" {
+		s.recordRangeIntentSkipped(endpoint, decision.skip)
+		return
 	}
-	key := owner + "\x00" + dp.VolumeName + "\x00" + dp.Rel
-	promote := tracker.observe(key, offset, offset+length, now)
-	intent := syncpkg.RangeIntent{Offset: offset, Length: length, PromoteCache: promote}
-	return syncpkg.WithRangeIntent(ctx, intent)
+	if decision.mode != "" {
+		s.recordRangeIntent(endpoint, decision.mode, decision.length)
+	}
+}
+
+func (s *Service) recordRangeIntent(endpoint, mode string, bytes int64) {
+	if s == nil {
+		return
+	}
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
+		return
+	}
+	if m, ok := mr.(rangeIntentMetrics); ok {
+		m.RecordRangeIntent(endpoint, mode, bytes)
+	}
+}
+
+func (s *Service) recordRangeIntentSkipped(endpoint, reason string) {
+	if s == nil {
+		return
+	}
+	mr := s.rt.metricsRecorder()
+	if mr == nil {
+		return
+	}
+	if m, ok := mr.(rangeIntentMetrics); ok {
+		m.RecordRangeIntentSkipped(endpoint, reason)
+	}
 }

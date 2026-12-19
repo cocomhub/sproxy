@@ -675,6 +675,8 @@ fail-closed；两口令不得合置一处。实现见 `pkg/volume/secrets/passph
     4 条并发顺序流（交错读者互不覆盖），非相邻跳转/过期/TTL 重置；追踪器仅进程内、有界 512 文件键、
     不持久化、不影响正确性。外部读取源实现 `ChecksumSource` 时 `/download` 同时透出
     `X-File-Checksum` + 强 ETag（If-Range 条件请求/断点续传可用），Open 已读取同次 FileMeta ⇒ 无额外远端读。
+    决策指标经 `/metrics` 暴露（`sproxy_range_intent_total{endpoint,mode}` /
+    `sproxy_range_intent_requested_bytes_total` / `sproxy_range_intent_skipped_total{endpoint,reason}`，见 `docs/api.md`）。
   - 仅**未实现 `RangeReader` 的底层**才回退「整块下载 + 段内定位」。块内 blocklet 索引内建；`OpenRead`
     的可 seek 句柄经 `sync.RangeSeeker`（4MiB 窗口、跨窗续读）复用**同一**原语，无第二套实现。
 - **流式写覆盖边界**：可 seek 源（multipart 上传 / `*os.File` / 转存本地产物 / sync / 备份恢复 /

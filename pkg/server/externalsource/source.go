@@ -98,14 +98,10 @@ func (s *ExternalDownloadSource) Stat(ctx context.Context) (fs.FileInfo, error) 
 	return externalFileInfo{name: s.rel, size: s.size, modTime: modTime}, nil
 }
 
-// exactRangeIntentMaxLen 是请求级精确读的最大长度：≤4MiB 的孤立单区间 Range
-// 只读目标区间（不预取整块、不新建窗口 Part）；顺序相邻请求提升后放行缓存回填。
-const exactRangeIntentMaxLen = int64(4 << 20)
-
 // normalizeRangeIntent 在已知文件大小时补全开放区间长度，并确定 ExactRead：
-// 只有非顺序提升且长度已知 ≤ exactRangeIntentMaxLen 的单区间请求才进入精确读。
+// 只有非顺序提升且长度已知 ≤ RangeExactMaxBytes 的单区间请求才进入精确读。
 func normalizeRangeIntent(ctx context.Context, size int64) context.Context {
-	return normalizeRangeIntentLimit(ctx, size, exactRangeIntentMaxLen)
+	return normalizeRangeIntentLimit(ctx, size, syncpkg.RangeExactMaxBytes)
 }
 
 // normalizeRangeIntentLimit 同 normalizeRangeIntent，但可指定精确读的长度上界：
@@ -162,7 +158,7 @@ func (s *ExternalDownloadSource) OpenChunk(ctx context.Context) (files.SeekReadC
 	if _, ok := s.fs.(meta.ChecksumProvider); !ok {
 		return s.Open(ctx)
 	}
-	ctx = normalizeRangeIntentLimit(ctx, s.size, exactRangeIntentMaxLen-1)
+	ctx = normalizeRangeIntentLimit(ctx, s.size, syncpkg.RangeExactMaxBytes-1)
 	// 分块接口携带请求长度时按长度取窗口：小分块/小 Range 不放大成 4MiB 窗口；
 	// 未携带（内部/既有调用）保持固定 4MiB 窗口（零回归）。
 	if n, ok := files.ChunkReadLengthFrom(ctx); ok {

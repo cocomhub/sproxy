@@ -283,6 +283,44 @@ func TestMetrics_RecordRateLimitRejected(t *testing.T) {
 	}
 }
 
+func TestMetrics_RecordRangeIntent(t *testing.T) {
+	t.Parallel()
+
+	m := NewMetrics()
+	m.RecordRangeIntent("download", "exact", 4096)
+	m.RecordRangeIntent("download", "exact", 8192)
+	m.RecordRangeIntent("download", "promote", 262144)
+	m.RecordRangeIntent("download_chunk", "normal", 0) // 未知/非正字节只计次数
+	m.RecordRangeIntent("", "exact", 1)                // 空 endpoint 忽略
+	m.RecordRangeIntentSkipped("download", "if_range")
+	m.RecordRangeIntentSkipped("download_chunk", "no_source")
+	m.RecordRangeIntentSkipped("", "if_range")
+
+	assertSamplesEqual(t, m.RangeIntentSamples(), map[string]int64{
+		`endpoint="download",mode="exact"`:        2,
+		`endpoint="download",mode="promote"`:      1,
+		`endpoint="download_chunk",mode="normal"`: 1,
+	})
+	assertSamplesEqual(t, m.RangeIntentBytesSamples(), map[string]int64{
+		`endpoint="download",mode="exact"`:   12288,
+		`endpoint="download",mode="promote"`: 262144,
+	})
+	assertSamplesEqual(t, m.RangeIntentSkippedSamples(), map[string]int64{
+		`endpoint="download",reason="if_range"`:        1,
+		`endpoint="download_chunk",reason="no_source"`: 1,
+	})
+
+	var nilMetrics *Metrics
+	nilMetrics.RecordRangeIntent("download", "exact", 1)
+	nilMetrics.RecordRangeIntentSkipped("download", "if_range")
+	if got := nilMetrics.RangeIntentSamples(); got != nil {
+		t.Fatalf("nil 接收者 RangeIntentSamples=%v, want nil", got)
+	}
+	if got := nilMetrics.RangeIntentSkippedSamples(); got != nil {
+		t.Fatalf("nil 接收者 RangeIntentSkippedSamples=%v, want nil", got)
+	}
+}
+
 func TestMetrics_RecordMeshDial(t *testing.T) {
 	t.Parallel()
 
