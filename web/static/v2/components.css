@@ -1088,7 +1088,7 @@ body.pv-open, body.dr-open { overflow: hidden; }
   .au-col-file { width: auto; min-width: 0; }
   .au-col-md5 { width: 104px; }
   .au-col-total { width: 68px; }
-  .au-col-act { width: 28px; padding-right: 4px; }
+  .au-upload-table .au-col-act { width: 34px; padding-left: 2px; padding-right: 4px; }
   .au-m-vol { display: inline; }
   .au-detail-grid { grid-template-columns: 1fr; }
   .au-detail-top { align-items: flex-start; flex-wrap: wrap; }
