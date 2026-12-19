@@ -14,7 +14,7 @@ import (
 
 // physfootprint_test.go 钉住 secretdata 卷的**物理足迹**口径（配额模型 v3：只按物理占用记账）。
 //
-// 注：空文件（size=0）本卷不支持（shardseal 拒绝空分块），故用例从 1KB 起。
+// 注：空文件（size=0）仅 meta 落盘也已支持；本表仍从 1KB 起以覆盖内容分块路径。
 //
 // 决定性事实：meta blob **pad 到 [base, 2·base)**（默认 base = Block.Min = 1MB），与文件逻辑
 // 大小**无关** ⇒ 按逻辑长度记账在小文件/多目录场景下物理可达逻辑的千倍。

@@ -32,7 +32,10 @@ import (
 //
 // container 必须是**已存在**的容器（调用方负责判断：本次写没有新建容器）。mm 为 nil 时跳过。
 func (s *SecretdataFS) assertChunksPresent(ctx context.Context, rel, container, metaName string, mm *shardseal.Meta) {
-	if s == nil || mm == nil || container == "" || len(mm.Chunks) == 0 {
+	if s == nil || mm == nil || container == "" {
+		return
+	}
+	if len(mm.Chunks) == 0 && metaName == "" {
 		return
 	}
 	missing, err := s.missingChunksOnce(ctx, container, metaName, mm)

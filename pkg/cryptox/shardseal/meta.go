@@ -267,6 +267,11 @@ func validateMeta(m *Meta) error {
 		return fmt.Errorf("shardseal: meta 原始整文件 SHA-256 缺失（完整性校验不可用，fail-closed）")
 	case strings.Contains(m.Original.Name, "/") || strings.Contains(m.Original.Name, `\`):
 		return fmt.Errorf("shardseal: meta 原始文件名非法（须为不含路径分隔符的裸名，name=%q）", m.Original.Name)
+	case m.Original.Size == 0:
+		// 零字节文件：合法无分块（仅 meta 落盘）；带分块反而说明 size 失真。
+		if len(m.Chunks) != 0 {
+			return fmt.Errorf("shardseal: 零字节文件不应含分块（chunks=%d）", len(m.Chunks))
+		}
 	case len(m.Chunks) == 0:
 		return fmt.Errorf("shardseal: meta 无分块")
 	default:

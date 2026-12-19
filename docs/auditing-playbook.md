@@ -34,7 +34,6 @@
 | `Delete`/`Rename` 只在启动时补传（`awaiting_upload`） | `recover.go` 明写「下次启动重试」 | **有意的设计取舍**（避免运行期重 IO）；后按用户裁定改为周期 |
 | 库代码 65 处 `panic` | 全是装配期/注册期**编程错误** fail-fast | 不是运行时输入导致 |
 | `GCInterval` 默认 0 | 注释写明「可选维护工具，正确性不依赖 GC」 | 正确性不依赖；但**孤儿回收**依赖它 ⇒ 故另设 issue 重试 |
-| 零字节文件 500 | `shardseal.validateMeta` 拒绝零分块 | 加密核心的完整性假设；`meta.Validate` 允许但底层不允许 ⇒ fail-fast + 准确哨兵 |
 
 ## 四、变异验证（不可省）
 
