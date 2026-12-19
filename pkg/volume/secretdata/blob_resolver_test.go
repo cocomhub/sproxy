@@ -102,6 +102,52 @@ func TestResolveBlob_MapsToLogicalFileAndRanges(t *testing.T) {
 	}
 }
 
+// TestResolveBlob_AfterFileRenameReturnsNewLogicalPath 锁定：文件改名后物理分块不变，但解析结果必须指向新逻辑路径（e.rel 随索引键迁移）。
+func TestResolveBlob_AfterFileRenameReturnsNewLogicalPath(t *testing.T) {
+	t.Parallel()
+	fs := newBlobResolverFS(t)
+	oldRel := "a/old.bin"
+	newRel := "a/new.bin"
+	data := bytes.Repeat([]byte("abcdef0123456789"), 40)
+	if err := fs.WriteFile(t.Context(), syncpkg.LogicalKey{}, oldRel, bytes.NewReader(data), int64(len(data)), 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	blobPath, _, _ := firstChunkBlob(t, fs, oldRel)
+	if err := fs.Rename(t.Context(), oldRel, newRel); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	mapping, err := fs.ResolveBlob(t.Context(), blobPath)
+	if err != nil {
+		t.Fatalf("ResolveBlob(%q): %v", blobPath, err)
+	}
+	if mapping.LogicalPath != newRel {
+		t.Fatalf("LogicalPath = %q, want %q", mapping.LogicalPath, newRel)
+	}
+}
+
+// TestResolveBlob_AfterDirRenameReturnsNewLogicalPath 锁定：目录改名迁移索引键后，子树内条目的解析路径必须同步到新前缀。
+func TestResolveBlob_AfterDirRenameReturnsNewLogicalPath(t *testing.T) {
+	t.Parallel()
+	fs := newBlobResolverFS(t)
+	oldRel := "dirOld/f.bin"
+	newRel := "dirNew/f.bin"
+	data := bytes.Repeat([]byte("0123456789abcdef"), 40)
+	if err := fs.WriteFile(t.Context(), syncpkg.LogicalKey{}, oldRel, bytes.NewReader(data), int64(len(data)), 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	blobPath, _, _ := firstChunkBlob(t, fs, oldRel)
+	if err := fs.Rename(t.Context(), "dirOld", "dirNew"); err != nil {
+		t.Fatalf("Rename dir: %v", err)
+	}
+	mapping, err := fs.ResolveBlob(t.Context(), blobPath)
+	if err != nil {
+		t.Fatalf("ResolveBlob(%q): %v", blobPath, err)
+	}
+	if mapping.LogicalPath != newRel {
+		t.Fatalf("LogicalPath = %q, want %q", mapping.LogicalPath, newRel)
+	}
+}
+
 // TestResolveBlob_UnknownBlobAndMissingMeta 锁定降级原因（不静默成功）。
 func TestResolveBlob_UnknownBlobAndMissingMeta(t *testing.T) {
 	t.Parallel()

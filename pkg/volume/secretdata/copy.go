@@ -83,6 +83,7 @@ func (s *SecretdataFS) CopyFile(ctx context.Context, from, to string) error {
 	}
 	s.index[tgt.to] = &metaEntry{
 		size: src.size, mtime: src.mtime, dirSeg: tgt.container, metaName: name,
+		rel:     tgt.to,
 		dataDir: src.dataDir, // 去重池指向（"" = 自包含布局）
 		meta:    cp, baseVersion: cpBase,
 		// phys（独立审核 P1，2026-10-18）：`TrueUsage`（Σ e.phys）/`PhysFootprint` 与对账
