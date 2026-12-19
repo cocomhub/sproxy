@@ -869,7 +869,12 @@
               </div>
             </div>
             <div class="cspane" data-cspane="audit" hidden>
+              <div class="au-tabs mb-10" role="tablist" aria-label="审计视图">
+                <button class="au-tab" id="v2-au-tab-upload" type="button" role="tab" aria-selected="false" aria-controls="v2-au-upload-panel">上传记录</button>
+                <button class="au-tab" id="v2-au-tab-audit" type="button" role="tab" aria-selected="true" aria-controls="v2-au-audit-panel">审计事件</button>
+              </div>
               <div class="toolbar mb-10">
+                <input class="w-190" id="v2-au-q" placeholder="搜索文件名 / 卷…" aria-label="搜索文件名或卷" hidden>
                 <input class="w-200" id="v2-au-action" placeholder="动作（ai. 为前缀族）" aria-label="按动作筛选审计">
                 <input class="w-140" id="v2-au-actor" placeholder="主体" aria-label="按主体筛选审计">
                 <input class="w-120" id="v2-au-volume" placeholder="卷" aria-label="按卷筛选审计">
@@ -885,8 +890,65 @@
                 <button class="btn btn-ghost" id="v2-au-export" type="button">导出 JSON</button>
               </div>
               <div id="v2-au-state" class="banner" hidden role="status"></div>
-              <div id="v2-au-upload-summary" class="muted mb-8" hidden></div>
-              <div class="card">
+              <div id="v2-au-upload-panel" class="au-view" role="tabpanel" aria-labelledby="v2-au-tab-upload" hidden>
+                <div class="kpis mb-10" aria-label="上传汇总">
+                  <div class="kpi au-kpi au-kpi-info">
+                    <div class="k">可观测文件</div>
+                    <div class="v" id="v2-au-kpi-total">—</div>
+                    <div class="d" id="v2-au-kpi-total-sub"></div>
+                  </div>
+                  <div class="kpi au-kpi au-kpi-ok">
+                    <div class="k">已收敛</div>
+                    <div class="v"><span id="v2-au-kpi-converged">—</span> <span class="au-kpi-den" id="v2-au-kpi-converged-den"></span></div>
+                    <div class="d au-kpi-ok-text" id="v2-au-kpi-converged-sub"></div>
+                  </div>
+                  <div class="kpi au-kpi au-kpi-warn">
+                    <div class="k">待收敛</div>
+                    <div class="v" id="v2-au-kpi-pending">—</div>
+                    <div class="d au-kpi-warn-text" id="v2-au-kpi-pending-sub"></div>
+                  </div>
+                  <div class="kpi au-kpi">
+                    <div class="k">Blob 收敛</div>
+                    <div class="v"><span id="v2-au-kpi-blobs">—</span> <span class="au-kpi-den" id="v2-au-kpi-blobs-den"></span></div>
+                    <div class="au-blob-mini" id="v2-au-kpi-blobbar" aria-hidden="true"></div>
+                    <div class="d" id="v2-au-kpi-blobs-sub"></div>
+                  </div>
+                </div>
+                <div class="au-filters mb-8">
+                  <button class="chip au-filter-chip" type="button" data-au-kind="all" aria-pressed="true">全部 <span class="au-chip-count">0</span></button>
+                  <button class="chip au-filter-chip" type="button" data-au-kind="converged" aria-pressed="false">已收敛 <span class="au-chip-count">0</span></button>
+                  <button class="chip au-filter-chip" type="button" data-au-kind="first" aria-pressed="false">首次即收敛 <span class="au-chip-count">0</span></button>
+                  <button class="chip au-filter-chip" type="button" data-au-kind="pending" aria-pressed="false">待收敛 <span class="au-chip-count">0</span></button>
+                  <span class="spacer"></span>
+                  <label class="au-legacy-toggle" id="v2-au-legacy-toggle"><input type="checkbox" id="v2-au-show-legacy"> 显示旧记录 <span class="muted" id="v2-au-legacy-count"></span></label>
+                </div>
+                <div class="card">
+                  <table class="table au-upload-table" aria-label="上传记录列表">
+                    <thead><tr>
+                      <th class="au-col-file" scope="col">文件 / 时间</th>
+                      <th class="au-col-vol" scope="col">卷</th>
+                      <th class="au-col-size r" scope="col">大小</th>
+                      <th class="au-col-md5" scope="col">MD5 收敛</th>
+                      <th class="au-col-total r" scope="col">总耗时</th>
+                      <th class="au-col-trace" scope="col">阶段分布</th>
+                      <th class="au-col-act" scope="col"><span class="sr-only">展开</span></th>
+                    </tr></thead>
+                    <tbody id="v2-au-upload-body"></tbody>
+                  </table>
+                  <div class="empty" id="v2-au-upload-empty" hidden><b>没有匹配的上传记录</b>
+                    <div class="muted">调整搜索或筛选条件后重试。</div></div>
+                  <div class="au-legacy-note" id="v2-au-legacy-note" hidden>
+                    <span id="v2-au-legacy-note-text"></span>
+                    <span class="spacer"></span>
+                    <button class="au-link-btn" id="v2-au-legacy-link" type="button">显示旧记录</button>
+                  </div>
+                </div>
+                <div class="au-footnote">
+                  <span class="au-info-i" aria-hidden="true">i</span>
+                  <span>收敛状态为上传完成时的记录快照；后台 blob_md5_unconverged 修复不修改历史记录，进度见</span> <a href="#/system/issues?q=blob_md5_unconverged">问题中心</a><span>。阶段可重叠，总耗时不等于各阶段相加。</span>
+                </div>
+              </div>
+              <div class="card" id="v2-au-audit-panel" role="tabpanel" aria-labelledby="v2-au-tab-audit">
                 <table class="table cards-narrow">
                   <thead><tr><th class="w-150" scope="col">时间</th><th class="w-150" scope="col">动作</th>
                     <th class="w-120" scope="col">主体</th><th class="w-90" scope="col">卷</th>
@@ -1256,6 +1318,7 @@
 <script src="chain-download.js"></script>
 <script src="../shared/vol-hints.js"></script>
 <script src="issue-labels.js"></script>
+<script src="audit-upload.js"></script>
 <script src="audit-console.js"></script>
 <script src="config-console.js"></script>
 <script src="notify-console.js"></script>

@@ -95,7 +95,7 @@ func EventFromEntry(e Entry) AuditEvent {
 		Owner:             e.Owner,
 		RequestID:         e.RequestID,
 		SourceIP:          e.SourceIP,
-		Volume:            e.Volume,
+		Volume:            effectiveVolume(e),
 		ObjectType:        e.ObjType,
 		Object:            e.Object,
 		Result:            string(e.Result),
@@ -178,7 +178,11 @@ func collectUploadTraces(events []AuditEvent) map[string]*uploadRecordAgg {
 		if ev.Action != "upload" || ev.Result != "success" {
 			continue
 		}
-		key := ev.Owner + "\x00" + ev.Volume + "\x00" + ev.Object
+		vol := ev.Volume
+		if vol == "" {
+			vol = volumeFromDetail(ev.Detail)
+		}
+		key := ev.Owner + "\x00" + vol + "\x00" + ev.Object
 		rec := byFile[key]
 		if rec == nil {
 			rec = &uploadRecordAgg{}

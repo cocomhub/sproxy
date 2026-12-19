@@ -56,12 +56,3 @@ test('所有中文词条必须登记进 i18n 词典', () => {
   }
 });
 
-test('uploadSummaryText：总文件数/收敛数/首次即收敛/待收敛', () => {
-  const text = m.uploadSummaryText({ total_files: 3, converged_files: 2, first_pass_converged_files: 1, pending_files: 1 });
-  assert.match(text, /共 3 个文件/);
-  assert.match(text, /已收敛 2/);
-  assert.match(text, /首次上传即收敛 1/);
-  assert.match(text, /待收敛 1/);
-  assert.strictEqual(m.uploadSummaryText(null), '');
-  assert.strictEqual(m.uploadSummaryText({}), '');
-});

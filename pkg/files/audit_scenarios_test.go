@@ -33,6 +33,36 @@ func assertAuditAction(t *testing.T, env *dirsEnv, action string) auditRow {
 	return auditRow{}
 }
 
+// TestAuditScenario_UploadAuditCarriesStructuredVolume 上传成功审计必须把结构化卷归属注入 ctx
+// （不只是写在 detail 字符串里；否则多卷部署下 volume 列为空、按卷筛选/聚合会失效）。
+func TestAuditScenario_UploadAuditCarriesStructuredVolume(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+	baseRoute := env.routeUpload
+	env.routeUpload = func(ctx context.Context, owner, rel, explicitVol string, size int64, forceHomeVol string) (UploadRoute, error) {
+		r, err := baseRoute(ctx, owner, rel, explicitVol, size, forceHomeVol)
+		if err != nil {
+			return r, err
+		}
+		r.VolumeName = "volA"
+		return r, nil
+	}
+	env.rebuild()
+
+	body := []byte("audit-volume-context")
+	if rr := env.upload(t, "alice", "v.txt", body, sha256Hex(body), 0); rr.Code != http.StatusOK {
+		t.Fatalf("上传应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	row, ok := env.findAudit("upload", "v.txt")
+	if !ok {
+		t.Fatalf("缺少 upload 审计: %+v", env.audits)
+	}
+	if row.volume != "volA" {
+		t.Fatalf("上传审计 ctx 卷归属 = %q, want volA (detail=%q)", row.volume, row.detail)
+	}
+}
+
 // TestAuditScenario_FileLifecycle 覆盖文件全生命周期：
 // 新上传 → 覆盖 → 改名 → 复制 → 移动 → 硬删（每步都必须留痕）。
 func TestAuditScenario_FileLifecycle(t *testing.T) {

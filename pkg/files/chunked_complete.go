@@ -355,7 +355,7 @@ func (s *Service) emitChunkedCompleteAudits(ctx context.Context, session *Chunke
 		events = append(events, struct{ action, detail string }{"overwrite", "分块上传覆盖现有文件（版本已保存）"})
 	}
 	for _, ev := range events {
-		s.rt.recordFileAudit(ctx, ev.action, session.Filename, auditResultSuccess, ev.detail)
+		s.rt.recordFileAudit(WithAuditVolume(ctx, session.Volume), ev.action, session.Filename, auditResultSuccess, ev.detail)
 	}
 }
 

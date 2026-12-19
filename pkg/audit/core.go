@@ -203,7 +203,7 @@ func (f EntryFilter) matchSubject(e Entry) bool {
 	if f.Object != "" && e.Object != f.Object {
 		return false
 	}
-	if f.Volume != "" && e.Volume != f.Volume {
+	if f.Volume != "" && effectiveVolume(e) != f.Volume {
 		return false
 	}
 	if f.Result != "" && e.Result != f.Result {

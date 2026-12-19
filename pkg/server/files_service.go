@@ -330,6 +330,7 @@ func (r filesRuntime) BucketFor(owner string) *files.TokenBucket {
 func (r filesRuntime) Record(ctx context.Context, action, object, result, detail string) {
 	r.h.RecordAudit(ctx, AuditEvent{
 		Action: action, ObjectType: "file", Object: object, Result: result, Detail: detail,
+		Volume: files.AuditVolumeFrom(ctx),
 	})
 }
 
