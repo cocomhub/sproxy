@@ -1736,6 +1736,8 @@
     "无待收敛 blob": "No pending blobs",
     "待收敛 {{n}}": "{{n}} pending",
     "全部 blob 已收敛": "All blobs converged",
+    "无数据分块": "No data chunks",
+    "无数据分块（文件级校验）": "No data chunks (file-level check)",
     "首次即收敛": "First-pass converged",
     "已收敛": "Converged",
     "待收敛": "Pending",
