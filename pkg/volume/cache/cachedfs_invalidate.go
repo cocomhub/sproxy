@@ -10,10 +10,44 @@ import (
 	stdfs "io/fs"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
+
+// warnDue 判断节流时间戳 last 是否允许在 now（UnixNano）发出一次告警；
+// 允许时原子推进 last，保证并发调用最多一个获得许可。
+func warnDue(last *atomic.Int64, now int64) bool {
+	l := last.Load()
+	return now-l > int64(time.Minute) && last.CompareAndSwap(l, now)
+}
+
+func (c *CachedFS) warnNoWritableStorage(partRef EntryRef, err error) {
+	if c == nil || err == nil {
+		return
+	}
+	if !warnDue(&c.storeWarnAt, time.Now().UnixNano()) {
+		return
+	}
+	slog.Warn("cache: 无可写缓存盘（窗口不落盘，读取将持续回源；提高 cache_pools max_bytes 或等待淘汰）",
+		"volume", c.opts.Volume, "path", partRef.Path, "error", err)
+}
+
+func (c *CachedFS) warnStorePartFailure(partRef EntryRef, op string, err error) {
+	if c == nil || err == nil {
+		return
+	}
+	if errors.Is(err, ErrNoStorage) {
+		c.warnNoWritableStorage(partRef, err)
+		return
+	}
+	if !warnDue(&c.storeFailWarnAt, time.Now().UnixNano()) {
+		return
+	}
+	slog.Warn("cache: 窗口落盘失败（本次不缓存，读取回源）",
+		"volume", c.opts.Volume, "path", partRef.Path, "op", op, "error", err)
+}
 
 // storePart 把对齐窗口数据落为部分条目（fail-open：任何失败只放弃缓存）。
 func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
@@ -25,19 +59,13 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 	if err != nil {
 		slog.Debug("cache: 窗口落盘分配失败（本次不缓存）", "volume", c.opts.Volume,
 			"path", partRef.Path, "bytes", len(data), "error", err)
-		if errors.Is(err, ErrNoStorage) {
-			now := time.Now().UnixNano()
-			last := c.storeWarnAt.Load()
-			if now-last > int64(time.Minute) && c.storeWarnAt.CompareAndSwap(last, now) {
-				slog.Warn("cache: 无可写缓存盘（窗口不落盘，读取将持续回源；提高 cache_pools max_bytes 或等待淘汰）",
-					"volume", c.opts.Volume, "path", partRef.Path, "error", err)
-			}
-		}
+		c.warnStorePartFailure(partRef, "begin", err)
 		return
 	}
 	if _, werr := h.Write(data); werr != nil {
 		slog.Debug("cache: 窗口落盘写失败（本次不缓存）", "volume", c.opts.Volume,
 			"path", partRef.Path, "bytes", len(data), "error", werr)
+		c.warnStorePartFailure(partRef, "write", werr)
 		if isStorageUnavailableErr(werr) {
 			_ = pool.MarkStorageUnavailable(h.storage)
 		}
@@ -48,6 +76,7 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 	if cerr := h.Commit(int64(len(data)), StateClean); cerr != nil {
 		slog.Debug("cache: 窗口落盘提交失败（本次不缓存）", "volume", c.opts.Volume,
 			"path", partRef.Path, "bytes", len(data), "error", cerr)
+		c.warnStorePartFailure(partRef, "commit", cerr)
 	}
 }
 
