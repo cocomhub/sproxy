@@ -12,6 +12,32 @@ SPDX-License-Identifier: Apache-2.0
 > `Fixed` 修复 / `Security` 安全。0.1.0–0.11.0 的版本 tag 按提交时间线回溯建立，
 > 每个版本对应的提交范围见文末链接。
 
+## [0.32.0](https://github.com/cocomhub/sproxy/compare/v0.31.0...v0.32.0) (2026-12-19)
+
+
+### Added
+
+* **baidupcs:** 支持零字节文件（真 0 字节远端对象） ([#2523](https://github.com/cocomhub/sproxy/issues/2523)) ([4907112](https://github.com/cocomhub/sproxy/commit/4907112f0c3928e6136219ff4868e4aa0fea53ba))
+* **secretdata:** 支持零字节文件（仅 meta 落盘） ([#2522](https://github.com/cocomhub/sproxy/issues/2522)) ([8caeed6](https://github.com/cocomhub/sproxy/commit/8caeed6054529ac02dcdec382c04048ef3d6a245))
+* **upload:** 上传记录可观测视图与卷归属回退 ([#2520](https://github.com/cocomhub/sproxy/issues/2520)) ([7c46a79](https://github.com/cocomhub/sproxy/commit/7c46a79140a47b6cb46539f7a4560932e1fdaac5))
+* **upload:** 上传记录阶段耗时与 MD5 收敛统计 ([#2519](https://github.com/cocomhub/sproxy/issues/2519)) ([8358d69](https://github.com/cocomhub/sproxy/commit/8358d69606a8a433538777ec82d4b89325bcb76b))
+
+
+### Fixed
+
+* **audit-ui:** 无数据分块上传记录不显示 0/0 blob ([#2525](https://github.com/cocomhub/sproxy/issues/2525)) ([a1eea1f](https://github.com/cocomhub/sproxy/commit/a1eea1f1cbbf40a9e0a42ab54bbec761d1a62c62))
+* **baidupcs:** 0 字节能力边界映射 400 + 延迟校验路径锁测 ([#2527](https://github.com/cocomhub/sproxy/issues/2527)) ([e075d02](https://github.com/cocomhub/sproxy/commit/e075d02ca318d77907f6973a2de8f9978b408278))
+* **baidupcs:** 延迟批量校验大对象时登记 md5 未权威待复查 ([#2516](https://github.com/cocomhub/sproxy/issues/2516)) ([b8b66aa](https://github.com/cocomhub/sproxy/commit/b8b66aacb8823650d39deb05f7f9200af8ba286b))
+* **client:** 0 字节文件分块上传/下载自动回落常规路径 ([#2524](https://github.com/cocomhub/sproxy/issues/2524)) ([f418c0f](https://github.com/cocomhub/sproxy/commit/f418c0fd1e3af750224a8fd92b4dccd23c0ca7b8))
+* **secretdata:** 冷区间读不再整块放大与缓存窗口二次放大 ([#2528](https://github.com/cocomhub/sproxy/issues/2528)) ([ba9aacc](https://github.com/cocomhub/sproxy/commit/ba9aacccacd989c444d2c637e50d4447f533a6ec))
+* **web:** 上传表窄屏操作列宽度容下按钮 ([#2521](https://github.com/cocomhub/sproxy/issues/2521)) ([6803883](https://github.com/cocomhub/sproxy/commit/68038835e3aa1caf98feedd4b8c991766eb6e5fe))
+* **web:** 刷新后按已保存卷加载文件列表 ([#2518](https://github.com/cocomhub/sproxy/issues/2518)) ([ece0eb7](https://github.com/cocomhub/sproxy/commit/ece0eb7366baf306d4e85eba743b239571fb76c0))
+
+
+### Changed
+
+* **dav:** 锁定 0 字节文件 WebDAV 全流程 ([#2526](https://github.com/cocomhub/sproxy/issues/2526)) ([336bb1d](https://github.com/cocomhub/sproxy/commit/336bb1d3f933237b47d961a9cc034e3ee059bf39))
+
 ## [0.31.0](https://github.com/cocomhub/sproxy/compare/v0.30.0...v0.31.0) (2026-12-18)
 
 
