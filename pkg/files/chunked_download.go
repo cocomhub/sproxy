@@ -144,7 +144,7 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 	if length > size.MaxChunkHashBuf {
 		length = size.MaxChunkHashBuf
 	}
-	seeker, oerr := s.openChunkReader(r.Context(), dp)
+	seeker, oerr := s.openChunkReader(WithChunkReadLength(r.Context(), length), dp)
 	if oerr != nil {
 		s.rt.logger().Error("外部卷 chunk 打开失败", "file_name", dp.Filename, "volume", dp.VolumeName, "error", oerr.Error())
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgOpenFileFailed}, http.StatusInternalServerError)

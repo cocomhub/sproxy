@@ -48,12 +48,15 @@ func VerifyReadSeeker(r io.ReadSeeker, fm *FileMeta) io.ReadSeeker {
 
 // VerifyOpts 是 VerifyReadSeeker 的可选行为开关。
 type VerifyOpts struct {
-	// SkipChunkAhead 跳过 verifyChunkAhead 的「整块回读式先验」（2026-10-25 性能修复）：
+	// SkipChunkAhead 跳过 verifyChunkAhead 与 sealPartialChunk 的「整块回读式先验/补验」
+	// （2026-10-25 性能修复；2026-12-19 扩展覆盖 Range 尾部半块补验）：
 	// 调用方确认底层数据源**读路径自带逐段校验**（如 secretdata 的窗口密文 sha256 +
 	// 逐 blocklet GCM）时置 true——那些校验已等价覆盖，回读纯属冗余，且对外部卷大分块
-	// 会按「每 Range 请求回读一整分块（32MiB）」放大 N 倍（实测 2.1GB 下载 8-20 倍）。
+	// 会按「每 Range 请求回读一整分块（32MiB）」放大 N 倍（实测 2.1GB 下载 8-20 倍）；
+	// Range 在块中结束时 sealPartialChunk 回读块尾同样会把小 Range 放大成整块（实测
+	// 64KiB HTTP Range 因此仍拉 6.6MB + 填缓存窗口）。
 	//
-	// 语义边界：只跳过回读式先验；流式 consume 逐块校验与 EOF 总哈希校验仍保留。
+	// 语义边界：只跳过整块回读；流式 consume 逐块校验与 EOF 总哈希校验仍保留。
 	SkipChunkAhead bool
 }
 
@@ -247,6 +250,11 @@ func (v *verifyReadSeeker) verifyChunkAhead() {
 // 补入 curSHA 后比对整块哈希（只影响校验，不动消费者可见字节/totalSHA）。
 // 不可 Seek/短读 → 维持跳过（降级）。返回错误 = 该块内容不一致（fail-closed）。
 func (v *verifyReadSeeker) sealPartialChunk() error {
+	// SkipChunkAhead：底层读路径自带逐段校验 ⇒ 尾部半块回读同为冗余的整块放大
+	// （secretdata/trusted 的外部卷 Range 不再因 Close 补验拉完整个尾块）。
+	if v.skipChunkAhead {
+		return nil
+	}
 	if v.aheadVerified || v.skipCur || v.fatal != nil {
 		return nil
 	}

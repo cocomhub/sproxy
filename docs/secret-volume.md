@@ -438,7 +438,7 @@ secretdata 原有的两套**内容**磁盘缓存已删除，读加速改由通�
 |---|---|
 | `span_disk_cache.go`（span 密文磁盘缓存，默认 512 MiB） | **删除**；由缓存池的 4 MiB 对齐窗口部分条目承担。旧配置 `span_cache_dir` / `span_cache_bytes` 启动期**仅内存**映射为专用池 `legacy-<密文目标卷>` + 目标卷 `extra.cache`（不写回配置、不删除旧目录、不迁移旧格式条目） |
 | `stage_downloader.go` 的磁盘落盘 + 清扫 | **删除磁盘部分**；内存 `windowBlobCache`（256 MiB 窗口密文）与前瞻 `lookAheadTracker` 保留 |
-| `blocklet_cache.go`（64 MiB 明文内存） | **保留**（进程内 L1） |
+| `blocklet_cache.go`（64 MiB 明文内存） | **保留**（进程内 L1；仅请求覆盖块 ≥ 半且块 ≤ 预算时整块预取并缓存，小范围 Range 只走段读不预取整块） |
 | 元数据 L0/L1a/L1b/预热/并发闸 | **保留**（§3.10；元数据层与内容缓存是两回事，不并入） |
 
 **窗口对齐与 4 MiB 边界**：缓存池的部分条目按缓存自己的 **4 MiB 对齐窗口**落盘（避免精确区间键
@@ -649,10 +649,22 @@ fail-closed；两口令不得合置一处。实现见 `pkg/volume/secrets/passph
   翻译为封装声明（`extra.source` + `enclosure.BuildBackend`，如「外部/远端卷的某个子目录作加密层底层」）；
   ② **独立整卷** `target: "<外部卷名>"`（无 `/`）——**未支持**，解析不到嵌套语法 ⇒ `resolveTargetFS` fail-closed（不静默降级为本地）。
   secrets 卷的嵌套封装 target 已支持（多层链如 secrets over secretdata 亦然）。
-- **随机访问粒度（2026-10-18 更正）**：底层实现 `RangeReader` 时（LocalFS/S3 等）`OpenRangeRead`
-  **已按 blocklet 段局部读取**——只拉含目标区间的段密文 + 一次块头 salt（不再整块下载）；仅
-  **未实现 `RangeReader` 的底层**才回退「整块下载 + 段内定位」。块内 blocklet 索引内建；`OpenRead`
-  的可 seek 句柄经 `sync.RangeSeeker`（4MiB 窗口、跨窗续读）复用**同一**原语，无第二套实现。
+- **随机访问粒度（2026-12-19 修订：范围感知预取）**：底层实现 `RangeReader` 时（LocalFS/S3 等）
+  `OpenRangeRead` 按 blocklet 段局部读取（GCM 最小认证单位 = blocklet）：
+  - **小范围请求（与块相交 < 半块）**：只拉含目标 blocklet 的密文段 + salt，**不整块预取/不写整块
+    明文缓存**（此前因 `Chunk.OrigSize ≤ BlockletCacheBytes(64MiB)` 无条件整块预取，导致 4KiB/64KiB
+    冷 Range 拉 5–15MB 并污染缓存池）；
+  - **大范围请求（覆盖块 ≥ 半块且块 ≤ BlockletCacheBytes）**：保留整块预取 + 进程内明文 LRU（后续窗口
+    直接切缓存）；
+  - **底层缓存窗口不再二次放大**：小范围段读（`<512KiB`）经 `cache.WithExactRangeRead` 上下文请求底层
+    CachedFS 在 miss 时精确直读请求区间（**不新建 4MiB 对齐窗口 Part**；既有整文件/Part 仍命中）——
+    否则 blocklet 256KiB 段读会被窗口缓存再放大为 4MiB×N Part（实测 64KiB Range 仍填 10.8MB/6.6MB）；
+  - **服务端 Range 窗口**：`/download` 的 `RangeSeeker` 自适应（首窗 256KiB→顺序读翻倍至 4MiB，
+    小 Range/seek 不直接拉 4MiB）；`/download/chunk` 由 `WithChunkReadLength` 按 `min(length,4MiB)`
+    选窗；`SkipChunkAhead` 同时跳过 Range 尾部半块回读补验（底层 secretdata 逐 blocklet GCM/窗口
+    checksum 已覆盖），避免 `VerifyReadSeeker` 为补验把 64KiB Range 扩成整块回读；
+  - 仅**未实现 `RangeReader` 的底层**才回退「整块下载 + 段内定位」。块内 blocklet 索引内建；`OpenRead`
+    的可 seek 句柄经 `sync.RangeSeeker`（4MiB 窗口、跨窗续读）复用**同一**原语，无第二套实现。
 - **流式写覆盖边界**：可 seek 源（multipart 上传 / `*os.File` / 转存本地产物 / sync / 备份恢复 /
   video-keyframe 块模式 / trusted 装饰器）均走流式；**纯流**（无 seek）与**加密同步 `io.Pipe`**
   回退整读；**带宽限速启用时**（`rateLimitReader` 包装剥 seek）也回退整读（功能不变，仅内存不省）。

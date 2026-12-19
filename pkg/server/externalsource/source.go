@@ -103,7 +103,7 @@ func (s *ExternalDownloadSource) Stat(ctx context.Context) (fs.FileInfo, error) 
 // 信任保证演进：fsys 为可信卷（装配层注入 fileMeta 读取器）→ 包装 VerifyReadSeeker
 // 逐分块校验（下载比对 meta，静默损坏 fail-closed 不发损坏内容）。
 func (s *ExternalDownloadSource) Open(ctx context.Context) (files.SeekReadCloser, error) {
-	seeker := s.newSeeker(ctx)
+	seeker := s.newDownloadSeeker(ctx)
 	if s.fileMeta != nil {
 		if fm, ferr := s.cachedFileMeta(ctx); ferr == nil && fm != nil {
 			// meta 缺失/读取失败 → 直通（不误报）；meta 可用 → 逐分块校验。
@@ -136,10 +136,32 @@ func (s *ExternalDownloadSource) OpenChunk(ctx context.Context) (files.SeekReadC
 	if _, ok := s.fs.(meta.ChecksumProvider); !ok {
 		return s.Open(ctx)
 	}
+	// 分块接口携带请求长度时按长度取窗口：小分块/小 Range 不放大成 4MiB 窗口；
+	// 未携带（内部/既有调用）保持固定 4MiB 窗口（零回归）。
+	if n, ok := files.ChunkReadLengthFrom(ctx); ok {
+		win := max(min(n, int64(4<<20)), 1)
+		if rs, err := syncpkg.NewRangeSeekerWithHint(ctx, s.fs, s.rel, s.size, win); err == nil {
+			return rs, nil
+		}
+	}
 	return s.newSeeker(ctx), nil
 }
 
-// newSeeker 构造 4MiB 窗口的 RangeSeeker（无 RangeReader 时整流回落）。
+// newDownloadSeeker 构造**窗口自适应**的 RangeSeeker（单文件 /download / Range 路径）：
+// 首次/跳转后只取 256KiB（≤ 外部卷默认 blocklet 上限，用于小 Range/seek 不放大），
+// 连续顺序读逐窗翻倍至 4MiB（顺序下载保持吞吐）。无 RangeReader 时退整流。
+func (s *ExternalDownloadSource) newDownloadSeeker(ctx context.Context) files.SeekReadCloser {
+	const (
+		initial = int64(256 << 10)
+		maxWin  = int64(4 << 20)
+	)
+	if rs, err := syncpkg.NewRangeSeekerAdaptive(ctx, s.fs, s.rel, s.size, initial, maxWin); err == nil {
+		return rs
+	}
+	return syncpkg.NewStreamSeeker(ctx, s.fs, s.rel, s.size)
+}
+
+// newSeeker 构造固定 4MiB 窗口的 RangeSeeker（OpenChunk 分块下载路径）。
 //
 // **窗口对齐 maxRangeSpan（2026-10-24 实测优化）**：外部卷默认窗口 256KiB ⇒ 8MiB
 // 的 /download/chunk 要串行重开 32 次窗口（每次 OpenRangeRead + 段定位 + 解密），

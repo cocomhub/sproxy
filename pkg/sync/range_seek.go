@@ -39,6 +39,12 @@ type RangeSeeker struct {
 	window    int64                                  // 单段窗口上界（评审 C1：防尾段急切物化）
 	off       int64                                  // 当前逻辑 offset
 
+	// 自适应窗口（仅 NewRangeSeekerAdaptive）：随机定位后首窗 = initialWindow，
+	// 连续顺序读逐窗翻倍至 maxWindow；Seek 非连续跳转重置回 initialWindow。
+	initialWindow int64
+	maxWindow     int64
+	adaptive      bool
+
 	rc    io.ReadCloser // 当前区间流；nil = 未打开
 	rcEnd int64         // 当前区间流的逻辑终点（rc 读到此处即段末）
 }
@@ -53,7 +59,18 @@ const rangeWindow = 4 << 20
 // NewRangeSeeker 构造 RangeSeeker。fs 必须实现 RangeReader（否则返回错误——调用方
 // 决定整流 200 或 fail）。ctx 为本次 ServeContent 操作的取消信号（见类型注释）。
 func NewRangeSeeker(ctx context.Context, fs FS, rel string, size int64) (*RangeSeeker, error) {
-	return newRangeSeeker(ctx, fs, rel, size, 0) // 0 = 自适应（本地/外部）
+	return newRangeSeeker(ctx, fs, rel, size, 0) // 0 = 按本地/外部卷选取默认窗口
+}
+
+// NewRangeSeekerAdaptive 构造**窗口自适应**的 RangeSeeker：
+// 首次（或非连续 Seek 后）只取 initialWindow；若消费方持续顺序读，后续窗口翻倍至 maxWindow。
+// 用作服务端 /download 默认 seeker：小 Range/seek 只拉首窗（避免 4MiB 整窗放大），顺
+// 序全量下载逐步放大窗口保持吞吐。
+func NewRangeSeekerAdaptive(ctx context.Context, fs FS, rel string, size, initialWindow, maxWindow int64) (*RangeSeeker, error) {
+	if initialWindow <= 0 || maxWindow <= 0 || initialWindow > maxWindow {
+		return nil, fmt.Errorf("sync: 非法 RangeSeeker 自适应窗口 initial=%d max=%d", initialWindow, maxWindow)
+	}
+	return newRangeSeekerWithWindows(ctx, fs, rel, size, initialWindow, maxWindow, true)
 }
 
 // NewRangeSeekerWithHint 构造 RangeSeeker 并允许调用方覆盖窗口大小（winHint>0 生效）。
@@ -64,8 +81,25 @@ func NewRangeSeekerWithHint(ctx context.Context, fs FS, rel string, size, winHin
 	return newRangeSeeker(ctx, fs, rel, size, winHint)
 }
 
-// newRangeSeeker 是 NewRangeSeeker 的核心；winHint>0 时强制窗口（测试/调优用）。
+// newRangeSeeker 是 NewRangeSeeker 的核心；winHint>0 时强制固定窗口（测试/调优用）。
 func newRangeSeeker(ctx context.Context, fs FS, rel string, size int64, winHint int64) (*RangeSeeker, error) {
+	// **窗口按底层本地性自适应（2026-10-21 缺陷修复）**：本地卷（page cache + 零网络
+	// 开销）用大窗口（顺序读优、重开次数少）；外部/网盘卷用小窗口（首帧/seek 优、读放大低
+	// ——窗口是惰性流式预取上限，拖进度条时大窗口会多拉无用数据）。
+	// 判据与能力探测同口径：下探最内层原始卷（Innermost）。
+	win := int64(rangeWindow)
+	if winHint > 0 {
+		win = winHint
+	} else if inner := Innermost(fs); inner != nil {
+		if lv, ok := inner.(LocalVolume); ok && !lv.IsLocalVolume() {
+			win = int64(externalRangeWindow)
+		}
+	}
+	return newRangeSeekerWithWindows(ctx, fs, rel, size, win, win, false)
+}
+
+// newRangeSeekerWithWindows 是固定/自适应共用的构造实现（固定窗口时 adaptive=false）。
+func newRangeSeekerWithWindows(ctx context.Context, fs FS, rel string, size, initialWindow, maxWindow int64, adaptive bool) (*RangeSeeker, error) {
 	if fs == nil {
 		return nil, fmt.Errorf("sync: RangeSeeker 底层 FS 为 nil")
 	}
@@ -85,29 +119,21 @@ func newRangeSeeker(ctx context.Context, fs FS, rel string, size int64, winHint 
 	if size < 0 {
 		return nil, fmt.Errorf("sync: 非法文件大小 %d", size)
 	}
-	// **窗口按底层本地性自适应（2026-10-21 缺陷修复）**：本地卷（page cache + 零网络
-	// 开销）用大窗口（顺序读优、重开次数少）；外部/网盘卷用小窗口（首帧/seek 优、读放大低
-	// ——窗口是惰性流式预取上限，拖进度条时大窗口会多拉无用数据）。
-	// 判据与能力探测同口径：下探最内层原始卷（Innermost）。
-	win := int64(rangeWindow)
-	if winHint > 0 {
-		win = winHint
-	} else if inner := Innermost(fs); inner != nil {
-		if lv, ok := inner.(LocalVolume); ok && !lv.IsLocalVolume() {
-			win = int64(externalRangeWindow)
-		}
+	rs := &RangeSeeker{
+		size:          size,
+		window:        initialWindow,
+		initialWindow: initialWindow,
+		maxWindow:     maxWindow,
+		adaptive:      adaptive,
 	}
-	return &RangeSeeker{
-		openRange: func(off int64) (io.ReadCloser, error) {
-			if off < 0 || off > size {
-				return nil, fmt.Errorf("sync: RangeSeeker 区间偏移 %d 越出 [0,%d]", off, size)
-			}
-			want := min(size-off, win)
-			return rr.OpenRangeRead(ctx, rel, off, want)
-		},
-		size:   size,
-		window: win,
-	}, nil
+	rs.openRange = func(off int64) (io.ReadCloser, error) {
+		if off < 0 || off > rs.size {
+			return nil, fmt.Errorf("sync: RangeSeeker 区间偏移 %d 越出 [0,%d]", off, rs.size)
+		}
+		want := min(rs.size-off, rs.window)
+		return rr.OpenRangeRead(ctx, rel, off, want)
+	}
+	return rs, nil
 }
 
 // externalRangeWindow 是外部/网盘卷的 RangeSeeker 窗口（2026-10-21）：
@@ -131,9 +157,12 @@ func (s *RangeSeeker) Read(p []byte) (int, error) {
 	n, err := s.rc.Read(p)
 	s.off += int64(n)
 	if errors.Is(err, io.EOF) && s.rcEnd < s.size {
-		// 窗口流读完但文件未耗尽：关旧段、重开下一窗口续读（顺序读大文件逐段）。
+		// 窗口流读完但文件未耗尽：关旧段、自适应窗口翻倍、重开下一窗口续读。
 		s.rc.Close()
 		s.rc = nil
+		if s.adaptive {
+			s.growWindow()
+		}
 		return n, nil
 	}
 	return n, err
@@ -163,9 +192,27 @@ func (s *RangeSeeker) Seek(offset int64, whence int) (int64, error) {
 	if s.rc != nil && next != s.rcEnd {
 		s.rc.Close()
 		s.rc = nil
+		if s.adaptive {
+			s.window = s.initialWindow
+		}
+	} else if s.adaptive && s.rc == nil && next != s.off {
+		// 非连续 Seek（含取大小后重新定位）⇒ 自适应窗口回到首窗。
+		s.window = s.initialWindow
 	}
 	s.off = next
 	return s.off, nil
+}
+
+// growWindow 在连续顺序读跨窗时把当前窗口翻倍（上限 maxWindow）。
+func (s *RangeSeeker) growWindow() {
+	if s.window >= s.maxWindow {
+		return
+	}
+	if s.window > s.maxWindow/2 {
+		s.window = s.maxWindow
+		return
+	}
+	s.window *= 2
 }
 
 // Close 关闭当前区间流（幂等）。

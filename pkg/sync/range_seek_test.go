@@ -16,10 +16,12 @@ import (
 type countingRangeFS struct {
 	*LocalFS
 	rangeReads int
+	rangeSizes []int64
 }
 
 func (c *countingRangeFS) OpenRangeRead(ctx context.Context, relPath string, offset, size int64) (io.ReadCloser, error) {
 	c.rangeReads++
+	c.rangeSizes = append(c.rangeSizes, size)
 	return c.LocalFS.OpenRangeRead(ctx, relPath, offset, size)
 }
 
@@ -163,6 +165,91 @@ func TestRangeSeeker_SequentialChunksNoReopen(t *testing.T) {
 	}
 	if cfs.rangeReads != 1 {
 		t.Fatalf("RangeRead 次数=%d，应为 1（单段内分块读不重开）", cfs.rangeReads)
+	}
+}
+
+// TestRangeSeekerAdaptive_SmallRangeOnlyInitialWindow 锁定自适应窗口的小范围读：
+// 定位到大文件中间读 64KiB，只发起 1 次初始 256KiB Range（而不是固定 4MiB 整窗）。
+func TestRangeSeekerAdaptive_SmallRangeOnlyInitialWindow(t *testing.T) {
+	t.Parallel()
+	content := bytes.Repeat([]byte{0x5A}, 2<<20)
+	cfs, rel := newRangeSeekerEnv(t, content)
+	rs, err := NewRangeSeekerAdaptive(context.Background(), cfs, rel, int64(len(content)), 256<<10, 4<<20)
+	if err != nil {
+		t.Fatalf("NewRangeSeekerAdaptive: %v", err)
+	}
+	defer rs.Close()
+	off := int64(1024 << 10)
+	if _, serr := rs.Seek(off, io.SeekStart); serr != nil {
+		t.Fatalf("Seek: %v", serr)
+	}
+	buf := make([]byte, 64<<10)
+	if _, rerr := io.ReadFull(rs, buf); rerr != nil {
+		t.Fatalf("ReadFull: %v", rerr)
+	}
+	if !bytes.Equal(buf, content[off:off+int64(len(buf))]) {
+		t.Fatal("小范围读内容不符")
+	}
+	if len(cfs.rangeSizes) != 1 || cfs.rangeSizes[0] != 256<<10 {
+		t.Fatalf("小范围读应只开 1 次 256KiB 首窗，实际 %v", cfs.rangeSizes)
+	}
+}
+
+// TestRangeSeekerAdaptive_SequentialGrowsAndSeekResets 锁定连续顺序读窗口翻倍到 max，
+// 以及非连续 Seek 后窗口重置为首窗。
+func TestRangeSeekerAdaptive_SequentialGrowsAndSeekResets(t *testing.T) {
+	t.Parallel()
+	content := bytes.Repeat([]byte{0x33}, 2<<20)
+	cfs, rel := newRangeSeekerEnv(t, content)
+	rs, err := NewRangeSeekerAdaptive(context.Background(), cfs, rel, int64(len(content)), 256<<10, 1<<20)
+	if err != nil {
+		t.Fatalf("NewRangeSeekerAdaptive: %v", err)
+	}
+	defer rs.Close()
+	got, rerr := io.ReadAll(rs)
+	if rerr != nil {
+		t.Fatalf("ReadAll: %v", rerr)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatal("顺序读内容不符")
+	}
+	wantSizes := []int64{256 << 10, 512 << 10, 1 << 20, 256 << 10}
+	if len(cfs.rangeSizes) != len(wantSizes) {
+		t.Fatalf("窗口序列=%v，期望 %v", cfs.rangeSizes, wantSizes)
+	}
+	for i := range wantSizes {
+		if cfs.rangeSizes[i] != wantSizes[i] {
+			t.Fatalf("窗口序列=%v，期望 %v", cfs.rangeSizes, wantSizes)
+		}
+	}
+	// 读完后再随机 Seek（非连续）→ 下次重新从首窗 256KiB 开始。
+	before := len(cfs.rangeSizes)
+	if _, serr := rs.Seek(100, io.SeekStart); serr != nil {
+		t.Fatalf("Seek: %v", serr)
+	}
+	buf := make([]byte, 16)
+	if _, rerr := io.ReadFull(rs, buf); rerr != nil {
+		t.Fatalf("Seek 后 ReadFull: %v", rerr)
+	}
+	if !bytes.Equal(buf, content[100:116]) {
+		t.Fatal("Seek 后内容不符")
+	}
+	if len(cfs.rangeSizes) != before+1 || cfs.rangeSizes[before] != 256<<10 {
+		t.Fatalf("Seek 后应重置 256KiB 首窗：新增=%v", cfs.rangeSizes[before:])
+	}
+}
+
+// TestNewRangeSeekerAdaptive_InvalidWindow：非法窗口参数拒绝（失败不静默）。
+func TestNewRangeSeekerAdaptive_InvalidWindow(t *testing.T) {
+	t.Parallel()
+	if _, err := NewRangeSeekerAdaptive(context.Background(), nil, "x", 10, 1, 1); err == nil {
+		t.Fatal("nil FS 应报错")
+	}
+	cfs, rel := newRangeSeekerEnv(t, make([]byte, 10))
+	for _, tc := range [][2]int64{{0, 10}, {10, 0}, {20, 10}, {-1, 10}} {
+		if _, err := NewRangeSeekerAdaptive(context.Background(), cfs, rel, 10, tc[0], tc[1]); err == nil {
+			t.Fatalf("非法窗口 initial=%d max=%d 应报错", tc[0], tc[1])
+		}
 	}
 }
 
