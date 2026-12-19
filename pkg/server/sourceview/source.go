@@ -10,7 +10,9 @@
 package sourceview
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -47,4 +49,70 @@ func (s *Source) OpenRead(ctx context.Context) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("sourceview: 源定位缺少 FS（卷 %q）", s.Volume)
 	}
 	return s.FS.OpenRead(ctx, s.Key)
+}
+
+// OpenRangeRead 打开源文件的指定区间（用户可见语义：加密卷返回明文区间）。
+//
+// 优先走底层 FS 的可选 RangeReader（避免整文件拉取/解密）；未实现或 ErrUnsupported 时
+// 回落 OpenRead + Seek（支持则定位）或丢弃前缀，保证任意源定位都能正确返回区间。
+func (s *Source) OpenRangeRead(ctx context.Context, offset, length int64) (io.ReadCloser, error) {
+	if s == nil {
+		return nil, fmt.Errorf("sourceview: nil source")
+	}
+	if offset < 0 || length < 0 {
+		return nil, fmt.Errorf("sourceview: 非法区间 offset=%d length=%d", offset, length)
+	}
+	if length == 0 {
+		return io.NopCloser(bytes.NewReader(nil)), nil
+	}
+	if s.FS != nil {
+		rc, handled, err := openRangeViaFS(ctx, s.FS, s.Key, offset, length)
+		if handled {
+			return rc, err
+		}
+	}
+	return s.openRangeFallback(ctx, offset, length)
+}
+
+func openRangeViaFS(ctx context.Context, fs syncpkg.FS, key string, offset, length int64) (io.ReadCloser, bool, error) {
+	rr := syncpkg.AssertRangeReader(fs)
+	if rr == nil {
+		return nil, false, nil
+	}
+	rc, err := rr.OpenRangeRead(ctx, key, offset, length)
+	if err == nil {
+		return rc, true, nil
+	}
+	if errors.Is(err, syncpkg.ErrUnsupported) {
+		return nil, false, nil
+	}
+	return nil, true, err
+}
+
+func (s *Source) openRangeFallback(ctx context.Context, offset, length int64) (io.ReadCloser, error) {
+	rc, err := s.OpenRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if offset > 0 {
+		if serr := positionReadCloser(rc, offset); serr != nil {
+			_ = rc.Close()
+			return nil, serr
+		}
+	}
+	return &limitedReadCloser{Reader: io.LimitReader(rc, length), Closer: rc}, nil
+}
+
+func positionReadCloser(rc io.Reader, offset int64) error {
+	if seeker, ok := rc.(io.Seeker); ok {
+		_, err := seeker.Seek(offset, io.SeekStart)
+		return err
+	}
+	_, err := io.CopyN(io.Discard, rc, offset)
+	return err
+}
+
+type limitedReadCloser struct {
+	io.Reader
+	io.Closer
 }
