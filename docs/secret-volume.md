@@ -144,7 +144,8 @@ KDF 派生域**，同 secret+salt 不同档派生 key 不同，**跨档 fail-clo
 
 `block_policy`：`{mode, min, max}` — `mode: random`（默认，1MiB-200MiB 随机分块）或 blocklet
 细分 `blocklet_mode: fixed`（块内定长 blocklet，默认 64KB-4MB，支持随机访问只解目标段）；
-`min`/`max` 覆盖块大小区间。空文件不支持（分块至少 1 个承载，见 §9）。
+`min`/`max` 覆盖块大小区间。零字节文件（0 字节）支持**仅 meta 落盘**（合法 Meta：
+`Original.Size=0`、无分块/blocklet，只上传加密 meta blob；不产生数据分块）。
 
 `meta_pad_bytes`：文件/目录 meta 明文加密前的 pad 目标基准（默认 = `min_block_size`）。目标 =
 `meta_pad_bytes + rand(meta_pad_bytes)`，受统一格式 R 地板（8B 长度头，196B）约束，使 meta
@@ -648,8 +649,6 @@ fail-closed；两口令不得合置一处。实现见 `pkg/volume/secrets/passph
   翻译为封装声明（`extra.source` + `enclosure.BuildBackend`，如「外部/远端卷的某个子目录作加密层底层」）；
   ② **独立整卷** `target: "<外部卷名>"`（无 `/`）——**未支持**，解析不到嵌套语法 ⇒ `resolveTargetFS` fail-closed（不静默降级为本地）。
   secrets 卷的嵌套封装 target 已支持（多层链如 secrets over secretdata 亦然）。
-- **空文件不可写**（有意取舍）：分块存储要求至少一个数据分块（承载 meta 引用 + 内容哈希锚定），空
-  文件 `EncryptShards` 报错 fail-closed。
 - **随机访问粒度（2026-10-18 更正）**：底层实现 `RangeReader` 时（LocalFS/S3 等）`OpenRangeRead`
   **已按 blocklet 段局部读取**——只拉含目标区间的段密文 + 一次块头 salt（不再整块下载）；仅
   **未实现 `RangeReader` 的底层**才回退「整块下载 + 段内定位」。块内 blocklet 索引内建；`OpenRead`

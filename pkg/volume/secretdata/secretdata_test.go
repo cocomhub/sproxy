@@ -1337,40 +1337,6 @@ func TestWriteFile_MaxFileBytesCap(t *testing.T) {
 	}
 }
 
-// TestWriteFile_EmptyFileFails 空文件（0 字节）：RandomPlanner 有意拒绝空文件（M-2 已知
-// 边界，block_test.go 与设计文档已标注）——writeFile 对空内容经 encryptContent → shardseal
-// 空文件错误 fail-closed，不静默写半态（无索引条目、磁盘无容器残留）。
-func TestWriteFile_EmptyFileFails(t *testing.T) {
-	t.Parallel()
-	fs := newFS(t)
-	ctx := context.Background()
-	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "empty.txt", bytes.NewReader(nil), 0, 0); err == nil {
-		t.Fatal("空文件写入应报错（fail-closed），却成功")
-	}
-	if e, _ := fs.Stat(ctx, "empty.txt"); e != nil {
-		t.Error("空文件写入失败后不应有残留索引条目")
-	}
-	// 加密失败发生在上传之前（rollback 删净 uploaded）——底层不得出现文件 meta/分块
-	// （根容器目录 meta @ 恒保留是设计：ensureContainer 先建根、空文件失败回滚不回收根）。
-	root, _ := fs.inner.ListDir(ctx, "")
-	for _, e := range root {
-		if !e.IsDir {
-			continue
-		}
-		inner, _ := fs.inner.ListDir(ctx, e.Name)
-		for _, f := range inner {
-			switch {
-			case shardseal.IsDirMetaName(f.Name):
-				// 根容器目录 meta（@）允许
-			case shardseal.ClassifyName(f.Name) == shardseal.KindFileMeta:
-				t.Errorf("空文件写入失败后不应残留文件 meta %q", f.Name)
-			default:
-				t.Errorf("空文件写入失败后不应残留分块 %q", f.Name)
-			}
-		}
-	}
-}
-
 // TestWriteFile_LongPathAndBasename_Roundtrip 超长文件名/深层嵌套路径：逻辑路径任意长、
 // basename 超 254 字节——secretdata 只把逻辑名写进加密 meta（磁盘容器目录恒 5-30 随机），
 // 超长逻辑路径 roundtrip 内容一致（HTTP 层 ValidateFilePath 的 254 字节限制不在此层）。

@@ -327,8 +327,11 @@ func (s *SecretdataFS) decryptFileMeta(blob []byte) (*shardseal.Meta, error) {
 	if json.Unmarshal(raw, &m) != nil {
 		return nil, fmt.Errorf("secretdata: 文件 meta 反序列化失败")
 	}
-	if m.Original.Name == "" || len(m.Chunks) == 0 {
+	if m.Original.Name == "" || m.Original.Size < 0 || (m.Original.Size > 0 && len(m.Chunks) == 0) {
 		return nil, fmt.Errorf("secretdata: 文件 meta 字段不完整")
+	}
+	if m.Original.Size == 0 && len(m.Chunks) != 0 {
+		return nil, fmt.Errorf("secretdata: 零字节文件 meta 不应含分块（chunks=%d）", len(m.Chunks))
 	}
 	// 纵深加固（P3/P6 落地，修复轮 M1）：逻辑文件名必须为不含路径分隔符的裸 basename
 	// （`path.Join(dirPath, mm.Original.Name)` 依赖裸名，非法名会致索引键水平漂移）；

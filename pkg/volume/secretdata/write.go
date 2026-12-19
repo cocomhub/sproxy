@@ -76,13 +76,13 @@ func (s *SecretdataFS) writeFileOpt(ctx context.Context, rel string, r io.Reader
 func (s *SecretdataFS) writeFileOptImpl(ctx context.Context, rel string, r io.Reader, size, mtime, expected int64, ifAbsent bool) error {
 	// 单文件上限拦截（读取全文前，按调用方 size 判定；0=不限制）。Imp-2 写路径为
 	// 内存明文变体（峰值 1× 文件），大文件用上限兜底，避免把任意大小文件整读进内存。
-	// **零字节文件**：加密分块规划要求 size>0（ 直接拒绝）⇒ 提前 fail-fast 给出
-	// 准确哨兵（上游映射 400），而不是让内部错误冒泡成 500「保存文件失败」。
-	if size == 0 {
-		return ErrEmptyFileUnsupported
-	}
 	if s.opts.MaxFileBytes > 0 && size > int64(s.opts.MaxFileBytes) {
 		return fmt.Errorf("%w: 大小 %d，上限 %d", ErrMaxFileBytes, size, int64(s.opts.MaxFileBytes))
+	}
+	// 零字节文件：仅 meta 落盘（无数据分块）；不进入加密分块规划器。
+	if size == 0 {
+		warnStreamSizeMismatch(rel, r, 0)
+		return s.writeEmptyFileEntry(ctx, rel, mtime, expected, ifAbsent)
 	}
 	// 流式优先：可 seek（io.Seeker/io.ReaderAt）且非 dedup/erasure（这两者需全文内存）→
 	// 流式加密（逐块 ReadAt + 流式哈希，内存峰值 O(单块上限)）；否则读全文走现状内存变体。

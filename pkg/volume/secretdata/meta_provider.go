@@ -85,8 +85,8 @@ func shardsealMetaToFileMeta(m *shardseal.Meta) *meta.FileMeta {
 	}
 	// 分块大小：secretdata 不定长分块——取首块 OrigSize 作 ChunkSize 表达；
 	// 实际逐块校验以各块 SHA256 为准（ChunkSize 仅元信息，非校验粒度）。
-	// 零分块分支为防御性表达（shardseal 写/载入均拒绝空分块 meta——空文件在本卷
-	// 写不进去；此分支仅在外部注入畸形 meta 时产出合法默认值）。
+	// 零分块分支：零字节文件（2026-12-19 起支持仅 meta 落盘）合法无分块；
+	// ChunkSize 取默认值以便 FileMeta.Validate 通过。
 	if len(m.Chunks) > 0 {
 		fm.ChunkSize = m.Chunks[0].OrigSize
 	} else {
