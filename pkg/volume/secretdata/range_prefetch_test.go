@@ -44,6 +44,33 @@ func TestShouldPrefetchWholeChunk(t *testing.T) {
 	}
 }
 
+// TestShouldUseExactRangeRead 锁定精确区间（不预填窗口缓存）标记判据：
+// 非整块预取路径下的小范围（<2MiB）才标记；整块预取/大范围/非法 span 不标记。
+func TestShouldUseExactRangeRead(t *testing.T) {
+	t.Parallel()
+	const mib = int64(1 << 20)
+	cases := []struct {
+		name          string
+		offset, end   int64
+		prefetchWhole bool
+		want          bool
+	}{
+		{name: "4KiB 小范围", offset: 0, end: 4 << 10, want: true},
+		{name: "64KiB 小范围", offset: 8 * mib, end: 8*mib + 64<<10, want: true},
+		{name: "恰好 1MiB", offset: 0, end: mib, want: true},
+		{name: "略小于 2MiB", offset: 0, end: 2*mib - 1, want: true},
+		{name: "恰好 2MiB 不标记", offset: 0, end: 2 * mib, want: false},
+		{name: "顺序窗口 4MiB 不标记", offset: 0, end: 4 * mib, want: false},
+		{name: "整块预取不标记", offset: 0, end: 4 << 10, prefetchWhole: true, want: false},
+		{name: "零跨度为 false", offset: 10, end: 10, want: false},
+	}
+	for _, tc := range cases {
+		if got := shouldUseExactRangeRead(tc.offset, tc.end, tc.prefetchWhole); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestBlockletCache_SmallRangeDoesNotPrefetchWholeChunk 锁定 2026-12-19 修复：
 // 4KiB 小范围冷读只拉目标 blocklet 段 + salt（远小于整块），且不写整块明文缓存。
 func TestBlockletCache_SmallRangeDoesNotPrefetchWholeChunk(t *testing.T) {

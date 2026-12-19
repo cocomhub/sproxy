@@ -247,8 +247,14 @@ func (s *SecretdataFS) readChunkRangeBytesImpl(ctx context.Context, e *metaEntry
 	//      blocklet 段 + salt），绝不整块预取：GCM 最小认证单位是 blocklet，4KiB/64KiB 孤立
 	//      Range 不应拉 5–15MB 整块并污染缓存池（2026-12-19 真机实测修正）。
 	//   大块（> 预算）恒走段级 Range，保持既有窗口拉取行为。
+	budget := int64(defaultBlockletCacheBytes)
+	if s.blockCache != nil {
+		budget = s.blockCache.Budget()
+	}
+	prefetchWhole := shouldPrefetchWholeChunk(ci, offset, end, budget)
+	readCtx := rangeReadContext(ctx, offset, end, prefetchWhole)
 	if s.blockCache == nil {
-		return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
+		return s.readChunkRangeBytesUncached(readCtx, e, keyBytes, salt, ci, rel, offset, end)
 	}
 	if syncpkg.AssertRangeReader(s.inner) == nil {
 		return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
@@ -257,7 +263,7 @@ func (s *SecretdataFS) readChunkRangeBytesImpl(ctx context.Context, e *metaEntry
 	if plain, ok := s.blockCache.Get(key); ok {
 		return sliceChunkPlain(plain, ci, offset, end)
 	}
-	if shouldPrefetchWholeChunk(ci, offset, end, s.blockCache.Budget()) {
+	if prefetchWhole {
 		plain, rerr := s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, ci.Offset, ci.Offset+ci.OrigSize)
 		if rerr != nil {
 			return nil, rerr
@@ -265,7 +271,7 @@ func (s *SecretdataFS) readChunkRangeBytesImpl(ctx context.Context, e *metaEntry
 		s.blockCache.Put(key, plain)
 		return sliceChunkPlain(plain, ci, offset, end)
 	}
-	return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
+	return s.readChunkRangeBytesUncached(readCtx, e, keyBytes, salt, ci, rel, offset, end)
 }
 
 // chunkPlainCacheKey 是**块级明文**缓存的 key（文件 + 块序号）。前缀 `dirSeg|metaName|`

@@ -14,7 +14,12 @@
 //   - 请求覆盖块 ≥ 一半 ⇒ true（顺序读窗口/整块读保留整块预取与明文缓存复用）。
 package secretdata
 
-import "github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+import (
+	"context"
+
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+	cachepkg "github.com/cocomhub/sproxy/pkg/volume/cache"
+)
 
 // wholeChunkPrefetchMinNumerator/Denominator 是整块预取的最小覆盖比例（1/2）。
 // 只覆盖 chunk 一小部分的 Range 请求不应把整块拉下来。
@@ -22,6 +27,10 @@ const (
 	wholeChunkPrefetchMinNumerator   = 1
 	wholeChunkPrefetchMinDenominator = 2
 )
+
+// exactRangeReadMaxSpan 是「小范围读不预填缓存窗口」的阈值（4MiB 缓存窗口的一半）。
+// 低于此值的请求即使走底层 Range 也不应让 CachedFS 再放大成 4MiB 对齐窗口 Part。
+const exactRangeReadMaxSpan = 2 << 20
 
 // shouldPrefetchWholeChunk 判断 [offset, end) 的读请求是否允许按整块预取并缓存块明文。
 //
@@ -39,4 +48,23 @@ func shouldPrefetchWholeChunk(ci shardseal.ChunkInfo, offset, end, budget int64)
 	}
 	span := hi - lo
 	return span*wholeChunkPrefetchMinDenominator >= ci.OrigSize*wholeChunkPrefetchMinNumerator
+}
+
+// shouldUseExactRangeRead 判断请求是否需向缓存层传精确区间标记：仅当「非整块预取路径」
+// 且请求跨度属于小范围（<半缓存窗口）时开启；整块预取/大范围顺序读不标记（仍可落窗口）。
+// span<=0 或 ≥ 半窗返回 false。
+func shouldUseExactRangeRead(offset, end int64, prefetchWhole bool) bool {
+	if prefetchWhole {
+		return false
+	}
+	span := end - offset
+	return span > 0 && span < exactRangeReadMaxSpan
+}
+
+// rangeReadContext 为需段读的小范围请求加 cache.WithExactRangeRead 标记；大范围/整块预取透传原 ctx。
+func rangeReadContext(ctx context.Context, offset, end int64, prefetchWhole bool) context.Context {
+	if shouldUseExactRangeRead(offset, end, prefetchWhole) {
+		return cachepkg.WithExactRangeRead(ctx)
+	}
+	return ctx
 }

@@ -145,7 +145,7 @@ func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) 
 		if !cached {
 			return c.passThroughRange(ctx, p, offset, size)
 		}
-		return c.serveRange(ctx, p, ref, decision, fileSize, offset, end, size), nil
+		return c.serveRange(ctx, p, ref, applyExactRangeDecision(ctx, decision), fileSize, offset, end, size), nil
 	}
 	fileSize, err := c.remoteRangeSize(ctx, p)
 	if err != nil {
@@ -155,7 +155,7 @@ func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) 
 		// 按本地读（缓存是加速层，元信息探测失败不得让本来可读的本地数据变成读失败）。
 		// 此时没有可信的远端大小，窗口裁剪取本轮请求终点 `end`（只会少读、不会读到窗口外）。
 		if ref, decision, cached := c.cacheableRef(p, end); cached && c.localPartsCover(p, offset, end) {
-			return c.serveRange(ctx, p, ref, decision, end, offset, end, size), nil
+			return c.serveRange(ctx, p, ref, applyExactRangeDecision(ctx, decision), end, offset, end, size), nil
 		}
 		// **inner 具备区间能力**时 fail-open 直读（2026-11-30 生产实测修正）：外部后端
 		// （百度网盘）的直接 Stat 可能不可靠——对存在的密文 blob 返回「不存在」，若把该错误
@@ -184,7 +184,7 @@ func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) 
 	if !cached {
 		return c.passThroughRange(ctx, p, offset, size)
 	}
-	return c.serveRange(ctx, p, ref, decision, fileSize, offset, end, size), nil
+	return c.serveRange(ctx, p, ref, applyExactRangeDecision(ctx, decision), fileSize, offset, end, size), nil
 }
 
 // serveRange 构造覆盖 [offset,end) 的惰性窗口读流。
