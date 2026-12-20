@@ -1022,7 +1022,7 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 
 通过分享 token 访问文件（无需认证）。
 
-- **单区间 Range**：支持标准单区间 `Range: bytes=` 请求（`start-end` / `start-` / `-N`）⇒ **206** + `Content-Range: bytes a-b/size` + `Accept-Ranges: bytes`；不可满足或非法单区间（含 `bytes=-0`）⇒ **416** + `Content-Range: bytes */size`。多区间暂不做 multipart，保持全量 **200**；普通无 Range 请求仍为 200 全量。每次访问（含 Range 分段请求）按既有 Consume 语义消耗访问计数。
+- **单/多区间 Range**：支持标准 `Range: bytes=` 请求。单区间（`start-end` / `start-` / `-N`）⇒ **206** + `Content-Range: bytes a-b/size` + `Accept-Ranges: bytes`；多区间 ⇒ **206** + `Content-Type: multipart/byteranges; boundary=...`（每个 part 带各自 `Content-Range`，单个不可满足区间按 RFC 忽略）；全部不可满足或语法非法（含 `bytes=-0`）⇒ **416** + `Content-Range: bytes */size`；无 Range 仍为 200 全量。每次访问（含 Range 分段/多区间请求）按既有 Consume 语义消耗访问计数。
 - 有口令的分享必须提供口令：优先 `X-Share-Password` 请求头（**推荐**，不进 URL/访问日志/Referer），
   也支持 `?password=`（兼容浏览器直达）。缺失或错误 ⇒ **401**，且**不消耗下载计数**。
 - **派生内容**：支持 `?transform=thumb&width=N`（缩略图）与 `?watermark=<seed>`（水印）——

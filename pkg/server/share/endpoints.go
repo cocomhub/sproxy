@@ -320,13 +320,13 @@ func shareSourceSize(src *sourceview.Source) (int64, error) {
 	return size, nil
 }
 
-// serveShareRange 处理分享 GET 的单区间 Range；返回 true 表示已写出响应（206/416/500），
-// false 表示无/不处理 Range，交回全量 200 分支。
+// serveShareRange 处理分享 GET 的单/多区间 Range；返回 true 表示已写出响应（206/416/500），
+// false 表示无 Range 头，交回全量 200 分支。
 func (s *Service) serveShareRange(w http.ResponseWriter, r *http.Request, token string, src *sourceview.Source, link *Link, size int64) bool {
 	if strings.TrimSpace(r.Header.Get("Range")) == "" {
 		return false
 	}
-	rng, present, rerr := resolveShareRange(r.Header.Get("Range"), size)
+	ranges, present, rerr := resolveShareRanges(r.Header.Get("Range"), size)
 	if rerr != nil {
 		s.setHeaders(w, link)
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
@@ -334,8 +334,13 @@ func (s *Service) serveShareRange(w http.ResponseWriter, r *http.Request, token 
 		return true
 	}
 	if !present {
-		return false // 多区间暂不处理：保持全量 200 旧语义
+		return false
 	}
+	if len(ranges) > 1 {
+		s.streamMultiRangeFile(w, r, token, link, src, ranges, size)
+		return true
+	}
+	rng := ranges[0]
 	f, oerr := src.OpenRangeRead(r.Context(), rng.Start, rng.Length)
 	if oerr != nil {
 		if s.logger != nil {
