@@ -68,6 +68,10 @@ func (o externalVolumeOps) ExternalRename(ctx context.Context, owner, volName, f
 	return o.svc().ExternalRename(ctx, owner, volName, fromRemote, toRemote, expectedChecksum)
 }
 
+func (o externalVolumeOps) ExternalRenameDir(ctx context.Context, owner, volName, fromRemote, toRemote string) (bool, error) {
+	return o.svc().ExternalRenameDir(ctx, owner, volName, fromRemote, toRemote)
+}
+
 func (o externalVolumeOps) ExternalMeta(ctx context.Context, owner, volName, remotePath string) (map[string]any, bool, error) {
 	return o.svc().ExternalMeta(ctx, owner, volName, remotePath)
 }
