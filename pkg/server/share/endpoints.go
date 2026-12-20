@@ -262,8 +262,12 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	src, link, ok := s.resolveAccess(w, r, token)
+	src, link, ok := s.resolveAccess(w, r, token, r.Method != http.MethodHead)
 	if !ok {
+		return
+	}
+	if r.Method == http.MethodHead {
+		s.serveShareHead(w, r, src, link)
 		return
 	}
 
@@ -356,7 +360,7 @@ func (s *Service) serveShareRange(w http.ResponseWriter, r *http.Request, token 
 
 // resolveShareAccess 校验分享链接有效性并消费（Peek → 源定位 → 文件存在 → Consume）。
 // 返回源定位（卷感知）与消费后的 link；失败时已回包，ok=false。
-func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token string) (*sourceview.Source, *Link, bool) {
+func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token string, consume bool) (*sourceview.Source, *Link, bool) {
 	if s == nil {
 		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
 		return nil, nil, false
@@ -384,7 +388,10 @@ func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token st
 		sendJSON(w, resp{Success: false, Message: "分享文件已不存在"}, http.StatusGone)
 		return nil, nil, false
 	}
-	// Consume：再消费（递增计数、一次性删除）
+	// Consume：再消费（递增计数、一次性删除）；HEAD 不消费。
+	if !consume {
+		return src, link, true
+	}
 	link = s.shares().Consume(token)
 	if link == nil {
 		sendJSON(w, resp{Success: false, Message: "分享链接已被消费"}, http.StatusConflict)
@@ -476,6 +483,7 @@ func (s *Service) streamFile(w http.ResponseWriter, r *http.Request, token strin
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Accept-Ranges", "bytes")
 	w.WriteHeader(http.StatusOK)
 	start := time.Now()
 	// 限速（rate_limit.bandwidth）与 /download 主链同口径、同桶：分享直链是唯一对公网开放的
