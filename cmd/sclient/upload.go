@@ -37,6 +37,7 @@ type uploadOptions struct {
 	// metaSidecar ⇒ 读取本地 `<file>.spxmeta.json`（显式 flag 更优先）。
 	metaSidecar bool
 	chunked     bool
+	chunkedSet  bool
 	concurrency int
 	chunkSize   int64
 	resume      bool
@@ -134,6 +135,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	}
 
 	chunkedFlag, _ := cmd.Flags().GetBool("chunked")
+	chunkedSet := cmd.Flags().Changed("chunked")
 	concurrency, _ := cmd.Flags().GetInt("concurrency")
 	chunkSize, _ := cmd.Flags().GetInt64("chunk-size")
 	resume, _ := cmd.Flags().GetBool("resume")
@@ -153,7 +155,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	}
 	metaSidecar, _ := cmd.Flags().GetBool(flagMetaSidecar)
 	skipExisting, _ := cmd.Flags().GetBool("skip-existing")
-	opts := uploadOptions{skipExisting: skipExisting, metaExtra: metaExtra, metaManifest: manifest, metaSidecar: metaSidecar, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
+	opts := uploadOptions{skipExisting: skipExisting, metaExtra: metaExtra, metaManifest: manifest, metaSidecar: metaSidecar, chunked: chunkedFlag, chunkedSet: chunkedSet, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
 
 	// 传输进度（GB 级文件此前零输出直到结束）：client 的分块回调 → 限频渲染器。
 	pr := newProgressPrinterFor(cmd, ios)
@@ -275,9 +277,9 @@ func collectDirUploadItems(dir string) ([]uploadItem, error) {
 func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, ios cli.IOStreams, st *state.State, opts uploadOptions, stats *TransferStats, targetDir string) error {
 	filePath := it.local
 	useChunked := opts.chunked
-	if !useChunked {
+	if !useChunked && !opts.chunkedSet {
 		if stat, err := os.Stat(filePath); err == nil {
-			useChunked = client.ShouldAutoChunk(stat.Size())
+			useChunked = chooseChunkedMode(opts.chunked, opts.chunkedSet, stat.Size(), true)
 		}
 	}
 

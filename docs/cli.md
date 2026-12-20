@@ -32,7 +32,7 @@ sclient 是 sproxy 的配套客户端，基于 cobra + pflag。所有命令均�
 
 | 选项 | 默认值 | 说明 |
 |---|---|---|
-| `--chunked` | false | 启用分块上传/下载模式（>100 MiB 下载自动启用） |
+| `--chunked` | false | 启用分块上传/下载模式（>100 MiB 自动启用；显式 `--chunked=false` 关闭自动分块，走单流） |
 | `--chunk-size` | 0（用 4MB） | 分块大小（字节） |
 | `--concurrency` | 0（用 4） | 上传/下载并发数 |
 
@@ -298,7 +298,7 @@ sclient upload --chunked --concurrency 8 large.bin
 
 - 自动判断是否启用分块上传（>100 MiB）
 - 文件路径中的目录结构会被保留：`sclient upload dir/file.txt` → 服务端 `dir/file.txt`
-- 支持 `--chunked` 强制开启分块、`--chunk-size`、`--concurrency`（`upload` 另有 `--resume`）；
+- 支持 `--chunked` 强制开启分块（显式 `--chunked=false` 关闭 >100 MiB 自动分块）、`--chunk-size`、`--concurrency`（`upload` 另有 `--resume`）；
   **0 字节文件在 `--chunked` 下自动回落普通上传**（无分块内容，不报错，混合批量/递归不中断）
 - `--skip-existing`：目标已存在（服务端 409「同名文件」）时**跳过该文件**并计入 `skipped`，不判失败
   （**默认仍按失败处理**）。服务端对同名文件一律拒绝（内容相同也 409），因此「是否内容一致」不参与判定。
@@ -328,7 +328,7 @@ sclient download --offset 33554432 --length 4194304 big.bin chunk8.bin  # 精准
   单文件路径用一次远端 `Stat` 取大小（需要会多一次 HEAD 请求）；`-r` 从目录列举里拿到；
   `--manifest`（清单无大小，逐条探测代价高）、`--decrypt`（判据是密文大小而落盘是明文）、
   `--offset/--length`（整文件 vs 片段）**三组组合显式拒绝**。跳过时仍会写 `--with-meta` 侧车。
-- `--chunked` 启用并发分块下载（走 `/download/chunk`）；超过 100 MiB 自动启用；
+- `--chunked` 启用并发分块下载（走 `/download/chunk`）；超过 100 MiB 自动启用；显式 `--chunked=false` 关闭自动分块，走 `GET /download` 单流；
   **0 字节文件直接产出空文件**（`X-File-Size: 0` 合法，不请求分块）
 - **断点续传恒开启**（无 `--resume` flag）：弱网中断时**保留**已收内容与同目录 sidecar
   `<输出文件>.sproxy-resume.json`（记录远端身份 + 已收偏移/分块位图）；单次调用内自动退避重试，

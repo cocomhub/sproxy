@@ -337,6 +337,12 @@ func (c *FileClient) DownloadResumable(ctx context.Context, filename, outputPath
 	return c.downloadTo(ctx, filename, outputPath, "", true)
 }
 
+// DownloadResumableNoAutoChunk 与 DownloadResumable 相同，但即使远端文件超过自动分块阈值
+// 也不切换 ChunkedDownload，始终走单流 `/download`（供显式 `--chunked=false` 使用）。
+func (c *FileClient) DownloadResumableNoAutoChunk(ctx context.Context, filename, outputPath string) error {
+	return c.downloadToMode(ctx, filename, outputPath, "", true, false)
+}
+
 // DownloadCloudArchive 下载云任务归档文件（kind=cloud_archive）。
 // name 为归档名（单文件名，如 "x.tar.gz"），服务端按 owner 在租户 archive 桶内拼接。
 func (c *FileClient) DownloadCloudArchive(ctx context.Context, name, outputPath string) error {
@@ -356,12 +362,17 @@ type remoteFileMeta struct {
 // downloadOnce；若判定「远端文件已变化（续传断点不可用）」，丢弃断点从零**重下一次**
 // （只一次，避免死循环）。
 func (c *FileClient) downloadTo(ctx context.Context, filename, outputPath, kind string, resume bool) error {
-	err := c.downloadOnce(ctx, filename, outputPath, kind, resume)
+	return c.downloadToMode(ctx, filename, outputPath, kind, resume, true)
+}
+
+// downloadToMode 是 downloadTo 的内部实现；allowAutoChunk=false 时禁止大文件自动分块。
+func (c *FileClient) downloadToMode(ctx context.Context, filename, outputPath, kind string, resume, allowAutoChunk bool) error {
+	err := c.downloadOnce(ctx, filename, outputPath, kind, resume, allowAutoChunk)
 	if errors.Is(err, errRemoteFileChanged) {
 		// 用户要求（2026-11-07）：文件变化则从零下载，绝不把不同文件的字节拼到一个输出里。
 		c.logger.WarnContext(ctx, "远端文件已变化：丢弃断点，从零重新下载",
 			"file_name", outputPath, "error", err.Error())
-		return c.downloadOnce(ctx, filename, outputPath, kind, resume)
+		return c.downloadOnce(ctx, filename, outputPath, kind, resume, allowAutoChunk)
 	}
 	return err
 }
@@ -369,7 +380,7 @@ func (c *FileClient) downloadTo(ctx context.Context, filename, outputPath, kind 
 // downloadOnce 是单次下载执行：预取远端身份，大文件走分块下载，否则单流（续传）下载。
 // 大文件（超过自动分块阈值）优先走分块下载（断点续传/并发/逐块校验语义），
 // 普通小文件走全量 /download（resume=true 时走 Range 单流续传）。
-func (c *FileClient) downloadOnce(ctx context.Context, filename, outputPath, kind string, resume bool) error {
+func (c *FileClient) downloadOnce(ctx context.Context, filename, outputPath, kind string, resume, allowAutoChunk bool) error {
 	if containsPathTraversal(filename) {
 		return fmt.Errorf("filename 不能包含路径穿越符 '..'")
 	}
@@ -380,7 +391,7 @@ func (c *FileClient) downloadOnce(ctx context.Context, filename, outputPath, kin
 	// 预取文件大小，超出自动分块阈值走 ChunkedDownload（kind/resume 同步透传）。
 	fileSize, checksum, mtime, statErr := getFileStat(ctx, c, filename, kind)
 	rm := remoteFileMeta{Size: fileSize, Checksum: checksum, MTime: mtime, Ok: statErr == nil}
-	if statErr == nil && ShouldAutoChunk(fileSize) {
+	if shouldAutoChunkDownload(allowAutoChunk, statErr == nil, fileSize) {
 		opts := []ChunkedOption{WithChunkedKind(kind)}
 		if resume {
 			opts = append(opts, WithChunkedResume(true))
@@ -391,6 +402,11 @@ func (c *FileClient) downloadOnce(ctx context.Context, filename, outputPath, kin
 		return c.resumableStreamDownload(ctx, filename, outputPath, kind, rm)
 	}
 	return c.singleStreamDownload(ctx, filename, outputPath, kind)
+}
+
+// shouldAutoChunkDownload 判断是否允许按远端大小自动切换到 ChunkedDownload。
+func shouldAutoChunkDownload(allow, statOK bool, size int64) bool {
+	return allow && statOK && size > 0 && ShouldAutoChunk(size)
 }
 
 // downloadURLPath 拼装单流下载请求路径（含 kind/volume 参数）。
