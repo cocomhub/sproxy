@@ -119,6 +119,52 @@ func (f *dirFS) Delete(_ context.Context, p string) error {
 	return nil // 与 secretdata 等「目录不进索引」的后端一致：目录键 Delete 是 no-op
 }
 
+func (f *dirFS) MakeDir(_ context.Context, p string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for cur := strings.Trim(p, "/"); cur != "" && cur != "."; cur = path.Dir(cur) {
+		f.dirs[cur] = true
+		if path.Dir(cur) == cur {
+			break
+		}
+	}
+	return nil
+}
+
+func (f *dirFS) Rename(_ context.Context, from, to string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if body, ok := f.files[from]; ok {
+		delete(f.files, from)
+		f.files[to] = body
+		return nil
+	}
+	if !f.dirs[from] {
+		return errors.New("source not found")
+	}
+	if _, exists := f.dirs[to]; exists {
+		return errors.New("target exists")
+	}
+	newDirs := map[string]bool{}
+	for d := range f.dirs {
+		if d == from || strings.HasPrefix(d, from+"/") {
+			newDirs[to+strings.TrimPrefix(d, from)] = true
+		} else {
+			newDirs[d] = true
+		}
+	}
+	newFiles := map[string][]byte{}
+	for p, b := range f.files {
+		if strings.HasPrefix(p, from+"/") {
+			newFiles[to+strings.TrimPrefix(p, from)] = b
+		} else {
+			newFiles[p] = b
+		}
+	}
+	f.dirs, f.files = newDirs, newFiles
+	return nil
+}
+
 func (f *dirFS) deletedOrder() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

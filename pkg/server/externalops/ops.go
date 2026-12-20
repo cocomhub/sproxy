@@ -417,6 +417,69 @@ func (o Service) ExternalRename(ctx context.Context, owner, volName, fromRemote,
 	return renameExternalChecked(ctx, o, fsys, volName, fromRemote, toRemote, srcKey, dstKey)
 }
 
+// ExternalRenameDir 是外部卷**目录**改名的可选接缝（调用方经可选接口断言调用）：
+// 源不是目录/非外部卷/未授权/源不存在 → (false, nil) 回落既有文件/本地流程；
+// 源是目录 → (true, err)，拒绝目标已存在/目标父路径不可建/封印/卷不支持。
+func (o Service) ExternalRenameDir(ctx context.Context, owner, volName, fromRemote, toRemote string) (bool, error) {
+	if o.set() == nil {
+		return false, nil
+	}
+	fsys, ok := o.externalFS(owner, volName)
+	if !ok {
+		return false, nil
+	}
+	v, ok := o.set().ByNameFor(owner, volName)
+	if !ok || !v.Authorize(owner) {
+		return false, nil
+	}
+	srcLoc, srcErr := v.ResolveUserLocation(owner, fromRemote)
+	dstLoc, dstErr := v.ResolveUserLocation(owner, toRemote)
+	if srcErr != nil || dstErr != nil {
+		return true, &files.HTTPError{Status: http.StatusBadRequest, Message: msgInvalidPath}
+	}
+	srcKey, dstKey := srcLoc.FSPath(), dstLoc.FSPath()
+	e, serr := fsys.Stat(ctx, srcKey)
+	if serr != nil || e == nil || !e.IsDir {
+		return false, nil
+	}
+	if de, derr := fsys.Stat(ctx, dstKey); derr == nil && de != nil {
+		return true, &files.HTTPError{Status: http.StatusConflict, Message: "目标路径已存在"}
+	}
+	if perr := o.ensureExternalDirParent(ctx, fsys, dstKey); perr != nil {
+		return true, o.mapExternalRenameDirErr(ctx, volName, fromRemote, toRemote, perr)
+	}
+	if rerr := fsys.Rename(ctx, srcKey, dstKey); rerr != nil {
+		return true, o.mapExternalRenameDirErr(ctx, volName, fromRemote, toRemote, rerr)
+	}
+	o.invalidatePathFor(owner, volName, srcKey)
+	o.invalidatePathFor(owner, volName, dstKey)
+	return true, nil
+}
+
+func (o Service) ensureExternalDirParent(ctx context.Context, fsys syncpkg.FS, dstKey string) error {
+	parent := path.Dir(dstKey)
+	if parent == "" || parent == "." || parent == "/" {
+		return nil
+	}
+	if e, err := fsys.Stat(ctx, parent); err == nil && e != nil && e.IsDir {
+		return nil
+	}
+	return fsys.MakeDir(ctx, parent)
+}
+
+func (o Service) mapExternalRenameDirErr(ctx context.Context, volName, fromRemote, toRemote string, err error) *files.HTTPError {
+	switch {
+	case errors.Is(err, storage.ErrSealed):
+		return &files.HTTPError{Status: http.StatusConflict, Message: "该路径由封装卷管理，禁止直接重命名"}
+	case errors.Is(err, syncpkg.ErrUnsupported):
+		return &files.HTTPError{Status: http.StatusNotImplemented, Message: "该卷不支持目录重命名"}
+	default:
+		o.log().ErrorContext(ctx, "外部卷目录重命名失败", "volume", volName,
+			"from", fromRemote, "to", toRemote, "error", err.Error())
+		return &files.HTTPError{Status: http.StatusInternalServerError, Message: "重命名失败"}
+	}
+}
+
 // ExternalMeta 实现 files.ExternalVolumeOps：读外部卷对象的 meta.Extra。
 //
 // 语义：文件不存在 → (nil,false,nil)（调用方 404）；文件存在但卷无 meta 载体/无 extra →

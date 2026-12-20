@@ -196,6 +196,40 @@ func (s *Service) renameFileInHome(ctx context.Context, a renameHomeArgs) (Renam
 	}, nil
 }
 
+// externalDirRenamer 是外部卷目录改名的可选能力接口（externalops.Service 实现）；
+// 未实现时保持旧行为（外部卷目录 rename → 400 缺 checksum）。
+type externalDirRenamer interface {
+	ExternalRenameDir(ctx context.Context, owner, volName, fromRemote, toRemote string) (bool, error)
+}
+
+// renameExternalDir 尝试把外部卷上的目录改名（源不是目录/未装配 ⇒ false 回落既有流程）。
+func (s *Service) renameExternalDir(ctx context.Context, owner, from, to string,
+	input RenameFileInput) (bool, RenameFileResult, error) {
+	ops := s.rt.externalVolOps()
+	if ops == nil {
+		return false, RenameFileResult{}, nil
+	}
+	dr, ok := ops.(externalDirRenamer)
+	if !ok {
+		return false, RenameFileResult{}, nil
+	}
+	for _, name := range s.externalCandidateVolumes(owner, input.ExplicitVol) {
+		handled, err := dr.ExternalRenameDir(ctx, owner, name, from, to)
+		if !handled {
+			continue
+		}
+		if err != nil {
+			return true, RenameFileResult{}, err
+		}
+		s.auditRename(ctx, from, to, input.Origin, auditResultSuccess, "目录已重命名（外部卷="+name+"）")
+		s.rt.publishFileEvent(EventRename, owner, to, 0)
+		s.rt.logger().InfoContext(ctx, "外部卷目录已重命名", "volume", name, "from", from, "to", to)
+		return true, RenameFileResult{From: from, To: to, Outcome: RenameOutcomeRenamed,
+			Message: fmt.Sprintf("目录已重命名: %s -> %s", from, to)}, nil
+	}
+	return false, RenameFileResult{}, nil
+}
+
 // renameExternalVolume 在**外部卷内**完成重命名（本地定位未命中时调用；同卷语义）。
 // 返回 handled=true 表示已由外部卷分支裁决（成功或失败都算），调用方不再走本地路径；
 // handled=false 表示无外部候选/候选都未命中 → 调用方回落既有 404 语义。
@@ -430,6 +464,9 @@ func (s *Service) resolveRenameTarget(ctx context.Context, owner, from, to, from
 		return renameTarget{done: true, res: res}, err
 	}
 	if input.ExpectedChecksum == "" {
+		if handled, res, derr := s.renameExternalDir(ctx, owner, from, to, input); handled {
+			return renameTarget{done: true, res: res}, derr
+		}
 		return renameTarget{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgMissingChecksum, Reason: reasonChecksumMissing}
 	}
 	if handled, res, extErr := s.renameExternalVolume(ctx, owner, from, to, input); handled || extErr != nil {
