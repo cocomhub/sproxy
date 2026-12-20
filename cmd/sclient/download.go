@@ -116,7 +116,8 @@ func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 func runPlainDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename, outputPath string, dec downloadDecryptor) error {
 	stats := NewTransferStats()
 	fileStart := time.Now()
-	dlErr := svc.DownloadResumable(cmd.Context(), filename, outputPath)
+	// runPlainDownload 只走单流（显式 --chunked=false 时 client 内部也不得自动切换分块）。
+	dlErr := svc.DownloadResumableNoAutoChunk(cmd.Context(), filename, outputPath)
 	if dlErr != nil {
 		// client 错误已含「下载失败 (状态码: xxx)」，路径由 `runDownload` 统一补。
 		return dlErr
