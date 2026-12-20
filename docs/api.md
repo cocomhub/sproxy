@@ -3498,6 +3498,11 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   - **服务端复制**：`PUT /s3/<bucket>/<key>` + `x-amz-copy-source: /<srcBucket>/<srcKey>`（键为 URL 编码）。
     200 + `<CopyObjectResult>`（`ETag` 可用时）+ 目标写入/源保留；**默认覆盖**目标（与 PutObject 一致）；
     源存在 `s3_etag` sidecar 时继承到目标（CopyObjectResult / 目标 HEAD / 条件请求同一校验器）；
+  - **分块服务端复制（UploadPartCopy）**：`PUT /s3/<bucket>/<key>?partNumber=<N>&uploadId=<id>` +
+    `x-amz-copy-source: /<srcBucket>/<srcKey>`（可选 `x-amz-copy-source-range: bytes=<first>-<last>`）
+    → 200 `<CopyPartResult>`（`<ETag>` + `<LastModified>`）；源区间作为该 part 落盘（复用 part 配额双账本
+    与 ETag sidecar，可与普通 UploadPart 混用后 Complete）。仅支持单区间、范围 ≤ 64 MiB（超限 413），
+    格式非法 400、越界 416、源不存在 404。
     源不存在 404、**源=目标 400**（AWS 语义，不静默成功）。复制语义全部复用领域层 `CopyFile`
     （卷内 blob 直拷 / 跨卷重加密 / 双账本 / 唯一性查重）。
   - **批量删除**：`POST /s3/<bucket>?delete`（`DeleteObjects`，≤ 1000 键）。响应恒 **200** + `<DeleteResult>`：
