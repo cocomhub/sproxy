@@ -6,6 +6,9 @@ package server
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -89,10 +92,37 @@ func TestShare_ExternalEncryptedVolumeSingleRange(t *testing.T) {
 		}
 	})
 
-	t.Run("multi falls back to full", func(t *testing.T) {
+	t.Run("multi part", func(t *testing.T) {
 		rec := accessShareReqWithRange(t, h, token, "bytes=0-9,20-29")
-		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), plain) {
-			t.Fatalf("multi range should preserve full 200 fallback, status=%d len=%d", rec.Code, rec.Body.Len())
+		if rec.Code != http.StatusPartialContent {
+			t.Fatalf("multi range status=%d body=%q", rec.Code, rec.Body.String())
+		}
+		mediaType, params, merr := mime.ParseMediaType(rec.Header().Get("Content-Type"))
+		if merr != nil || mediaType != "multipart/byteranges" || params["boundary"] == "" {
+			t.Fatalf("Content-Type=%q err=%v", rec.Header().Get("Content-Type"), merr)
+		}
+		mr := multipart.NewReader(bytes.NewReader(rec.Body.Bytes()), params["boundary"])
+		for _, want := range []struct {
+			start, end int
+			cr         string
+		}{{0, 10, fmt.Sprintf("bytes 0-9/%d", size)}, {20, 30, fmt.Sprintf("bytes 20-29/%d", size)}} {
+			part, perr := mr.NextPart()
+			if perr != nil {
+				t.Fatalf("NextPart: %v", perr)
+			}
+			got, rerr := io.ReadAll(part)
+			if rerr != nil {
+				t.Fatalf("ReadAll part: %v", rerr)
+			}
+			if !bytes.Equal(got, plain[want.start:want.end]) {
+				t.Fatalf("part body mismatch len=%d", len(got))
+			}
+			if cr := part.Header.Get("Content-Range"); cr != want.cr {
+				t.Fatalf("part Content-Range=%q want %q", cr, want.cr)
+			}
+		}
+		if _, perr := mr.NextPart(); perr != io.EOF {
+			t.Fatalf("expected EOF after parts, got %v", perr)
 		}
 	})
 }
