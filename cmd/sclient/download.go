@@ -64,16 +64,17 @@ func resolveOutputDest(cmd *cobra.Command, args []string) string {
 	return outputPath
 }
 
-// resolveChunkedMode 判断是否启用分块下载：--chunked 显式指定则采用；
-// 否则根据远端文件大小是否达到自动分块阈值判定（Stat 失败保持默认 false）。
+// resolveChunkedMode 判断是否启用分块下载：--chunked 显式指定则采用（含显式 false 关闭自动分块）；
+// 未指定时根据远端文件大小是否达到自动分块阈值判定（Stat 失败保持默认 false）。
 func resolveChunkedMode(cmd *cobra.Command, svc *client.FileClient, filename string) bool {
 	chunkedMode, _ := cmd.Flags().GetBool("chunked")
-	if !chunkedMode {
+	changed := cmd.Flags().Changed("chunked")
+	if !chunkedMode && !changed {
 		if info, statErr := svc.Stat(cmd.Context(), filename); statErr == nil && info.Size > 0 {
-			chunkedMode = client.ShouldAutoChunk(info.Size)
+			return chooseChunkedMode(chunkedMode, changed, info.Size, true)
 		}
 	}
-	return chunkedMode
+	return chooseChunkedMode(chunkedMode, changed, 0, false)
 }
 
 // runChunkedDownload 执行分块下载并输出传输统计（成功即校验通过，大小取本地落盘）。
