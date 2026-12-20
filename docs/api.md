@@ -3524,7 +3524,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 | `GET` 空对象 + 任意 `Range` | **`416`** + `Content-Range: bytes */0`（0 字节对象没有可满足区间） |
 | 读校验失败 | 连接中断（`http.ErrAbortHandler`）—— 避免 `200` + 静默截断对象 |
 | `HEAD` 对象 | `200` + `Content-Length` + **`Last-Modified`** + `Accept-Ranges: bytes` + `ETag`（仅当写过 sidecar `s3_etag`） |
-| 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变 ⇒ **`304`**（无 body） |
+| 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变（按对象 Last-Modified 判定）⇒ **`304`**（无 body）；`If-Match` 不匹配/无可信 ETag ⇒ **`412`** |
 | 条件写（PUT） | `If-None-Match: *` ⇒ **仅当对象不存在时创建**（原子 O_EXCL；已存在 ⇒ **412**）；`If-Match: "<etag>"` 不匹配 ⇒ **412** |
 | 条件删除（DELETE） | `If-Match: "<etag>"` 不匹配 ⇒ **412**（不静默删掉别人刚写的新版本） |
 

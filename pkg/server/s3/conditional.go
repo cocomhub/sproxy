@@ -38,17 +38,30 @@ func (s *Service) checkIfMatch(r *http.Request, tnt *storage.Tenant, rel string)
 		return nil
 	}
 	current := s.s3ObjectETag(r.Context(), tnt.Root(), rel)
-	if current == "" {
+	if ifMatchNotSatisfied(want, current) {
 		// 当前对象没有可信 ETag ⇒ 无法证明匹配 ⇒ 拒绝（否则条件写退化为无条件写）。
 		return errPreconditionFailed
 	}
-	for cand := range strings.SplitSeq(want, ",") {
+	return nil
+}
+
+// ifMatchNotSatisfied 判断 If-Match 列表是否不匹配当前 ETag（* 匹配任意可信 ETag）。
+// current 为空（无 sidecar/未知）时 fail-closed：无法证明匹配 ⇒ 不满足。
+func ifMatchNotSatisfied(header, current string) bool {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return false
+	}
+	if current == "" {
+		return true
+	}
+	for cand := range strings.SplitSeq(header, ",") {
 		tok := strings.TrimSpace(cand)
 		if tok == "*" || NormalizeETag(tok) == NormalizeETag(current) {
-			return nil
+			return false
 		}
 	}
-	return errPreconditionFailed
+	return true
 }
 
 // checkIfNoneMatch 校验 `If-None-Match`（当前 ETag 不得等于其中之一；`*` 表示「必须不存在」）。
