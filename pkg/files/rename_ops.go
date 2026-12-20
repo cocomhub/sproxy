@@ -254,7 +254,7 @@ func (s *Service) renameExternalVolume(ctx context.Context, owner, from, to stri
 		if resErr != nil {
 			return true, RenameFileResult{}, resErr
 		}
-		renamed, rerr := ops.ExternalRename(ctx, owner, name, from, to, input.ExpectedChecksum)
+		renamed, rerr := callExternalRename(ops, ctx, owner, name, from, to, input.ExpectedChecksum, input.Force)
 		if rerr != nil {
 			releaseReservation(toRes)
 			return true, RenameFileResult{}, rerr
@@ -277,6 +277,18 @@ func (s *Service) renameExternalVolume(ctx context.Context, owner, from, to stri
 		return false, RenameFileResult{}, nil // 未指定卷且候选都未命中 → 回落本地兜底语义
 	}
 	return true, RenameFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: errMsgSrcNotExist}
+}
+
+// callExternalRename 优先使用可选 force 能力（供外部卷 mv -f 覆盖目标）；未实现时回落普通改名。
+func callExternalRename(ops ExternalVolumeOps, ctx context.Context, owner, name, from, to, checksum string, force bool) (bool, error) {
+	if force {
+		if rf, ok := ops.(interface {
+			ExternalRenameForce(context.Context, string, string, string, string, string, bool) (bool, error)
+		}); ok {
+			return rf.ExternalRenameForce(ctx, owner, name, from, to, checksum, true)
+		}
+	}
+	return ops.ExternalRename(ctx, owner, name, from, to, checksum)
 }
 
 // reserveExternalRenameTarget 为外部卷改名**预占目标配额**（按逻辑大小的物理上界；结算按改名后

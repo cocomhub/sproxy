@@ -233,9 +233,9 @@ BuildAt: 2026-06-01T12:00:00Z
 | 状态码 | 含义 |
 |---|---|
 | 200 | 重命名成功（或源与目标相同的 no-op） |
-| 400 | 路径无效 / 缺少 checksum / checksum 不匹配 |
+| 400 | 路径无效 / 缺少 checksum / 本地卷 checksum 不匹配 |
 | 404 | 源文件不存在 |
-| 409 | 目标已存在；或未指定 `volume` 且源路径在多个可见卷同时存在（`reason=volume_required`，要求显式 `?volume=`） |
+| 409 | 目标已存在（`force=true` 时覆盖文件目标，外部卷同样支持）；外部卷 sidecar 校验和与 `X-File-Checksum` 不一致；或未指定 `volume` 且源路径在多个可见卷同时存在（`reason=volume_required`，要求显式 `?volume=`） |
 
 - 成功响应带 **`outcome`**：`renamed`（真的改名/移动了）/ `unchanged`（源=目标短路，什么都没做）。
   `force=true` 覆盖已存在目标目前仍为 `renamed`（未细分为 replaced —— 不提供未被区分出的值）。
