@@ -385,6 +385,37 @@ func TestHandler_WebDAVCRUDFlow(t *testing.T) {
 	}
 }
 
+// TestHandler_MoveCopyDestinationWithDavPrefix 锁定：MOVE/COPY 的 Destination 带挂载前缀 `/dav/...`
+// （浏览器/客户端标准绝对 URL 或路径）时必须先剥前缀，不能把目标写到 user/dav/...。
+func TestHandler_MoveCopyDestinationWithDavPrefix(t *testing.T) {
+	t.Parallel()
+	f := newHandlerFixture(t, "alice", testMetaPolicy{})
+	if rec := doDavRequest(t, f.svc, "MKCOL", "/dav/docs", "", nil); rec.Code != http.StatusCreated {
+		t.Fatalf("MKCOL = %d body=%q", rec.Code, rec.Body.String())
+	}
+	const payload = "hello-prefix"
+	if rec := doDavRequest(t, f.svc, http.MethodPut, "/dav/docs/a.txt", payload, nil); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d body=%q", rec.Code, rec.Body.String())
+	}
+	rec := doDavRequest(t, f.svc, "MOVE", "/dav/docs/a.txt", "", map[string]string{"Destination": "http://example.com/dav/docs/b.txt"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("MOVE = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if got := doDavRequest(t, f.svc, http.MethodGet, "/dav/docs/b.txt", "", nil); got.Code != http.StatusOK || got.Body.String() != payload {
+		t.Fatalf("MOVE 后 GET 目标 = %d body=%q", got.Code, got.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "alice", "user", "dav")); err == nil {
+		t.Fatal("MOVE 不应把目标写进 user/dav/...（Destination 前缀未剥）")
+	}
+	rec = doDavRequest(t, f.svc, "COPY", "/dav/docs/b.txt", "", map[string]string{"Destination": "/dav/docs/c.txt"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("COPY = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if got := doDavRequest(t, f.svc, http.MethodGet, "/dav/docs/c.txt", "", nil); got.Code != http.StatusOK || got.Body.String() != payload {
+		t.Fatalf("COPY 后 GET 目标 = %d body=%q", got.Code, got.Body.String())
+	}
+}
+
 // TestHandler_NormalizesDavPrefixAndTraversal 覆盖 /dav 前缀剥离与 .. 规范化：
 // 无尾斜杠的 /dav 映射为根；../.. 被吸收在 user 桶内，绝不越界。
 func TestHandler_NormalizesDavPrefixAndTraversal(t *testing.T) {

@@ -13,6 +13,7 @@ package dav
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -97,5 +98,26 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 	if r2.URL.Path == "" {
 		r2.URL.Path = "/"
 	}
+	if dest := r2.Header.Get("Destination"); dest != "" {
+		r2.Header.Set("Destination", stripDavURLPrefix(dest))
+	}
 	dav.ServeHTTP(w, r2)
+}
+
+// stripDavURLPrefix 剥掉 MOVE/COPY Destination 中与挂载点一致的 `/dav` 路径前缀；
+// 同时支持绝对 URL（`http://host/dav/x`）与路径形式（`/dav/x`）。无前缀原样返回。
+func stripDavURLPrefix(dest string) string {
+	u, err := url.Parse(dest)
+	if err != nil {
+		return dest
+	}
+	p := u.Path
+	if p != "/dav" && !strings.HasPrefix(p, "/dav/") {
+		return dest
+	}
+	u.Path = strings.TrimPrefix(p, "/dav")
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return u.String()
 }
