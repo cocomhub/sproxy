@@ -439,6 +439,8 @@ secretdata 原有的两套**内容**磁盘缓存已删除，读加速改由通�
 | `span_disk_cache.go`（span 密文磁盘缓存，默认 512 MiB） | **删除**；由缓存池的 4 MiB 对齐窗口部分条目承担。旧配置 `span_cache_dir` / `span_cache_bytes` 启动期**仅内存**映射为专用池 `legacy-<密文目标卷>` + 目标卷 `extra.cache`（不写回配置、不删除旧目录、不迁移旧格式条目） |
 | `stage_downloader.go` 的磁盘落盘 + 清扫 | **删除磁盘部分**；内存 `windowBlobCache`（256 MiB 窗口密文）与前瞻 `lookAheadTracker` 保留 |
 | `blocklet_cache.go`（64 MiB 明文内存） | **保留**（进程内 L1；仅请求覆盖块 ≥ 半且块 ≤ 预算时整块预取并缓存，小范围 Range 只走段读不预取整块） |
+
+> **前瞻速率口径（2026-12-20 修正）**：`lookAheadTracker` 仅在消费**新窗口**时更新速率（同窗内多个 256KiB blocklet Range 不重复计样本），首个样本只建基线；快速消费时每窗平滑 `+1`（上限 `MaxLookAhead`），慢消费回落 `-1`（下限 `MinLookAhead`）。旧实现按每个 Range 请求计时，首个请求即把前瞻拉满 16 窗并整文件并发抢带宽，造成 40MiB 冷流每个 4MiB 窗口边界等待。
 | 元数据 L0/L1a/L1b/预热/并发闸 | **保留**（§3.10；元数据层与内容缓存是两回事，不并入） |
 
 **窗口对齐与 4 MiB 边界**：缓存池的部分条目按缓存自己的 **4 MiB 对齐窗口**落盘（避免精确区间键
