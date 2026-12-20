@@ -534,6 +534,10 @@ func (s *Service) renameDirInHome(ctx context.Context, a renameHomeArgs) error {
 		s.auditRename(ctx, a.from, "", a.origin, auditResultError, errMsgSrcNotExist)
 		return &HTTPError{Status: http.StatusNotFound, Message: errMsgSrcNotExist}
 	}
+	if renameTargetInsideSourceDir(a.fromRel, a.toRel) {
+		s.auditRename(ctx, a.from, a.to, a.origin, auditResultDenied, "不能将目录移动到自身子目录")
+		return &HTTPError{Status: http.StatusBadRequest, Message: "不能将目录移动到自身子目录"}
+	}
 	if _, err := a.root.Lstat(a.toRel); err == nil {
 		s.auditRename(ctx, a.from, a.to, a.origin, auditResultDenied, errMsgDestExists)
 		return &HTTPError{Status: http.StatusConflict, Message: errMsgDestExists}
@@ -561,6 +565,17 @@ func (s *Service) renameDirInHome(ctx context.Context, a renameHomeArgs) error {
 	s.renameVersionDirs(a)
 	s.transferDirQuota(ctx, a, files)
 	return nil
+}
+
+// renameTargetInsideSourceDir 报告目标是否位于源目录自身子树内（目录移入自身会成环，
+// 且 POSIX/远端 Rename 前的 MkdirAll 会在源目录内部留下脏父目录）。
+func renameTargetInsideSourceDir(fromRel, toRel string) bool {
+	from := path.Clean(strings.TrimPrefix(fromRel, "/"))
+	to := path.Clean(strings.TrimPrefix(toRel, "/"))
+	if from == "" || from == "." || to == from {
+		return false
+	}
+	return strings.HasPrefix(to, from+"/")
 }
 
 // renameDirMetaSubtree 整棵搬 meta sidecar 子树（可信卷；未启用 meta 时 no-op）。

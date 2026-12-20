@@ -5,6 +5,7 @@ package files
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,4 +180,29 @@ func TestRenameDir_RewritesChecksumLedgerPrefix(t *testing.T) {
 		}
 	}
 	t.Fatal("d2 下未找到 a.txt")
+}
+
+// TestRenameDir_RejectsMoveIntoOwnSubtree 目录不能移动到自身子树（否则会先创建目标父目录再改失败留脏目录）。
+func TestRenameDir_RejectsMoveIntoOwnSubtree(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+	userAbs := mkTree(t, env)
+
+	_, err := env.svc.RenameFile(context.Background(), RenameFileInput{
+		Owner: "alice", From: "d1", To: "d1/newparent/moved",
+	})
+	if err == nil {
+		t.Fatal("移入自身子树应报错")
+	}
+	he := asHTTPError(err)
+	if he == nil || he.Status != http.StatusBadRequest {
+		t.Fatalf("期望 400，实际 %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(userAbs, "d1", "newparent")); !os.IsNotExist(serr) {
+		t.Fatalf("拒绝前不得创建目标父目录: err=%v", serr)
+	}
+	if _, serr := os.Stat(filepath.Join(userAbs, "d1", "a.txt")); serr != nil {
+		t.Fatalf("源目录内容不应被破坏: %v", serr)
+	}
 }

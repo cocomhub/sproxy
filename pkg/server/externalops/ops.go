@@ -442,6 +442,9 @@ func (o Service) ExternalRenameDir(ctx context.Context, owner, volName, fromRemo
 	if serr != nil || e == nil || !e.IsDir {
 		return false, nil
 	}
+	if externalPathInsideSubtree(fromRemote, toRemote) {
+		return true, &files.HTTPError{Status: http.StatusBadRequest, Message: "不能将目录移动到自身子目录"}
+	}
 	if de, derr := fsys.Stat(ctx, dstKey); derr == nil && de != nil {
 		return true, &files.HTTPError{Status: http.StatusConflict, Message: "目标路径已存在"}
 	}
@@ -454,6 +457,16 @@ func (o Service) ExternalRenameDir(ctx context.Context, owner, volName, fromRemo
 	o.invalidatePathFor(owner, volName, srcKey)
 	o.invalidatePathFor(owner, volName, dstKey)
 	return true, nil
+}
+
+// externalPathInsideSubtree 报告目标是否位于源目录自身子树内（必须在建目标父目录前拒绝）。
+func externalPathInsideSubtree(fromRemote, toRemote string) bool {
+	from := path.Clean("/" + fromRemote)
+	to := path.Clean("/" + toRemote)
+	if from == "/" || to == from {
+		return false
+	}
+	return len(to) > len(from) && to[:len(from)] == from && to[len(from)] == '/'
 }
 
 func (o Service) ensureExternalDirParent(ctx context.Context, fsys syncpkg.FS, dstKey string) error {
