@@ -93,7 +93,36 @@ func (s *Service) s3CopyObject(w http.ResponseWriter, r *http.Request, tnt *stor
 		s.s3WriteError(w, cerr, "s3: 复制失败")
 		return
 	}
+	if etag := s.copySourceETag(r, owner, src, tnt, srcRel); etag != "" && s.d.Meta != nil {
+		if merr := s.d.Meta.WriteMeta(r.Context(), owner, tnt.Root(), dstRel, map[string]any{MetaETagKey: etag}); merr != nil {
+			s.d.Logger.Warn("s3: CopyObject 目标落盘源 ETag 失败（HEAD/条件请求将无 ETag）",
+				"rel", dstRel, "error", merr)
+		}
+	}
 	s.writeCopyObjectResult(w, r, tnt, dstRel, res)
+}
+
+// copySourceETag 读源对象的 s3_etag（默认卷或命名桶的源租户根）；
+// CopyObject 默认元数据 COPY 语义下目标继承源校验器，保证复制响应/随后 HEAD 一致。
+func (s *Service) copySourceETag(r *http.Request, owner string, src copySource, fallbackTnt *storage.Tenant, fallbackRel string) string {
+	if src.Volume == "" {
+		if fallbackTnt == nil || fallbackTnt.Root() == nil {
+			return ""
+		}
+		return s.s3ObjectETag(r.Context(), fallbackTnt.Root(), fallbackRel)
+	}
+	if s.d.Volumes == nil {
+		return ""
+	}
+	srcTnt := s.d.Volumes.Tenant(src.Volume, owner, s.d.Logger)
+	if srcTnt == nil || srcTnt.Root() == nil {
+		return ""
+	}
+	srcRel, ok := srcTnt.UserRel(src.Key)
+	if !ok {
+		return ""
+	}
+	return s.s3ObjectETag(r.Context(), srcTnt.Root(), srcRel)
 }
 
 // writeCopyObjectResult 输出 `<CopyObjectResult>`：ETag（可用时）+ LastModified。

@@ -3497,6 +3497,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     会话不存在或**不属于本 owner** ⇒ 404（不泄露他人会话存在性）。
   - **服务端复制**：`PUT /s3/<bucket>/<key>` + `x-amz-copy-source: /<srcBucket>/<srcKey>`（键为 URL 编码）。
     200 + `<CopyObjectResult>`（`ETag` 可用时）+ 目标写入/源保留；**默认覆盖**目标（与 PutObject 一致）；
+    源存在 `s3_etag` sidecar 时继承到目标（CopyObjectResult / 目标 HEAD / 条件请求同一校验器）；
     源不存在 404、**源=目标 400**（AWS 语义，不静默成功）。复制语义全部复用领域层 `CopyFile`
     （卷内 blob 直拷 / 跨卷重加密 / 双账本 / 唯一性查重）。
   - **批量删除**：`POST /s3/<bucket>?delete`（`DeleteObjects`，≤ 1000 键）。响应恒 **200** + `<DeleteResult>`：
