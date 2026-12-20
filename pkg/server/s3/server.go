@@ -335,6 +335,9 @@ func (s *Service) s3ServeObjectPrepare(w http.ResponseWriter, r *http.Request, k
 func (s *Service) s3DispatchObject(w http.ResponseWriter, r *http.Request, tnt *storage.Tenant, root *storage.Root, rel string, owner string, body []byte) {
 	switch r.Method {
 	case http.MethodGet:
+		if s.s3GetIfMatchRejected(w, r, root, rel) {
+			return
+		}
 		s.s3GetObject(w, r, root, rel)
 	case http.MethodPut:
 		// CopyObject：`x-amz-copy-source` 存在即服务端复制（不再读 body 落盘）。
@@ -463,8 +466,10 @@ func (s *Service) s3HeadObject(w http.ResponseWriter, r *http.Request, root *sto
 	// **Last-Modified 必须给**（2026-12-04 审计）：此前 HEAD 只有 Content-Length ⇒
 	// `rclone`/`aws s3 sync` 这类「按 size+modtime 判断是否需要复制」的工具拿不到时间，
 	// 表现为「每次都重传/每次都警告 no modtime」。S3 的 HEAD 是**同步判定的唯一来源**。
+	var modtime time.Time
 	if fi, ferr := root.Stat(rel); ferr == nil && fi != nil {
-		stamp := fi.ModTime().UTC().Format(http.TimeFormat)
+		modtime = fi.ModTime()
+		stamp := modtime.UTC().Format(http.TimeFormat)
 		w.Header().Set("Last-Modified", stamp)
 	}
 	// ETag 只在**我们确实存过**的时候给（PUT/complete 写进 sidecar 的 `s3_etag`）：
@@ -474,8 +479,12 @@ func (s *Service) s3HeadObject(w http.ResponseWriter, r *http.Request, root *sto
 	if etag != "" {
 		w.Header().Set("ETag", etag)
 	}
-	// 条件请求（S3 支持 HEAD 304）：If-None-Match 命中 / If-Modified-Since 未变 ⇒ 304。
-	if notModified(r, etag) {
+	// 条件请求：If-Match 不匹配 ⇒ 412；If-None-Match 命中 / If-Modified-Since 未变 ⇒ 304。
+	if ifMatchNotSatisfied(r.Header.Get("If-Match"), etag) {
+		writePutPreconditionFailed(w)
+		return
+	}
+	if notModified(r, etag, modtime) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -495,7 +504,7 @@ func (s *Service) s3ObjectETag(ctx context.Context, root *storage.Root, rel stri
 }
 
 // notModified 判断条件请求是否应回 304（`If-None-Match` 优先于 `If-Modified-Since`，同 RFC 7232）。
-func notModified(r *http.Request, etag string) bool {
+func notModified(r *http.Request, etag string, modtime time.Time) bool {
 	if inm := r.Header.Get("If-None-Match"); inm != "" {
 		if etag == "" {
 			return false
@@ -509,24 +518,37 @@ func notModified(r *http.Request, etag string) bool {
 		return false
 	}
 	ims := r.Header.Get("If-Modified-Since")
-	if ims == "" {
+	if ims == "" || modtime.IsZero() {
 		return false
 	}
 	t, perr := http.ParseTime(ims)
 	if perr != nil {
 		return false
 	}
-	lm := r.Header.Get("Last-Modified")
-	if lm == "" {
-		return false
-	}
-	modt, merr := http.ParseTime(lm)
-	return merr == nil && !modt.Truncate(time.Second).After(t)
+	return !modtime.Truncate(time.Second).After(t)
 }
 
 // s3GetObject 返回对象内容（application/octet-stream；不存在 404）。
 // P2 对抗评审：S3 网关 GET 与 /download 同口径接本地卷读校验（meta.VerifyReadSeeker
 // 逐分块比对，损坏 fail-closed）——此前直读 storage.Root 绕过校验。
+// s3GetIfMatchRejected 处理 GET 的 If-Match 条件；返回 true 表示已回包（404/412）。
+// ServeContent 不处理 If-Match，故在打开/下发内容前显式 fail-closed 校验。
+func (s *Service) s3GetIfMatchRejected(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) bool {
+	im := strings.TrimSpace(r.Header.Get("If-Match"))
+	if im == "" {
+		return false
+	}
+	if _, serr := rootfs.UserVisibleSize(root, rel); serr != nil {
+		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
+		return true
+	}
+	if ifMatchNotSatisfied(im, s.s3ObjectETag(r.Context(), root, rel)) {
+		writePutPreconditionFailed(w)
+		return true
+	}
+	return false
+}
+
 func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) {
 	// 加密卷：走**用户可见**入口（透明解密）——raw Open 会下发密文（评审 P0：静默损坏）。
 	// 加密卷完整性由卷内 GCM 认证保证，sidecar 逐分块校验不适用（filesMetaPolicy 亦已跳过）。
