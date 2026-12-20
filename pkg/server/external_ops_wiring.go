@@ -68,6 +68,11 @@ func (o externalVolumeOps) ExternalRename(ctx context.Context, owner, volName, f
 	return o.svc().ExternalRename(ctx, owner, volName, fromRemote, toRemote, expectedChecksum)
 }
 
+// ExternalRenameForce 转发可选 force 覆盖语义（调用方按接口断言；漏转发会静默退回 409）。
+func (o externalVolumeOps) ExternalRenameForce(ctx context.Context, owner, volName, fromRemote, toRemote, expectedChecksum string, force bool) (bool, error) {
+	return o.svc().ExternalRenameForce(ctx, owner, volName, fromRemote, toRemote, expectedChecksum, force)
+}
+
 func (o externalVolumeOps) ExternalRenameDir(ctx context.Context, owner, volName, fromRemote, toRemote string) (bool, error) {
 	return o.svc().ExternalRenameDir(ctx, owner, volName, fromRemote, toRemote)
 }

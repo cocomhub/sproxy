@@ -275,6 +275,9 @@ func (o Service) ExternalMkdir(ctx context.Context, owner, volName, dir string) 
 	if kerr != nil {
 		return true, &files.HTTPError{Status: http.StatusBadRequest, Message: msgInvalidPath}
 	}
+	if e, serr := fsys.Stat(ctx, loc.FSPath()); serr == nil && e != nil && !e.IsDir {
+		return true, &files.HTTPError{Status: http.StatusConflict, Message: "目标路径已被同名文件占用"}
+	}
 	if merr := fsys.MakeDir(ctx, loc.FSPath()); merr != nil {
 		if errors.Is(merr, storage.ErrSealed) {
 			return true, &files.HTTPError{Status: http.StatusConflict, Message: "该路径由封装卷管理，禁止直接创建目录"}
@@ -388,6 +391,15 @@ func (o Service) MapExternalDeleteErr(ctx context.Context, key string, err error
 // （用户可见相对路径 → 卷内键经 ResolveUserLocation 翻译）。fail-closed：源不存在 → 未命中
 // （调用方回落 404）；目标已存在 → 409（不静默覆盖）；checksum 不一致 → 409；封印 → 409。
 func (o Service) ExternalRename(ctx context.Context, owner, volName, fromRemote, toRemote, expectedChecksum string) (bool, error) {
+	return o.externalRename(ctx, owner, volName, fromRemote, toRemote, expectedChecksum, false)
+}
+
+// ExternalRenameForce 是 ExternalRename 的可选 force 版本（force=true 覆盖已存在文件目标）。
+func (o Service) ExternalRenameForce(ctx context.Context, owner, volName, fromRemote, toRemote, expectedChecksum string, force bool) (bool, error) {
+	return o.externalRename(ctx, owner, volName, fromRemote, toRemote, expectedChecksum, force)
+}
+
+func (o Service) externalRename(ctx context.Context, owner, volName, fromRemote, toRemote, expectedChecksum string, force bool) (bool, error) {
 	if o.set() == nil {
 		return false, nil
 	}
@@ -408,13 +420,35 @@ func (o Service) ExternalRename(ctx context.Context, owner, volName, fromRemote,
 	if e, serr := fsys.Stat(ctx, srcKey); serr != nil || e == nil || e.IsDir {
 		return false, nil // 源不存在/不可 stat → 未命中（404 由调用方裁决）
 	}
-	if e, derr := fsys.Stat(ctx, dstKey); derr == nil && e != nil {
-		return true, &files.HTTPError{Status: http.StatusConflict, Message: "目标路径已存在"}
-	}
-	if cerr := CrossCheckChecksum(ctx, fsys, srcKey, expectedChecksum); cerr != nil {
-		return true, cerr
+	if perr := o.prepareExternalRenameTarget(ctx, fsys, volName, fromRemote, toRemote, srcKey, dstKey, expectedChecksum, force); perr != nil {
+		return true, perr
 	}
 	return renameExternalChecked(ctx, o, fsys, volName, fromRemote, toRemote, srcKey, dstKey)
+}
+
+// prepareExternalRenameTarget 校验目标/checksum；force 时删旧目标，并确保嵌套父目录存在。
+func (o Service) prepareExternalRenameTarget(ctx context.Context, fsys syncpkg.FS, volName, fromRemote, toRemote, srcKey, dstKey, expectedChecksum string, force bool) error {
+	var dstEntry *syncpkg.Entry
+	if e, derr := fsys.Stat(ctx, dstKey); derr == nil && e != nil {
+		if !force || e.IsDir {
+			return &files.HTTPError{Status: http.StatusConflict, Message: "目标路径已存在"}
+		}
+		dstEntry = e
+	}
+	if cerr := CrossCheckChecksum(ctx, fsys, srcKey, expectedChecksum); cerr != nil {
+		return cerr
+	}
+	if dstEntry != nil {
+		if derr := fsys.Delete(ctx, dstKey); derr != nil {
+			o.log().ErrorContext(ctx, "外部卷 force 重命名删除旧目标失败", "volume", volName,
+				"to", toRemote, "error", derr.Error())
+			return &files.HTTPError{Status: http.StatusInternalServerError, Message: "重命名失败"}
+		}
+	}
+	if perr := o.ensureExternalDirParent(ctx, fsys, dstKey); perr != nil {
+		return o.mapExternalRenameDirErr(ctx, volName, fromRemote, toRemote, perr)
+	}
+	return nil
 }
 
 // ExternalRenameDir 是外部卷**目录**改名的可选接缝（调用方经可选接口断言调用）：
@@ -470,14 +504,27 @@ func externalPathInsideSubtree(fromRemote, toRemote string) bool {
 }
 
 func (o Service) ensureExternalDirParent(ctx context.Context, fsys syncpkg.FS, dstKey string) error {
-	parent := path.Dir(dstKey)
-	if parent == "" || parent == "." || parent == "/" {
+	var firstErr error
+	_ = syncpkg.EnsureParentDirs(ctx, dstKey, func(c context.Context, dir string) error {
+		if e, err := fsys.Stat(c, dir); err == nil && e != nil {
+			if e.IsDir {
+				return nil
+			}
+			err = &files.HTTPError{Status: http.StatusConflict, Message: "目标父路径已被同名文件占用"}
+			if firstErr == nil {
+				firstErr = err
+			}
+			return err
+		}
+		if err := fsys.MakeDir(c, dir); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return err
+		}
 		return nil
-	}
-	if e, err := fsys.Stat(ctx, parent); err == nil && e != nil && e.IsDir {
-		return nil
-	}
-	return fsys.MakeDir(ctx, parent)
+	})
+	return firstErr
 }
 
 func (o Service) mapExternalRenameDirErr(ctx context.Context, volName, fromRemote, toRemote string, err error) *files.HTTPError {
