@@ -63,3 +63,22 @@ func TestExternalRenameDir_FileNotHandledAndConflicts(t *testing.T) {
 		t.Fatalf("unknown volume should (false,nil): handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExternalRenameDir_RejectsMoveIntoOwnSubtree(t *testing.T) {
+	t.Parallel()
+	f := newDirFixture(t)
+	f.fs.mkdir("alice/user/old")
+	f.fs.mkdir("alice/user/old/sub")
+	f.fs.put("alice/user/old/sub/a.txt", "a")
+
+	handled, err := f.svc.ExternalRenameDir(context.Background(), "alice", "ext", "old", "old/newparent/moved")
+	if !handled || httpStatus(t, err) != http.StatusBadRequest {
+		t.Fatalf("移入自身子树应 handled=true + 400: handled=%v err=%v", handled, err)
+	}
+	if _, serr := f.fs.Stat(context.Background(), "alice/user/old/newparent"); serr == nil {
+		t.Fatal("拒绝前不得创建目标父目录")
+	}
+	if _, serr := f.fs.Stat(context.Background(), "alice/user/old/sub/a.txt"); serr != nil {
+		t.Fatalf("源目录不应被破坏: %v", serr)
+	}
+}
