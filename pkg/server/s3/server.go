@@ -338,6 +338,10 @@ func (s *Service) s3DispatchObject(w http.ResponseWriter, r *http.Request, tnt *
 		if s.s3GetIfMatchRejected(w, r, root, rel) {
 			return
 		}
+		if r.URL.Query().Has("attributes") {
+			s.s3GetObjectAttributes(w, r, root, rel)
+			return
+		}
 		s.s3GetObject(w, r, root, rel)
 	case http.MethodPut:
 		// CopyObject：`x-amz-copy-source` 存在即服务端复制（不再读 body 落盘）。
