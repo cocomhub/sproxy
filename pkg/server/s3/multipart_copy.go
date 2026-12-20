@@ -31,38 +31,8 @@ func (s *Service) s3UploadPartCopy(w http.ResponseWriter, r *http.Request, owner
 		http.Error(w, perr.Error(), http.StatusBadRequest)
 		return
 	}
-	if src.Volume != "" && s.d.Volumes != nil {
-		if v, ok := s.d.Volumes.ByNameFor(owner, src.Volume); ok && !v.Authorize(owner) {
-			http.Error(w, "s3: 源卷不可用", http.StatusForbidden)
-			return
-		}
-	}
-	srcRoot, srcRel, ok := s.copyPartSourceLocation(tnt, owner, src)
+	body, ok := s.readCopyPartSource(w, r, owner, tnt, src)
 	if !ok {
-		http.Error(w, "s3: 源对象路径非法", http.StatusBadRequest)
-		return
-	}
-	totalSize, serr := rootfs.UserVisibleSize(srcRoot, srcRel)
-	if serr != nil {
-		if os.IsNotExist(serr) {
-			http.Error(w, "s3: 源对象不存在", http.StatusNotFound)
-			return
-		}
-		http.Error(w, "s3: 源对象读取失败", http.StatusInternalServerError)
-		return
-	}
-	start, length, status := parseCopyPartRange(r.Header.Get("x-amz-copy-source-range"), totalSize)
-	if status != 0 {
-		http.Error(w, "s3: 源范围非法", status)
-		return
-	}
-	body, rerr := readCopyPartBytes(srcRoot, srcRel, start, length)
-	if rerr != nil {
-		if os.IsNotExist(rerr) {
-			http.Error(w, "s3: 源对象不存在", http.StatusNotFound)
-			return
-		}
-		http.Error(w, "s3: 源对象读取失败", http.StatusInternalServerError)
 		return
 	}
 	etag, ok := s.storeS3Part(w, tnt, owner, uploadID, partNum, body)
@@ -72,6 +42,48 @@ func (s *Service) s3UploadPartCopy(w http.ResponseWriter, r *http.Request, owner
 	w.Header().Set(headerContentType, "application/xml")
 	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CopyPartResult><ETag>%s</ETag><LastModified>%s</LastModified></CopyPartResult>`,
 		XMLEscapeText(`"`+etag+`"`), time.Now().UTC().Format(time.RFC3339))
+}
+
+// readCopyPartSource 校验源 ACL/条件/范围并读取源明文区间；ok=false 表示已回包。
+func (s *Service) readCopyPartSource(w http.ResponseWriter, r *http.Request, owner string, tnt *storage.Tenant, src copySource) ([]byte, bool) {
+	if src.Volume != "" && s.d.Volumes != nil {
+		if v, ok := s.d.Volumes.ByNameFor(owner, src.Volume); ok && !v.Authorize(owner) {
+			http.Error(w, "s3: 源卷不可用", http.StatusForbidden)
+			return nil, false
+		}
+	}
+	srcRoot, srcRel, ok := s.copyPartSourceLocation(tnt, owner, src)
+	if !ok {
+		http.Error(w, "s3: 源对象路径非法", http.StatusBadRequest)
+		return nil, false
+	}
+	if s.rejectCopySourcePreconditions(w, r, owner, src, tnt) {
+		return nil, false
+	}
+	totalSize, serr := rootfs.UserVisibleSize(srcRoot, srcRel)
+	if serr != nil {
+		if os.IsNotExist(serr) {
+			http.Error(w, "s3: 源对象不存在", http.StatusNotFound)
+			return nil, false
+		}
+		http.Error(w, "s3: 源对象读取失败", http.StatusInternalServerError)
+		return nil, false
+	}
+	start, length, status := parseCopyPartRange(r.Header.Get("x-amz-copy-source-range"), totalSize)
+	if status != 0 {
+		http.Error(w, "s3: 源范围非法", status)
+		return nil, false
+	}
+	body, rerr := readCopyPartBytes(srcRoot, srcRel, start, length)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			http.Error(w, "s3: 源对象不存在", http.StatusNotFound)
+			return nil, false
+		}
+		http.Error(w, "s3: 源对象读取失败", http.StatusInternalServerError)
+		return nil, false
+	}
+	return body, true
 }
 
 // copyPartSourceLocation 解析源对象所在租户根与 user 桶相对路径（默认卷 / 命名桶）。
