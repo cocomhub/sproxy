@@ -39,6 +39,9 @@ type fakeExternalOps struct {
 	statByVol map[string]int64
 	// renames 记录 ExternalRename 调用（断言歧义保护不触达数据）。
 	renames []string
+	// dirRenameOK 让 ExternalRenameDir 命中（默认 false = 未命中）；dirRenames 记录调用。
+	dirRenameOK bool
+	dirRenames  []string
 }
 
 func (f *fakeExternalOps) ExternalDelete(_ context.Context, _, volName, remotePath, expectedChecksum string) (bool, error) {
@@ -78,6 +81,11 @@ func (f *fakeExternalOps) ExternalRemoveDir(context.Context, string, string, str
 func (f *fakeExternalOps) ExternalRename(_ context.Context, _, volName, _, _, _ string) (bool, error) {
 	f.renames = append(f.renames, volName)
 	return f.renOK, nil
+}
+
+func (f *fakeExternalOps) ExternalRenameDir(_ context.Context, _, volName, from, to string) (bool, error) {
+	f.dirRenames = append(f.dirRenames, volName+":"+from+"->"+to)
+	return f.dirRenameOK, nil
 }
 
 // ExternalMeta / ExternalMetaUpdate：本族用例默认未命中（meta 读写在 files/meta_update 用例覆盖）。

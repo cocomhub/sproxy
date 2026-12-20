@@ -59,6 +59,29 @@ func TestRenameDir_MovesSubtree(t *testing.T) {
 	}
 }
 
+// TestRenameDir_ExternalVolume_UsesOptionalRenamer：外部卷目录改名无 checksum 时必须走可选
+// ExternalRenameDir 接缝（而不是报 400 缺少 X-File-Checksum）。
+func TestRenameDir_ExternalVolume_UsesOptionalRenamer(t *testing.T) {
+	t.Parallel()
+	ops := &fakeExternalOps{dirRenameOK: true}
+	env := renameExternalEnv(t, ops)
+	res, err := env.svc.RenameFile(context.Background(), RenameFileInput{
+		Owner: "alice", From: "d1", To: "d2", ExplicitVol: "vault",
+	})
+	if err != nil {
+		t.Fatalf("外部卷目录改名失败: %v", err)
+	}
+	if res.From != "d1" || res.To != "d2" || res.Outcome != RenameOutcomeRenamed {
+		t.Fatalf("结果 = %+v", res)
+	}
+	if len(ops.dirRenames) != 1 || ops.dirRenames[0] != "vault:d1->d2" {
+		t.Fatalf("应调用可选外部目录改名一次，got %v", ops.dirRenames)
+	}
+	if len(ops.renames) != 0 {
+		t.Fatalf("不应回落文件改名: %v", ops.renames)
+	}
+}
+
 // TestRenameDir_RejectsExistingTarget 目标目录已存在 → 409（不静默合并/覆盖）。
 func TestRenameDir_RejectsExistingTarget(t *testing.T) {
 	t.Parallel()

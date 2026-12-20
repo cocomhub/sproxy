@@ -224,6 +224,7 @@ BuildAt: 2026-06-01T12:00:00Z
 > **文件**必须带 `X-File-Checksum`（不符 400）；**目录**不需要 checksum，整棵子树一起搬迁，
 > 并联动 `meta/<from>`→`meta/<to>`（可信卷 sidecar）与 checksum 台账前缀
 > （`user/<from>/`→`user/<to>/`）。两者目标已存在均 409。
+> 目录改名同样覆盖外部卷（经卷 ViewUser 可信链 `Rename`；底层不支持目录改名的外部后端返回 `501`）。
 
 重命名 / 移动文件。`from` 必须存在、`to` 必须不存在；服务端会自动 `mkdir -p`
 中间目录。**对称要求 `X-File-Checksum`（源文件当前 SHA-256）**，防误覆盖。
