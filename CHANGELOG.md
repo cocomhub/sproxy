@@ -12,6 +12,54 @@ SPDX-License-Identifier: Apache-2.0
 > `Fixed` 修复 / `Security` 安全。0.1.0–0.11.0 的版本 tag 按提交时间线回溯建立，
 > 每个版本对应的提交范围见文末链接。
 
+## [0.32.0](https://github.com/cocomhub/sproxy/compare/v0.31.0...v0.32.0) (2026-12-20)
+
+
+### Added
+
+* **baidupcs:** 支持零字节文件（真 0 字节远端对象） ([#2523](https://github.com/cocomhub/sproxy/issues/2523)) ([4907112](https://github.com/cocomhub/sproxy/commit/4907112f0c3928e6136219ff4868e4aa0fea53ba))
+* **chunk:** /download/chunk 复用 RangeIntent 支持小分块顺序提升 ([#2531](https://github.com/cocomhub/sproxy/issues/2531)) ([2693699](https://github.com/cocomhub/sproxy/commit/269369984f680b53a2375cc36027056a90468c31))
+* **metrics:** RangeIntent 决策/请求字节/跳过原因接入 /metrics ([#2532](https://github.com/cocomhub/sproxy/issues/2532)) ([4916538](https://github.com/cocomhub/sproxy/commit/49165385d3da3ca93d1e34ab9917a9bada738897))
+* **rename:** 外部卷支持目录重命名 ([#2537](https://github.com/cocomhub/sproxy/issues/2537)) ([319c00a](https://github.com/cocomhub/sproxy/commit/319c00a0514156c423de7e5501596ace3733ab5a))
+* **s3:** CopyObject/UploadPartCopy 支持复制源条件头 ([#2547](https://github.com/cocomhub/sproxy/issues/2547)) ([adac61f](https://github.com/cocomhub/sproxy/commit/adac61f8074e7f004d5d1d27323b66c1e19838c7))
+* **s3:** 支持 GetObjectAttributes 对象属性查询 ([#2548](https://github.com/cocomhub/sproxy/issues/2548)) ([1e5ad2a](https://github.com/cocomhub/sproxy/commit/1e5ad2a0bd616e5816c2e6246813919ce0610287))
+* **s3:** 支持 UploadPartCopy 服务端分块复制 ([#2544](https://github.com/cocomhub/sproxy/issues/2544)) ([1dbf028](https://github.com/cocomhub/sproxy/commit/1dbf028cf13b0e215f7a70b6959d6ff10ecc6655))
+* **secretdata:** 支持零字节文件（仅 meta 落盘） ([#2522](https://github.com/cocomhub/sproxy/issues/2522)) ([8caeed6](https://github.com/cocomhub/sproxy/commit/8caeed6054529ac02dcdec382c04048ef3d6a245))
+* **share:** 分享链接支持单区间 Range 下载 ([#2535](https://github.com/cocomhub/sproxy/issues/2535)) ([b0173dd](https://github.com/cocomhub/sproxy/commit/b0173dd9457398f47d866d361823dc92ef6248d8))
+* **share:** 多区间 Range 返回 multipart/byteranges ([#2538](https://github.com/cocomhub/sproxy/issues/2538)) ([b3bce7a](https://github.com/cocomhub/sproxy/commit/b3bce7adc056fac3c6699a6794fc6be175294744))
+* **upload:** 上传记录可观测视图与卷归属回退 ([#2520](https://github.com/cocomhub/sproxy/issues/2520)) ([7c46a79](https://github.com/cocomhub/sproxy/commit/7c46a79140a47b6cb46539f7a4560932e1fdaac5))
+* **upload:** 上传记录阶段耗时与 MD5 收敛统计 ([#2519](https://github.com/cocomhub/sproxy/issues/2519)) ([8358d69](https://github.com/cocomhub/sproxy/commit/8358d69606a8a433538777ec82d4b89325bcb76b))
+
+
+### Fixed
+
+* **audit-ui:** 无数据分块上传记录不显示 0/0 blob ([#2525](https://github.com/cocomhub/sproxy/issues/2525)) ([a1eea1f](https://github.com/cocomhub/sproxy/commit/a1eea1f1cbbf40a9e0a42ab54bbec761d1a62c62))
+* **baidupcs:** 0 字节能力边界映射 400 + 延迟校验路径锁测 ([#2527](https://github.com/cocomhub/sproxy/issues/2527)) ([e075d02](https://github.com/cocomhub/sproxy/commit/e075d02ca318d77907f6973a2de8f9978b408278))
+* **baidupcs:** 延迟批量校验大对象时登记 md5 未权威待复查 ([#2516](https://github.com/cocomhub/sproxy/issues/2516)) ([b8b66aa](https://github.com/cocomhub/sproxy/commit/b8b66aacb8823650d39deb05f7f9200af8ba286b))
+* **cache:** 窗口落盘失败由静默降级为节流告警 ([#2536](https://github.com/cocomhub/sproxy/issues/2536)) ([ad7a88d](https://github.com/cocomhub/sproxy/commit/ad7a88d0444f333ca2167a8ee88d4a41bbf9f6ce))
+* **client:** 0 字节文件分块上传/下载自动回落常规路径 ([#2524](https://github.com/cocomhub/sproxy/issues/2524)) ([f418c0f](https://github.com/cocomhub/sproxy/commit/f418c0fd1e3af750224a8fd92b4dccd23c0ca7b8))
+* **cli:** 显式 --chunked=false 关闭大文件自动分块 ([#2541](https://github.com/cocomhub/sproxy/issues/2541)) ([102af06](https://github.com/cocomhub/sproxy/commit/102af06fb4a43cc617b974737b0a4b01fe1fe0ec))
+* **download:** bytes=-0 返回 416 并覆盖 S3/remote 读面 ([#2534](https://github.com/cocomhub/sproxy/issues/2534)) ([e22d053](https://github.com/cocomhub/sproxy/commit/e22d053ac07e5cfd95ff7a60f0d3f19fee2ff2b7))
+* **download:** 外部下载 ETag/校验和透出与顺序追踪加固 ([#2530](https://github.com/cocomhub/sproxy/issues/2530)) ([85915c9](https://github.com/cocomhub/sproxy/commit/85915c98ce49550897b928e4a2a72c76cd030845))
+* **files:** 外部卷改名自动建父目录、mkdir 同名文件 409 与 force 覆盖 ([#2550](https://github.com/cocomhub/sproxy/issues/2550)) ([f433863](https://github.com/cocomhub/sproxy/commit/f43386394d2de53c761d8eabc7bbe3fc3a1eba7a))
+* **files:** 拒绝目录移动到自身子树并避免脏父目录 ([#2549](https://github.com/cocomhub/sproxy/issues/2549)) ([83afc96](https://github.com/cocomhub/sproxy/commit/83afc96d8a461a40c917d6e7db02a5b332596631))
+* **s3:** CopyObject 继承源 s3_etag 使复制结果与 HEAD 可用 ([#2542](https://github.com/cocomhub/sproxy/issues/2542)) ([161a4a0](https://github.com/cocomhub/sproxy/commit/161a4a016b5e206f079a27238c1e6d1c8b5a825d))
+* **s3:** 修正 HEAD If-Modified-Since 判定并支持 GET/HEAD If-Match 412 ([#2545](https://github.com/cocomhub/sproxy/issues/2545)) ([2f762be](https://github.com/cocomhub/sproxy/commit/2f762bea78b64316e29ca977b5355a6ec2b15470))
+* **s3:** 加密卷 GET 统一 ServeContent 支持 Range/Content-Length/条件请求 ([#2546](https://github.com/cocomhub/sproxy/issues/2546)) ([875588b](https://github.com/cocomhub/sproxy/commit/875588b7e842d4ee64118ee62d1a59cc13f45e45))
+* **secretdata:** 冷区间读不再整块放大与缓存窗口二次放大 ([#2528](https://github.com/cocomhub/sproxy/issues/2528)) ([ba9aacc](https://github.com/cocomhub/sproxy/commit/ba9aacccacd989c444d2c637e50d4447f533a6ec))
+* **secretdata:** 动态前瞻按窗口消费计速并平滑增长 ([#2543](https://github.com/cocomhub/sproxy/issues/2543)) ([b813b65](https://github.com/cocomhub/sproxy/commit/b813b65781694f9641f55ae32a796a58eff851fa))
+* **secretdata:** 请求级 RangeIntent 消除中等 Range 放大并支持顺序小请求缓存 ([#2529](https://github.com/cocomhub/sproxy/issues/2529)) ([e20f7a8](https://github.com/cocomhub/sproxy/commit/e20f7a80da02561775a37533c51f9d75d0131df3))
+* **secretdata:** 重命名/移动/复制后同步条目逻辑路径 ([#2533](https://github.com/cocomhub/sproxy/issues/2533)) ([1bc6c32](https://github.com/cocomhub/sproxy/commit/1bc6c32bd12eeb7224037476d28d4298ba787967))
+* **share:** HEAD 不消耗访问计数并支持 Range 头响应 ([#2540](https://github.com/cocomhub/sproxy/issues/2540)) ([5a114a9](https://github.com/cocomhub/sproxy/commit/5a114a910e9a2913177732a810abce53262ec7ff))
+* **webdav:** 修复零后缀 Range 与带 /dav 前缀的 MOVE/COPY Destination ([#2539](https://github.com/cocomhub/sproxy/issues/2539)) ([2abd54f](https://github.com/cocomhub/sproxy/commit/2abd54f6688efe0b1b92b6968b4a0565561bebd4))
+* **web:** 上传表窄屏操作列宽度容下按钮 ([#2521](https://github.com/cocomhub/sproxy/issues/2521)) ([6803883](https://github.com/cocomhub/sproxy/commit/68038835e3aa1caf98feedd4b8c991766eb6e5fe))
+* **web:** 刷新后按已保存卷加载文件列表 ([#2518](https://github.com/cocomhub/sproxy/issues/2518)) ([ece0eb7](https://github.com/cocomhub/sproxy/commit/ece0eb7366baf306d4e85eba743b239571fb76c0))
+
+
+### Changed
+
+* **dav:** 锁定 0 字节文件 WebDAV 全流程 ([#2526](https://github.com/cocomhub/sproxy/issues/2526)) ([336bb1d](https://github.com/cocomhub/sproxy/commit/336bb1d3f933237b47d961a9cc034e3ee059bf39))
+
 ## [0.31.0](https://github.com/cocomhub/sproxy/compare/v0.30.0...v0.31.0) (2026-12-18)
 
 
