@@ -27,6 +27,7 @@ import (
 
 	"golang.org/x/net/webdav"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -40,6 +41,16 @@ type conditionalHandler struct {
 }
 
 func (h conditionalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Range") != "" {
+		// WebDAV 上游对 `bytes=-0` 会生成 206 空体 + 倒置 Content-Range；先归一化为越界起点，
+		// 交给上游 ServeContent 返回 416。
+		if hdr := r.Header.Get("Range"); hdr != "" {
+			if norm := httpx.NormalizeRangeHeaderForSize(hdr, 1<<63-1); norm != hdr {
+				r = r.Clone(r.Context())
+				r.Header.Set("Range", norm)
+			}
+		}
+	}
 	if isUnsafeMethod(r.Method) && hasPreconditions(r.Header) {
 		if err := h.checkPreconditions(r); err != nil {
 			http.Error(w, "412 前置条件不满足（If-Match / If-None-Match / If-Unmodified-Since）",
