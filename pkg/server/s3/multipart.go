@@ -165,6 +165,20 @@ func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key strin
 	if !s.requireMultipartSession(w, tnt.Root(), owner, key, uploadID) {
 		return
 	}
+	if r.Header.Get("x-amz-copy-source") != "" {
+		s.s3UploadPartCopy(w, r, owner, tnt, uploadID, partNum)
+		return
+	}
+	etag, ok := s.storeS3Part(w, tnt, owner, uploadID, partNum, body)
+	if !ok {
+		return
+	}
+	w.Header().Set("ETag", `"`+etag+`"`)
+	w.WriteHeader(http.StatusOK)
+}
+
+// storeS3Part 落一个 part（含在途双账本与 ETag sidecar）；返回 clean ETag。
+func (s *Service) storeS3Part(w http.ResponseWriter, tnt *storage.Tenant, owner, uploadID, partNum string, body []byte) (string, bool) {
 	partRel := storage.ChunkPrefix + MultipartPartPrefix + uploadID + storage.PartSuffix + partNum
 	// **在途 part 记账**（设计 §12.1 第 1 项）：part 落盘即占磁盘与配额，必须当场入双账本
 	// （chunk 桶 Scope + 卷容量池），否则 24h 孤儿窗口内可反复超配额写盘。无状态方案：
@@ -178,18 +192,17 @@ func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key strin
 	resv := led.Reserve(int64(len(body)))
 	if resv == nil {
 		http.Error(w, "s3: 配额不足", http.StatusInsufficientStorage)
-		return
+		return "", false
 	}
 	if err := RootWriteFile(tnt.Root(), partRel, body); err != nil {
 		http.Error(w, "s3: part 写入失败", http.StatusInternalServerError)
-		return
+		return "", false
 	}
 	resv.Commit(led, int64(len(body)))
 	led.ReleaseCommitted(prev)
 	etag := md5Hex(body)
 	s.storePartETag(tnt.Root(), uploadID, partNum, etag)
-	w.Header().Set("ETag", `"`+etag+`"`)
-	w.WriteHeader(http.StatusOK)
+	return etag, true
 }
 
 // s3CompleteMultipart 完成分块上传（POST ?uploadId，body CompleteMultipartUpload）。
