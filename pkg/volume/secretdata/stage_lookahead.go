@@ -53,7 +53,9 @@ type lookAheadTracker struct {
 	totalWindows int
 	// lookAhead 是动态前瞻值（初始 MinLookAhead）。
 	lookAhead int
-	// lastMove time 用于速率估计（消费 1 窗的时间）。
+	// now 是时钟函数（默认 time.Now；测试构造后注入以确定性验证速率口径）。
+	now func() time.Time
+	// lastRead 是上一次**消费新窗口**的时刻（用于速率估计）。
 	lastRead time.Time
 	// rateEma 是消费速率的指数平均（窗/秒）。
 	rateEma float64
@@ -68,10 +70,11 @@ func newLookAheadTracker(cfg lookAheadConfig) *lookAheadTracker {
 		cfg.MaxLookAhead = cfg.MinLookAhead
 	}
 	return &lookAheadTracker{
-		cfg:         cfg,
-		inflightIdx: map[int]struct{}{},
-		lookAhead:   cfg.MinLookAhead,
-		lastRead:    time.Now(),
+		cfg:           cfg,
+		inflightIdx:   map[int]struct{}{},
+		readWatermark: -1,
+		lookAhead:     cfg.MinLookAhead,
+		now:           time.Now,
 	}
 }
 
@@ -80,34 +83,48 @@ func newLookAheadTracker(cfg lookAheadConfig) *lookAheadTracker {
 func (t *lookAheadTracker) noteRead(windowIdx int) []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now := time.Now()
-	if windowIdx > t.readWatermark {
-		// 推进水位（按顺序读；跳读也把水位推到 max）。
-		t.readWatermark = windowIdx
+	if windowIdx <= t.readWatermark {
+		// 同一窗口内的多个 blocklet 读不是「窗口消费」：不更新速率/前瞻，
+		// 否则 4MiB 窗内的 16 次 256KiB 读会把首个请求即拉满 MaxLookAhead，
+		// 整文件窗口并发抢带宽（40MiB 冷流在每个窗口边界等待）。
+		return nil
 	}
-	// 消费速率 EMA（窗/秒）：距上次读 > 0 才更新。
-	if dt := now.Sub(t.lastRead); dt > 0 && dt < 10*time.Second {
-		rate := 1.0 / dt.Seconds()
-		if t.rateEma == 0 {
-			t.rateEma = rate
-		} else {
-			t.rateEma = 0.7*t.rateEma + 0.3*rate
-		}
-		t.lastRead = now
+	now := t.now()
+	if windowIdx > t.readWatermark+1 && t.readWatermark >= 0 {
+		// 跳读：水位推进到 max，但不把跳过的窗口当消费样本。
+		t.lastRead = time.Time{}
 	}
-	// 动态前瞻：消费快（rate > 1/窗秒）⇒ 增加；慢 ⇒ 回落（不低于 Min）。
-	want := t.lookAhead
-	if t.rateEma > 1.0 {
-		want = int(t.rateEma) + 1
-	}
-	if want > t.cfg.MaxLookAhead {
-		want = t.cfg.MaxLookAhead
-	}
-	if want < t.cfg.MinLookAhead {
-		want = t.cfg.MinLookAhead
-	}
-	t.lookAhead = want
+	t.readWatermark = windowIdx
+	t.observeWindow(now)
 	return t.toEnqueueLocked()
+}
+
+// observeWindow 在消费新窗口时更新速率 EMA 并调整前瞻值。
+func (t *lookAheadTracker) observeWindow(now time.Time) {
+	if !t.lastRead.IsZero() {
+		if dt := now.Sub(t.lastRead); dt > 0 && dt < 10*time.Second {
+			rate := 1.0 / dt.Seconds()
+			if t.rateEma == 0 {
+				t.rateEma = rate
+			} else {
+				t.rateEma = 0.7*t.rateEma + 0.3*rate
+			}
+		}
+	}
+	t.lastRead = now
+	t.adjustLookAhead()
+}
+
+// adjustLookAhead 按消费速率平滑调整前瞻：快速每窗 +1，慢速 -1（夹在 Min/Max）。
+// 不在单次跳变到 int(rate)+1：瞬时突发会把大量窗口同时塞进下载并发，
+// 在有限带宽上反而拉长当前窗口的首次可用时间（边界尖峰）。
+func (t *lookAheadTracker) adjustLookAhead() {
+	switch {
+	case t.rateEma > 1.0 && t.lookAhead < t.cfg.MaxLookAhead:
+		t.lookAhead++
+	case t.rateEma > 0 && t.rateEma <= 1.0 && t.lookAhead > t.cfg.MinLookAhead:
+		t.lookAhead--
+	}
 }
 
 // toEnqueueLocked 返回「未下载窗口数 < lookAhead」时需补入队的窗口序号（升序）。
