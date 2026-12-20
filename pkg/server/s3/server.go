@@ -550,22 +550,9 @@ func (s *Service) s3GetIfMatchRejected(w http.ResponseWriter, r *http.Request, r
 }
 
 func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) {
-	// 加密卷：走**用户可见**入口（透明解密）——raw Open 会下发密文（评审 P0：静默损坏）。
-	// 加密卷完整性由卷内 GCM 认证保证，sidecar 逐分块校验不适用（filesMetaPolicy 亦已跳过）。
-	if root.IsEncrypted() {
-		rc, oerr := rootfs.OpenUserVisibleRead(root, rel)
-		if oerr != nil {
-			http.Error(w, "s3: 文件不存在", http.StatusNotFound)
-			return
-		}
-		defer func() { _ = rc.Close() }()
-		w.Header().Set(headerContentType, "application/octet-stream")
-		if _, cerr := io.Copy(w, rc); cerr != nil {
-			// 同 /download：io.Copy 回错时响应头已发出，必须中断连接（否则静默截断 200）。
-			panic(http.ErrAbortHandler)
-		}
-		return
-	}
+	// 加密卷与明文卷统一走**用户可见**入口（加密卷透明解密；raw Open 会下发密文）。
+	// 加密卷完整性由卷内 GCM 认证保证，sidecar 逐分块校验不适用（filesMetaPolicy 亦已跳过）；
+	// 两条路径共用同一 ServeContent 出口，Range/Content-Length/ETag/条件请求保持一致。
 	f, err := rootfs.OpenUserVisibleRead(root, rel)
 	if err != nil {
 		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
@@ -574,19 +561,21 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 	srf, ok := f.(files.SeekReadCloser)
 	if !ok {
 		_ = f.Close()
-		http.Error(w, "s3: 流不支持 Range（加密卷只读兼容）", http.StatusInternalServerError)
+		http.Error(w, "s3: 流不支持 Range", http.StatusInternalServerError)
 		return
 	}
 	rc := srf
-	vf, verr := s.d.Meta.VerifyDownload(context.Background(), root, rel, srf)
-	if verr != nil {
-		// 鉴柄已开但校验器装配失败（如畸形 sidecar）：不得下发半截内容。
-		_ = f.Close()
-		http.Error(w, "s3: 校验装配失败", http.StatusInternalServerError)
-		return
-	}
-	if vf != nil {
-		rc = vf // 逐分块校验包装（Close 透传底层）
+	if !root.IsEncrypted() {
+		vf, verr := s.d.Meta.VerifyDownload(context.Background(), root, rel, srf)
+		if verr != nil {
+			// 鉴柄已开但校验器装配失败（如畸形 sidecar）：不得下发半截内容。
+			_ = f.Close()
+			http.Error(w, "s3: 校验装配失败", http.StatusInternalServerError)
+			return
+		}
+		if vf != nil {
+			rc = vf // 逐分块校验包装（Close 透传底层）
+		}
 	}
 	defer rc.Close()
 	w.Header().Set(headerContentType, "application/octet-stream")
@@ -601,7 +590,8 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 		w.Header().Set("ETag", etag)
 	}
 	st, serr := root.Stat(rel)
-	if serr != nil {
+	logicalSize, lerr := rootfs.UserVisibleSize(root, rel)
+	if serr != nil || lerr != nil {
 		// stat 失败不阻断内容下发（句柄已开）：退化为整对象流式（无 Range）。
 		if _, cerr := io.Copy(w, rc); cerr != nil {
 			panic(http.ErrAbortHandler)
@@ -610,19 +600,19 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 	}
 	// 空对象 + 任何 Range ⇒ 416（`bytes */0`）：ServeContent 对 size=0 会直接 200 全量，
 	// 而 RFC 7233 要求「不可满足」返回 416 —— 小对象/SDK 探针依赖该结论。
-	if st.Size() == 0 && r.Header.Get("Range") != "" {
+	if logicalSize == 0 && r.Header.Get("Range") != "" {
 		w.Header().Set("Content-Range", "bytes */0")
 		http.Error(w, "s3: 请求区间不可满足", http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
 	// 校验流的 Range 端点提示（与 /download 同一实现）：块边界对齐的单区间请求在 Close 收尾
 	// 补验尾部半块；多区间/非法 Range 不设提示（避免误报）。
-	normalizeS3RangeHeader(r, st.Size())
-	_ = httpx.ArmExpectedEnd(rc, r.Header.Get("Range"), st.Size())
+	normalizeS3RangeHeader(r, logicalSize)
+	_ = httpx.ArmExpectedEnd(rc, r.Header.Get("Range"), logicalSize)
 	// **读取错误必须中断连接**：`http.ServeContent` 会**吞掉** io.Copy 错误且响应头已发出
 	// ⇒ 客户端只收到短包（200 + 静默截断对象）。包一层「非 EOF 即 panic(ErrAbortHandler)」，
 	// 与 /download 的 firstErrReadSeeker 同语义（测试 TestGetObject_VerifyFailureAbortsConnection）。
-	http.ServeContent(w, r, st.Name(), st.ModTime(), abortOnReadError{inner: rc, size: st.Size()})
+	http.ServeContent(w, r, st.Name(), st.ModTime(), abortOnReadError{inner: rc, size: logicalSize})
 }
 
 // normalizeS3RangeHeader 将零长度后缀 Range 归一化为不可满足区间（ServeContent → 416）。

@@ -3510,7 +3510,9 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     **不存在的键按成功处理**（DeleteObject 幂等）。空列表 / 畸形 XML / 超 1000 键 ⇒ 400。
     这是 `aws s3 rm --recursive` / `rclone purge` / `mc rm --recursive` 的必需入口。
 - 语义：写路径经统一写内核（配额双账本 + 元数据/台账）；加密卷透明加解密，`HEAD`/`GET` 的 size 为
-  **用户可见（明文）长度**；不支持 CreateBucket / DeleteBucket
+  **用户可见（明文）长度**；加密卷 `GET` 与明文卷共用 `ServeContent` 出口（`Range` 206/416、
+  `Content-Length`、`ETag`、`If-None-Match`/`If-Modified-Since` 304、`If-Match` 412 语义一致）；
+  不支持 CreateBucket / DeleteBucket
 - 错误：`400` key 为空 / 卷不可用；`403` 验签失败；`500` 列目录/读写失败
 
 ### S3 网关单对象读写（Range / ETag / 空对象）
