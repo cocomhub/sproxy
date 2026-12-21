@@ -30,3 +30,30 @@ test('uploadIdFor：确定性 + 前 32 hex', async () => {
 test('SIMPLE_LIMIT：8MiB 边界', () => {
   assert.strictEqual(m.SIMPLE_LIMIT, 8 * 1024 * 1024);
 });
+
+test('哈希阶段响应暂停/取消：不等待整文件算完（E_CANCELLED）', async () => {
+  let slices = 0;
+  let checks = 0;
+  const big = {
+    name: 'big.bin', size: 128 * 1024 * 1024 + 1, lastModified: 1,
+    slice() {
+      slices += 1;
+      return { arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)) };
+    }
+  };
+  const fakeSha = function () { return { update() {}, digest() { return Promise.resolve('x'); } }; };
+  const deps = {
+    join: (a, b) => (a ? a + '/' + b : b),
+    shaCtor: fakeSha,
+    cryptoLib: { sha256Hex: () => Promise.resolve('sum') },
+    util: {}, api: {}
+  };
+  await assert.rejects(
+    m.uploadChunked(big, deps, {
+      subdir: '',
+      isCancelled: () => { checks += 1; return checks > 1; }
+    }),
+    (e) => e && e.code === 'E_CANCELLED'
+  );
+  assert.strictEqual(slices, 1, '检测到暂停后不得继续读取后续 64MiB 分片');
+});

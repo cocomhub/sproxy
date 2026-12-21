@@ -333,13 +333,39 @@
     row.setAttribute('data-file', file.name);
     box.hidden = false;
     box.appendChild(row);
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var item = {
       row: row, fill: fill, info: info, pause: pause, cancel: cancel,
-      cancelled: false, started: Date.now(), state: 'queued'
+      cancelled: false, pauseRequested: false, started: Date.now(), state: 'queued',
+      ctrl: ctrl, signal: ctrl ? ctrl.signal : undefined
     };
+    // 取消按钮对**所有路径**都必须生效：此前只有分块上传在开始时绑了监听，
+    // 小文件（uploadSimpleFile）与排队中的行点了完全没反应（死按钮）。
+    cancel.addEventListener('click', function () { cancelUploadItem(file, item); });
     item.info.textContent = '排队中…';
     pause.hidden = true;   // 排队中不可暂停，进入上传后再显示
     return item;
+  }
+
+  /** 取消/关闭上传行：中止在途请求并移除行；失败态的「关闭」只移除不播报取消。 */
+  function cancelUploadItem(file, item) {
+    if (!item) { return; }
+    if (item.state === 'failed') {
+      item.row.remove();
+      pruneUploadsBox();
+      sumUploads();
+      return;
+    }
+    if (item.cancelled) { return; }
+    item.cancelled = true;
+    item.state = 'cancelled';
+    if (item.ctrl && item.ctrl.abort) {
+      try { item.ctrl.abort(); } catch (e) { /* 忽略 */ }
+    }
+    item.row.remove();
+    pruneUploadsBox();
+    sumUploads();
+    announceUpload(uploadSay('已取消上传 {{name}}', file.name));
   }
 
   /**
@@ -385,9 +411,10 @@
     if (!item) { return Promise.resolve(); }
     var total = file.size;
     item.pause.addEventListener('click', function () {
-      if (item.cancelled) { run(); return; }
-      item.cancelled = true;
-      // **不要乐观写「已暂停」**：取消要等当前分块返回后才生效（计算校验和阶段甚至不可中断），
+      if (item.state === 'paused') { run(); return; }
+      if (item.state !== 'running' || item.pauseRequested) { return; }
+      item.pauseRequested = true;
+      // **不要乐观写「已暂停」**：取消要等当前分块返回后才生效。
       // 按钮先显示「已暂停」会让用户以为已经停了、实际还在跑（2026-12-13 实测：
       // 点暂停后 6 秒仍未真正停）。真实进入 paused 才切「继续」。
       item.pause.textContent = T('toast.pausing');
@@ -396,16 +423,10 @@
       // 暂停/继续/取消此前**全都没播报**）。
       announceUpload(uploadSay('正在暂停 {{name}}', file.name));
     });
-    item.cancel.addEventListener('click', function () {
-      item.cancelled = true;
-      item.row.remove();
-      pruneUploadsBox();
-      sumUploads();
-      announceUpload(uploadSay('已取消上传 {{name}}', file.name));
-    });
     var run = function () {
       var resumed = item.state === 'paused';
       item.cancelled = false;
+      item.pauseRequested = false;
       item.state = 'running';
       item.row.setAttribute('data-state', 'running');
       item.pause.hidden = false;
@@ -418,9 +439,11 @@
       }, {
         subdir: sub,
         volume: vol || '',
+        signal: item.signal,
         onProgress: progressHandler(item, total),
-        isCancelled: function () { return item.cancelled; }
+        isCancelled: function () { return !!(item.cancelled || item.pauseRequested); }
       }).then(function (res) {
+        if (item.cancelled || item.state === 'cancelled') { return; }
         item.state = 'done';
         item.row.remove();
         pruneUploadsBox();
@@ -429,8 +452,11 @@
         uploadOkToast(file.name, res && res.outcome);
         if (view()) { view().load(); }
       }).catch(function (err) {
+        // 已取消：行已移除、请求已 abort，不得再误播报「已暂停」或 markFailed。
+        if (item.cancelled || item.state === 'cancelled') { return; }
         if (err && err.code === 'E_CANCELLED') {
           item.state = 'paused';
+          item.pauseRequested = false;
           item.row.setAttribute('data-state', 'paused');
           item.pause.textContent = '继续';
           item.info.textContent = '已暂停 · ' + (item.info.textContent.split(' · ')[0] || '');
@@ -463,17 +489,22 @@
   }
   window.v2uploadResume = resumeUpload;
 
-  function uploadSimpleFile(file, sub, vol) {
+  function uploadSimpleFile(file, sub, vol, item) {
+    var signal = item && item.signal;
     return file.arrayBuffer().then(function (buf) {
       var bytes = new Uint8Array(buf);
       return cryptoLib.sha256Hex(bytes).then(function (sum) {
-        var rel = relOf(file.name);
+        if (item && item.cancelled) { throw Object.assign(new Error('上传已取消'), { code: 'E_CANCELLED' }); }
+        // 必须用**调用方捕获的 sub**（上传开始时的目录）而不是实时的 relOf()：
+        // 排队/校验和期间切换目录会让文件落到另一个目录（分块路径一直用捕获的 sub）。
+        var rel = f.resolveRel(sub || '', file.name, false);
         var mp = util.buildMultipart({}, { name: 'file', filename: rel, contentType: 'application/octet-stream', bytes: bytes });
         var path = '/upload' + (vol ? '?volume=' + encodeURIComponent(vol) : '');
-        return api.request('POST', path, { body: mp.body, contentType: mp.contentType, headers: ops.uploadHeaders(rel, sum, file.lastModified) })
+        return api.request('POST', path, { body: mp.body, contentType: mp.contentType, headers: ops.uploadHeaders(rel, sum, file.lastModified), signal: signal })
           .then(api.ensureOk)
           .then(function (resp) { return resp.json().catch(function () { return {}; }); })
           .then(function (body) {
+            if (item && item.cancelled) { return; }
             if (body && body.success === false) { throw new Error(body.message || '上传失败'); }
             uploadOkToast(file.name, body && body.outcome);
           });
@@ -631,7 +662,11 @@
   }
 
   function uploadFiles(files) {
-    var sub = view() ? view().subdir() : '';
+    // 目标目录以 **location.hash** 为准（解析唯一实现：files-view.subdirFromHash）：
+    // 点击目录链接后 hashchange 的 load() 可能还没跑完，此时 view().subdir() 仍是旧值；
+    // 而上传意图（用户刚点进的目录）已经在 hash 里。没有 hash 时回落 view().subdir()。
+    var sub = (view() && typeof view().subdirFromHash === 'function')
+      ? view().subdirFromHash() : (view() ? view().subdir() : '');
     // 兜底：必须有**具体卷**（「全部卷」是多卷聚合视图，上传目标不可预期）。
     // UI 已禁用入口，这里再挡一次——拖拽/脚本/旧快捷键都可能绕过按钮状态。
     var vol = view() && view().volume ? view().volume() : '';
@@ -650,6 +685,8 @@
     var attempt = function (pair) {
       var file = pair.file;
       var item = pair.item;
+      // 排队中被取消：轮到它时直接跳过（既不发请求也不建失败行）。
+      if (item && (item.cancelled || item.state === 'cancelled')) { return; }
       var isChunked = !!(chunked && file.size > chunked.SIMPLE_LIMIT);
       if (isChunked) {
         return uploadChunkedFile(file, sub, vol, item);
@@ -663,12 +700,15 @@
         item.info.textContent = '上传中…';
         item.pause.hidden = true; // 小文件不可暂停（一次性请求），只留取消
       }
-      return uploadSimpleFile(file, sub, vol).then(function () {
+      return uploadSimpleFile(file, sub, vol, item).then(function () {
         if (item) {
+          if (item.cancelled || item.state === 'cancelled') { return; }
           item.state = 'done'; item.row.remove(); pruneUploadsBox(); sumUploads();
           announceUpload(uploadSay('已上传 {{name}}', file.name));
         }
       }, function (err) {
+        // 已取消：行已移除，不能再标失败/弹失败 toast。
+        if (item && (item.cancelled || item.state === 'cancelled')) { return; }
         // **小文件失败也要有失败态**（否则行卡在「排队中」）。
         if (item) { markFailed(item, file, err, function () { attempt(pair); }); }
       });
@@ -1191,7 +1231,11 @@
         if (!info) { return; }
         var act = b.getAttribute('data-action');
         if (act === 'detail' && window.v2inspector) { window.v2inspector.open(name); return; }
-        if (act === 'download' && window.v2preview) { window.v2preview.download(name); return; }
+        if (act === 'download' && window.v2preview) {
+          var goDownload = function () { return window.v2preview.download(name); };
+          if (window.v2inflight) { window.v2inflight.guard(b, goDownload)(); } else { goDownload(); }
+          return;
+        }
         if (act === 'archive') { guardArchive(b, function () { return archiveDir(name); })(); return; }
         if (act === 'delete') { doDelete(name, info.isDir, info.checksum, info.volume); }
         if (act === 'rename') { doRename(name, info.checksum, info.isDir, info.volume); }
