@@ -351,6 +351,7 @@
   function cancelUploadItem(file, item) {
     if (!item) { return; }
     if (item.state === 'failed') {
+      stopStagePoll(item);
       item.row.remove();
       pruneUploadsBox();
       sumUploads();
@@ -359,6 +360,7 @@
     if (item.cancelled) { return; }
     item.cancelled = true;
     item.state = 'cancelled';
+    stopStagePoll(item);
     if (item.ctrl && item.ctrl.abort) {
       try { item.ctrl.abort(); } catch (e) { /* 忽略 */ }
     }
@@ -397,12 +399,90 @@
   function progressHandler(item, total) {
     return function (loaded) {
       var pct = total ? Math.min(100, Math.round(loaded / total * 100)) : 0;
+      item.stage = null;
+      item.row.removeAttribute('data-stage');
+      item.row.setAttribute('data-phase', 'upload');
       item.fill.style.width = pct + '%';
       var elapsed = Date.now() - item.started;
       var speed = fmtSpeed(loaded, elapsed);
       var remain = loaded > 0 ? Math.max(0, Math.round((total - loaded) / (loaded / (elapsed / 1000)))) : 0;
       item.info.textContent = pct + '% · ' + speed + (remain ? ' · 剩余 ' + remain + 's' : '');
     };
+  }
+
+  function stopStagePoll(item) {
+    if (!item) { return; }
+    var fn = item.stageStop;
+    item.stageStop = null;
+    if (typeof fn === 'function') { fn(); }
+    item.stage = null;
+  }
+
+  function stageLabel(stage) {
+    if (stage === 'encrypt') { return '服务端加密'; }
+    if (stage === 'remote') { return '远端卷上传'; }
+    return '';
+  }
+
+  function stageProgressText(info) {
+    var label = TP(stageLabel(info.stage));
+    if (info.pct != null && info.total > 0) {
+      var size = (f && typeof f.formatSize === 'function') ? f.formatSize : function (n) { return String(n); };
+      return TP('{{stage}} {{pct}}% · {{done}} / {{total}}', {
+        stage: label, pct: info.pct, done: size(info.done), total: size(info.total)
+      });
+    }
+    return TP(info.stage === 'encrypt' ? '服务端加密中…' : '远端卷上传中…', {});
+  }
+
+  /** 启动轮询服务端写入阶段（/upload/status）；返回 stop。无 stage 时显示已耗时。 */
+  function startStagePoll(item, query, idleTpl) {
+    if (!item) { return function () {}; }
+    stopStagePoll(item);
+    var started = Date.now();
+    var stopped = false;
+    var timer = null;
+    var inflight = false;
+    function updateIdle() {
+      if (stopped || item.stage) { return; }
+      var sec = Math.max(0, Math.round((Date.now() - started) / 1000));
+      item.info.textContent = TP(idleTpl, { sec: sec });
+    }
+    function schedule() {
+      if (!stopped) { timer = setTimeout(tick, 1000); }
+    }
+    function tick() {
+      if (stopped) { return; }
+      updateIdle();
+      if (inflight) { schedule(); return; }
+      inflight = true;
+      item.stagePollSeq = (item.stagePollSeq || 0) + 1;
+      var tok = (typeof window !== 'undefined' && window.v2latest && window.v2latest.track)
+        ? window.v2latest.track('upload-stage:' + query + ':' + item.stagePollSeq)
+        : { stale: function () { return false; } };
+      api.json('GET', '/upload/status?' + query, { signal: item.signal })
+        .then(function (st) {
+          if (stopped || tok.stale()) { return; }
+          var info = (window.v2uploadStage && window.v2uploadStage.mapStage) ? window.v2uploadStage.mapStage(st) : null;
+          if (!info) { return; }
+          item.stage = info.stage;
+          item.row.setAttribute('data-stage', info.stage);
+          if (info.pct != null) { item.fill.style.width = info.pct + '%'; }
+          item.info.textContent = stageProgressText(info);
+        })
+        .catch(function () { /* 旧服务端 / 无会话 / 网络抖动：静默降级 */ })
+        .then(function () {
+          inflight = false;
+          schedule();
+        });
+    }
+    updateIdle();
+    schedule();
+    item.stageStop = function () {
+      stopped = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+    };
+    return item.stageStop;
   }
 
   function uploadChunkedFile(file, sub, vol, preItem) {
@@ -433,6 +513,10 @@
       item.pause.textContent = '暂停';
       item.cancel.textContent = '取消';
       item.started = Date.now();
+      stopStagePoll(item);
+      item.row.setAttribute('data-phase', 'hash');
+      item.fill.style.width = '0%';
+      item.info.textContent = TP('校验文件中…', {});
       announceUpload(uploadSay(resumed ? '继续上传 {{name}}' : '开始上传 {{name}}', file.name));
       return chunked.uploadChunked(file, {
         api: api, util: util, cryptoLib: cryptoLib, shaCtor: window.sclientSha256, join: f.joinSubdir
@@ -441,9 +525,44 @@
         volume: vol || '',
         signal: item.signal,
         onProgress: progressHandler(item, total),
+        onHashProgress: function (loadedHash, totalHash) {
+          if (item.cancelled || item.state === 'cancelled') { return; }
+          var pct = totalHash ? Math.min(100, Math.round(loadedHash / totalHash * 100)) : 0;
+          item.row.setAttribute('data-phase', 'hash');
+          item.fill.style.width = pct + '%';
+          item.info.textContent = TP('校验文件 {{pct}}% · {{speed}}', {
+            pct: pct, speed: fmtSpeed(loadedHash, Date.now() - item.started)
+          });
+        },
+        onChunkRetry: function (info) {
+          if (item.cancelled || item.state === 'cancelled') { return; }
+          item.row.setAttribute('data-phase', 'upload');
+          item.info.textContent = TP('分块 {{idx}} 重试中（第 {{n}} 次）', {
+            idx: info.index + 1, n: info.attempt
+          });
+        },
+        onCompleteStart: function (sessionId) {
+          if (item.cancelled || item.state === 'cancelled') { return; }
+          item.row.setAttribute('data-phase', 'server');
+          item.pause.hidden = true; // 服务端处理阶段暂停无意义
+          startStagePoll(item, 'upload_id=' + encodeURIComponent(sessionId), '服务端处理中… 已 {{sec}}s');
+        },
+        onCompleteStop: function () {
+          stopStagePoll(item);
+        },
+        onCompleteRetry: function (info) {
+          if (item.cancelled || item.state === 'cancelled') { return; }
+          stopStagePoll(item);
+          item.row.setAttribute('data-phase', 'repair');
+          item.pause.hidden = false;
+          item.pause.textContent = '暂停';
+          item.fill.style.width = '0%';
+          item.info.textContent = TP('修复校验失败的分片（{{n}} 个）…', { n: info.indices.length });
+        },
         isCancelled: function () { return !!(item.cancelled || item.pauseRequested); }
       }).then(function (res) {
         if (item.cancelled || item.state === 'cancelled') { return; }
+        stopStagePoll(item);
         item.state = 'done';
         item.row.remove();
         pruneUploadsBox();
@@ -454,6 +573,7 @@
       }).catch(function (err) {
         // 已取消：行已移除、请求已 abort，不得再误播报「已暂停」或 markFailed。
         if (item.cancelled || item.state === 'cancelled') { return; }
+        stopStagePoll(item);
         if (err && err.code === 'E_CANCELLED') {
           item.state = 'paused';
           item.pauseRequested = false;
@@ -489,15 +609,12 @@
   }
   window.v2uploadResume = resumeUpload;
 
-  function uploadSimpleFile(file, sub, vol, item) {
+  function uploadSimpleFile(file, rel, vol, item) {
     var signal = item && item.signal;
     return file.arrayBuffer().then(function (buf) {
       var bytes = new Uint8Array(buf);
       return cryptoLib.sha256Hex(bytes).then(function (sum) {
         if (item && item.cancelled) { throw Object.assign(new Error('上传已取消'), { code: 'E_CANCELLED' }); }
-        // 必须用**调用方捕获的 sub**（上传开始时的目录）而不是实时的 relOf()：
-        // 排队/校验和期间切换目录会让文件落到另一个目录（分块路径一直用捕获的 sub）。
-        var rel = f.resolveRel(sub || '', file.name, false);
         var mp = util.buildMultipart({}, { name: 'file', filename: rel, contentType: 'application/octet-stream', bytes: bytes });
         var path = '/upload' + (vol ? '?volume=' + encodeURIComponent(vol) : '');
         return api.request('POST', path, { body: mp.body, contentType: mp.contentType, headers: ops.uploadHeaders(rel, sum, file.lastModified), signal: signal })
@@ -691,17 +808,21 @@
       if (isChunked) {
         return uploadChunkedFile(file, sub, vol, item);
       }
+      var rel = f.resolveRel(sub || '', file.name, false);
       if (item) {
         item.state = 'running';
         item.row.setAttribute('data-state', 'running');
+        item.row.setAttribute('data-phase', 'upload');
         // 小文件走一次性请求（服务端可能还要转存到远端，几十秒很正常）⇒ 没有字节进度，
         // 但**必须**把「排队中…」改成「上传中…」：此前整段时间行内一直写排队中，用户以为卡死
         // （2026-12-15 baidupcs 卷 64KB 实测 ≈20s、嵌套加密 23B ≈70s）。
-        item.info.textContent = '上传中…';
+        item.info.textContent = TP('上传中… 已 {{sec}}s', { sec: 0 });
         item.pause.hidden = true; // 小文件不可暂停（一次性请求），只留取消
+        startStagePoll(item, 'filename=' + encodeURIComponent(rel), '上传中… 已 {{sec}}s');
       }
-      return uploadSimpleFile(file, sub, vol, item).then(function () {
+      return uploadSimpleFile(file, rel, vol, item).then(function () {
         if (item) {
+          stopStagePoll(item);
           if (item.cancelled || item.state === 'cancelled') { return; }
           item.state = 'done'; item.row.remove(); pruneUploadsBox(); sumUploads();
           announceUpload(uploadSay('已上传 {{name}}', file.name));
@@ -709,6 +830,7 @@
       }, function (err) {
         // 已取消：行已移除，不能再标失败/弹失败 toast。
         if (item && (item.cancelled || item.state === 'cancelled')) { return; }
+        if (item) { stopStagePoll(item); }
         // **小文件失败也要有失败态**（否则行卡在「排队中」）。
         if (item) { markFailed(item, file, err, function () { attempt(pair); }); }
       });

@@ -191,6 +191,27 @@
     if (b) { b.focus(); }
   }
 
+  /**
+   * loadTextPreview 用服务端 Range 只读文本预览需要的前段字节。
+   *
+   * 此前整文件 GET 后在客户端 slice ⇒ 几 GB 的日志/JSON 也会被完整下载到内存。
+   * 服务端 GET /download 已支持 Range（含加密卷/S3/外部卷）；旧服务端忽略 Range 时
+   * 仍回落整文件并由调用方截断，零回归。
+   */
+  function loadTextPreview(query, knownSize) {
+    var headers = {};
+    if (!(typeof knownSize === 'number' && knownSize === 0)) {
+      headers.Range = 'bytes=0-' + TEXT_LIMIT; // 多取 1 字节用于判断「是否被截断」
+    }
+    return api.request('GET', '/download?' + query, { headers: headers }).then(function (resp) {
+      if (resp.status === 416) { return ''; } // 空文件 / 不可满足区间 ⇒ 空文本
+      return api.ensureOk(resp);
+    }).then(function (resp) {
+      if (typeof resp === 'string') { return resp; }
+      return resp.text();
+    });
+  }
+
   function open(name) {
     var file = view() ? view().file(name) : null;
     if (!file) { return; }
@@ -230,9 +251,7 @@
     if (textType) {
       text.textContent = '加载中…';
       text.hidden = false;
-      api.request('GET', '/download?' + 'filename=' + enc(rel) + (file.volume ? '&volume=' + enc(file.volume) : ''))
-        .then(api.ensureOk)
-        .then(function (resp) { return resp.text(); })
+      loadTextPreview('filename=' + enc(rel) + (file.volume ? '&volume=' + enc(file.volume) : ''), file.size)
         .then(function (body) {
           text.textContent = body.length > TEXT_LIMIT ? body.slice(0, TEXT_LIMIT) + String.fromCharCode(10) + '…（已截断）' : body;
         })
@@ -290,9 +309,7 @@
     if (textType) {
       text.textContent = '加载中…';
       text.hidden = false;
-      api.request('GET', '/download?' + baseQuery)
-        .then(api.ensureOk)
-        .then(function (resp) { return resp.text(); })
+      loadTextPreview(baseQuery, null)
         .then(function (body) {
           text.textContent = body.length > TEXT_LIMIT ? body.slice(0, TEXT_LIMIT) + String.fromCharCode(10) + '…（已截断）' : body;
         })
