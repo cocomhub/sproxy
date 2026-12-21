@@ -194,6 +194,7 @@
   };
 
   var ZH2EN = {
+    "上传已取消": "Upload cancelled",
     "已加载 {{n}} 项": "{{n}} items loaded",
     "/ 基础设施": "/ Infrastructure",
     "{{domain}} / {{section}}": "{{domain}} / {{section}}",

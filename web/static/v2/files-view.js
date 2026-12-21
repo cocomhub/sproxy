@@ -1071,6 +1071,7 @@
     load: load,
     state: state,
     subdir: function () { return state.subdir; },
+    subdirFromHash: subdirFromHash,
     volume: function () { return state.volume; },
     search: function () { return state.query; },
     selected: function () { return Object.keys(state.selected); },

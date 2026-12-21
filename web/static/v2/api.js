@@ -32,7 +32,9 @@
         method: method,
         headers: headers,
         body: o.body || undefined,
-        credentials: 'same-origin'
+        credentials: 'same-origin',
+        // 可选 AbortSignal：上传取消要能立刻中止在途 fetch（旧实现点了取消请求仍在跑）。
+        signal: o.signal
       });
     });
   }

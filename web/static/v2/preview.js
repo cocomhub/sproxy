@@ -313,16 +313,21 @@
     exitModal(overlay);
   }
 
+  function toastStart(name) {
+    if (window.v2toast) { window.v2toast('ok', '已开始下载 ' + (name || '')); }
+  }
+
   function download(name) {
     var file = view() ? view().file(name) : null;
-    if (!file) { return; }
+    if (!file) { return Promise.resolve(); }
     var rel = f.resolveRel(view().subdir(), name, !!(view().search && view().search()));
     syncCredGlobals();
-    signedUrl(rel, file.volume).then(function (url) {
+    return signedUrl(rel, file.volume).then(function (url) {
       var a = document.createElement('a');
       a.href = url; a.download = name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+      toastStart(name);
     }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载'), errTech(e)); } });
   }
 
@@ -339,10 +344,12 @@
     // 头部「下载」：按当前预览对象下载（文件走签名 URL，云任务走 kind=cloud_task）。
     var dl = el('v2-pv-download');
     if (dl) {
-      dl.addEventListener('click', function () {
-        if (state.mode === 'cloud') { downloadCloud(state.cloudRel || state.name); return; }
-        download(state.name);
-      });
+      var doDownload = function () {
+        if (state.mode === 'cloud') { return downloadCloud(state.cloudRel || state.name); }
+        return download(state.name);
+      };
+      var guardedDownload = window.v2inflight ? window.v2inflight.guard(dl, doDownload) : doDownload;
+      dl.addEventListener('click', guardedDownload);
     }
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { close(); return; }
@@ -361,11 +368,12 @@
 
   /** 云任务产物下载（cloud 桶，kind=cloud_task）。 */
   function downloadCloud(rel) {
-    ensureUrlSigTTL().then(function () { return window.withUrlSig('filename=' + enc(rel) + '&kind=cloud_task'); }).then(function (signed) {
+    return ensureUrlSigTTL().then(function () { return window.withUrlSig('filename=' + enc(rel) + '&kind=cloud_task'); }).then(function (signed) {
       var a = document.createElement('a');
       a.href = '/download?' + signed;
       a.download = rel.split('/').pop();
       document.body.appendChild(a); a.click(); a.remove();
+      toastStart(a.download);
     }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载'), errTech(e)); } });
   }
 

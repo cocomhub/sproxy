@@ -37,10 +37,19 @@
       .then(function (hex) { return String(hex).substring(0, 32); });
   }
 
+  /** 取消/暂停共用的哨兵错误（与 files-actions 的 E_CANCELLED 约定一致）。 */
+  function cancelledError() {
+    var err = new Error('上传已暂停');
+    err.code = 'E_CANCELLED';
+    return err;
+  }
+
   /** 大文件增量 sha256（8MiB 以下一次读；以上按 64MiB 切片，避免整文件驻留内存）。 */
-  function fileSha256(file, shaCtor, sha256Hex, onProgress) {
+  function fileSha256(file, shaCtor, sha256Hex, onProgress, isCancelled) {
     if (file.size <= SIMPLE_LIMIT) {
+      if (isCancelled && isCancelled()) { return Promise.reject(cancelledError()); }
       return file.arrayBuffer().then(function (buf) {
+        if (isCancelled && isCancelled()) { throw cancelledError(); }
         var bytes = new Uint8Array(buf);
         if (onProgress) { onProgress(file.size, file.size); }
         return sha256Hex(bytes);
@@ -50,10 +59,11 @@
     var cs = 64 * 1024 * 1024;
     var total = file.size;
     var acc = 0;
-    var chain = Promise.resolve();
     var index = 0;
     var count = Math.ceil(total / cs);
     var step = function () {
+      // 暂停/取消在哈希阶段也要能生效（此前要等整文件算完，大文件可等数分钟）。
+      if (isCancelled && isCancelled()) { return Promise.reject(cancelledError()); }
       if (index >= count) { return Promise.resolve(sha.digest()); }
       var start = index * cs;
       var end = Math.min(start + cs, total);
@@ -82,8 +92,9 @@
     var total = file.size;
     var checksum = '';
     var sessionId = '';
+    var signal = o.signal;
 
-    return fileSha256(file, deps.shaCtor, deps.cryptoLib.sha256Hex, o.onHashProgress)
+    return fileSha256(file, deps.shaCtor, deps.cryptoLib.sha256Hex, o.onHashProgress, o.isCancelled)
       .then(function (sum) {
         checksum = sum;
         return uploadIdFor(rel, total, mtimeNano, checksum, deps.cryptoLib.sha256Hex);
@@ -100,7 +111,8 @@
             file_checksum: checksum,
             file_mod_time: mtimeNano
           })),
-          contentType: 'application/json'
+          contentType: 'application/json',
+          signal: signal
         }).then(function (init) {
           if (!init.success) { throw new Error(init.message || '初始化失败'); }
           if (init.upload_id === 'already_exists') { return { skipped: true, outcome: 'unchanged' }; }
@@ -113,8 +125,12 @@
               uploadID: sessionId, total: total, received: 0, ts: Date.now()
             });
           }
-          return deps.api.json('GET', '/upload/status?upload_id=' + encodeURIComponent(sessionId))
-            .catch(function () { return {}; })
+          return deps.api.json('GET', '/upload/status?upload_id=' + encodeURIComponent(sessionId), { signal: signal })
+            .catch(function (e) {
+              // 取消/暂停触发的 abort 必须上抛（不能伪装成「无会话」继续跑）。
+              if (e && e.name === 'AbortError') { throw e; }
+              return {};
+            })
             .then(function (st) {
               var serverChunk = init.chunk_size || chunkHint;
               var totalChunks = Math.ceil(total / serverChunk);
@@ -147,7 +163,7 @@
                         { upload_id: sessionId, chunk_index: String(idx), chunk_checksum: chunkSum },
                         { name: 'chunk', filename: String(idx).padStart(5, '0') + '.chunk', contentType: 'application/octet-stream', bytes: bytes }
                       );
-                      return deps.api.request('POST', '/upload/chunk', { body: mp.body, contentType: mp.contentType })
+                      return deps.api.request('POST', '/upload/chunk', { body: mp.body, contentType: mp.contentType, signal: signal })
                         .then(deps.api.ensureOk)
                         .then(function (resp) { return resp.json(); })
                         .then(function (r) {
@@ -161,10 +177,12 @@
                 });
               });
               return seq.then(function () {
+                if (o.isCancelled && o.isCancelled()) { throw cancelledError(); }
                 if (window.v2pending) { window.v2pending.clear(); }
                 return deps.api.json('POST', '/upload/complete', {
                   body: new TextEncoder().encode(JSON.stringify({ upload_id: sessionId })),
-                  contentType: 'application/json'
+                  contentType: 'application/json',
+                  signal: signal
                 }).then(function (done) {
                   if (!done.success) { throw new Error(done.message || '合并失败'); }
                   // outcome 由服务端给出（created/replaced/unchanged）；旧服务端无此字段 ⇒ 留空，
