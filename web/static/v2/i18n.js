@@ -195,6 +195,16 @@
 
   var ZH2EN = {
     "上传已取消": "Upload cancelled",
+    "校验文件中…": "Hashing file…",
+    "校验文件 {{pct}}% · {{speed}}": "Hashing {{pct}}% · {{speed}}",
+    "服务端加密": "Server-side encryption",
+    "远端卷上传": "Remote volume upload",
+    "服务端加密中…": "Encrypting on server…",
+    "远端卷上传中…": "Uploading to remote volume…",
+    "服务端处理中… 已 {{sec}}s": "Server processing… {{sec}}s elapsed",
+    "上传中… 已 {{sec}}s": "Uploading… {{sec}}s elapsed",
+    "分块 {{idx}} 重试中（第 {{n}} 次）": "Chunk {{idx}} retrying (attempt {{n}})",
+    "修复校验失败的分片（{{n}} 个）…": "Re-uploading {{n}} mismatched chunk(s)…",
     "已加载 {{n}} 项": "{{n}} items loaded",
     "/ 基础设施": "/ Infrastructure",
     "{{domain}} / {{section}}": "{{domain}} / {{section}}",

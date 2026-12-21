@@ -15,6 +15,42 @@
   var BASE = 4 * 1024 * 1024;
   var MAX = 64 * 1024 * 1024;
   var SIMPLE_LIMIT = 8 * 1024 * 1024;
+  var MAX_CHUNK_ATTEMPTS = 3;
+  var MAX_COMPLETE_REPAIRS = 2;
+
+  function parseChunkResult(resp, txt) {
+    var body = {};
+    var parsed = false;
+    try { body = txt ? JSON.parse(txt) : {}; parsed = true; } catch (e) { body = {}; }
+    var status = (resp && resp.status) || 0;
+    if (resp && resp.ok && body && body.success === true) { return { ok: true }; }
+    var hasFlag = !!(body && Object.prototype.hasOwnProperty.call(body, 'should_retry'));
+    var retryable = hasFlag ? (body.should_retry === true)
+      : (status >= 500 || status === 408 || status === 429 || (!parsed && status < 400));
+    var msg = (body && (body.message || body.error)) || ('HTTP ' + status);
+    return { ok: false, retryable: retryable, message: msg };
+  }
+
+  function parseCompleteResult(resp, txt) {
+    var body = {};
+    try { body = txt ? JSON.parse(txt) : {}; } catch (e) { body = {}; }
+    var status = (resp && resp.status) || 0;
+    return { ok: !!(resp && resp.ok && body && body.success === true), status: status, body: body };
+  }
+
+  function normalizeMismatch(list, totalChunks) {
+    if (!Array.isArray(list)) { return []; }
+    var seen = {};
+    var out = [];
+    list.forEach(function (v) {
+      var n = Number(v);
+      if (!isFinite(n) || Math.floor(n) !== n || n < 0 || n >= totalChunks || seen[n]) { return; }
+      seen[n] = true;
+      out.push(n);
+    });
+    out.sort(function (a, b) { return a - b; });
+    return out;
+  }
 
   /** 与服务端协商前的初始分块大小（init 返回的 chunk_size 为准）。 */
   function calcChunkSize(size) {
@@ -35,6 +71,11 @@
   function uploadIdFor(filename, totalSize, mtimeNano, checksum, sha256Hex) {
     return sha256Hex(filename + '|' + totalSize + '|' + mtimeNano + '|' + checksum)
       .then(function (hex) { return String(hex).substring(0, 32); });
+  }
+
+  /** 浏览器未完成上传记录（Node 单测无 window 时静默跳过）。 */
+  function pendingStore() {
+    return (typeof window !== 'undefined' && window.v2pending) ? window.v2pending : null;
   }
 
   /** 取消/暂停共用的哨兵错误（与 files-actions 的 E_CANCELLED 约定一致）。 */
@@ -93,6 +134,115 @@
     var checksum = '';
     var sessionId = '';
     var signal = o.signal;
+    var serverChunk = chunkHint;
+    var totalChunks = 0;
+    var loaded = 0;
+
+    function retryDelay(attempt) {
+      var base = (o.retryDelayMs == null) ? 250 : Number(o.retryDelayMs);
+      if (!isFinite(base) || base <= 0) { return Promise.resolve(); }
+      var ms = Math.min(2000, base * Math.pow(2, Math.max(0, attempt - 1)));
+      return new Promise(function (resolve) { setTimeout(resolve, ms); });
+    }
+
+    function updateUploaded(bytes) {
+      loaded += bytes;
+      var pending = pendingStore();
+      if (pending) { pending.updateProgress(loaded, total); }
+      if (o.onProgress) { o.onProgress(loaded, total); }
+    }
+
+    function uploadOneChunk(idx, countProgress) {
+      var start = idx * serverChunk;
+      var end = Math.min(start + serverChunk, total);
+      var attempt = 0;
+      function once() {
+        if (o.isCancelled && o.isCancelled()) { return Promise.reject(cancelledError()); }
+        return file.slice(start, end).arrayBuffer().then(function (buf) {
+          var bytes = new Uint8Array(buf);
+          return deps.cryptoLib.sha256Hex(bytes).then(function (chunkSum) {
+            var mp = deps.util.buildMultipart(
+              { upload_id: sessionId, chunk_index: String(idx), chunk_checksum: chunkSum },
+              { name: 'chunk', filename: String(idx).padStart(5, '0') + '.chunk', contentType: 'application/octet-stream', bytes: bytes }
+            );
+            return deps.api.request('POST', '/upload/chunk', { body: mp.body, contentType: mp.contentType, signal: signal })
+              .then(function (resp) {
+                return resp.text().then(
+                  function (txt) { return parseChunkResult(resp, txt); },
+                  function (err) {
+                    return { ok: false, retryable: !(err && err.name === 'AbortError'), message: (err && err.message) || '上传失败', error: err };
+                  }
+                );
+              }, function (err) {
+                return { ok: false, retryable: !(err && err.name === 'AbortError'), message: (err && err.message) || '上传失败', error: err };
+              });
+          });
+        }).then(function (res) {
+          if (res.ok) {
+            if (countProgress) { updateUploaded(end - start); }
+            return;
+          }
+          if (o.isCancelled && o.isCancelled()) { throw cancelledError(); }
+          if (res.error && res.error.name === 'AbortError') { throw res.error; }
+          if (res.retryable && attempt + 1 < MAX_CHUNK_ATTEMPTS) {
+            attempt += 1;
+            if (o.onChunkRetry) { o.onChunkRetry({ index: idx, attempt: attempt, message: res.message }); }
+            return retryDelay(attempt).then(once);
+          }
+          var err = new Error(res.message || ('分块 ' + idx + ' 上传失败'));
+          err.chunkIndex = idx;
+          err.retryable = false;
+          throw err;
+        });
+      }
+      return once();
+    }
+
+    function uploadChunkIndices(indices, countProgress) {
+      var seq = Promise.resolve();
+      indices.forEach(function (idx) {
+        seq = seq.then(function () { return uploadOneChunk(idx, countProgress); });
+      });
+      return seq;
+    }
+
+    function requestComplete() {
+      if (o.isCancelled && o.isCancelled()) { return Promise.reject(cancelledError()); }
+      var body = new TextEncoder().encode(JSON.stringify({ upload_id: sessionId }));
+      return deps.api.request('POST', '/upload/complete', { body: body, contentType: 'application/json', signal: signal })
+        .then(function (resp) {
+          return resp.text().then(function (txt) { return parseCompleteResult(resp, txt); });
+        });
+    }
+
+    function completeWithRetry() {
+      var repairs = 0;
+      function once() {
+        if (o.isCancelled && o.isCancelled()) { return Promise.reject(cancelledError()); }
+        if (o.onCompleteStart) { o.onCompleteStart(sessionId, repairs); }
+        return requestComplete().then(function (res) {
+          if (res.ok) {
+            if (o.onCompleteStop) { o.onCompleteStop('done'); }
+            return res.body;
+          }
+          var mismatch = normalizeMismatch(res.body && res.body.mismatch_chunks, totalChunks);
+          if (mismatch.length > 0 && repairs < MAX_COMPLETE_REPAIRS) {
+            repairs += 1;
+            if (o.onCompleteStop) { o.onCompleteStop('repair'); }
+            if (o.onCompleteRetry) { o.onCompleteRetry({ indices: mismatch.slice(), round: repairs }); }
+            return uploadChunkIndices(mismatch, false).then(once);
+          }
+          if (o.onCompleteStop) { o.onCompleteStop('error'); }
+          var err = new Error((res.body && res.body.message) || ('HTTP ' + res.status));
+          err.mismatchChunks = mismatch;
+          throw err;
+        }, function (err) {
+          if (o.onCompleteStop) { o.onCompleteStop('error'); }
+          throw err;
+        });
+      }
+      return once();
+    }
 
     return fileSha256(file, deps.shaCtor, deps.cryptoLib.sha256Hex, o.onHashProgress, o.isCancelled)
       .then(function (sum) {
@@ -118,8 +268,9 @@
           if (init.upload_id === 'already_exists') { return { skipped: true, outcome: 'unchanged' }; }
           sessionId = init.upload_id;
           if (o.onSession) { o.onSession(sessionId); }
-          if (window.v2pending) {
-            window.v2pending.save({
+          var pending = pendingStore();
+          if (pending) {
+            pending.save({
               name: rel, base: file.name, size: total, mtime: file.lastModified || 0,
               dir: o.subdir || '',
               uploadID: sessionId, total: total, received: 0, ts: Date.now()
@@ -132,8 +283,8 @@
               return {};
             })
             .then(function (st) {
-              var serverChunk = init.chunk_size || chunkHint;
-              var totalChunks = Math.ceil(total / serverChunk);
+              serverChunk = init.chunk_size || chunkHint;
+              totalChunks = Math.ceil(total / serverChunk);
               var indices = buildChunkIndices(totalChunks, st && st.success ? st.missing_chunks : null);
               // 断点续传：已接收分块按字节计入初始进度（避免从 0% 跳变）。
               var missingBytes = 0;
@@ -141,50 +292,17 @@
                 var start = idx * serverChunk;
                 missingBytes += Math.min(start + serverChunk, total) - start;
               });
-              var loaded = st && st.success ? Math.max(0, total - missingBytes) : 0;
+              loaded = st && st.success ? Math.max(0, total - missingBytes) : 0;
               if (loaded > 0) {
-                if (window.v2pending) { window.v2pending.updateProgress(loaded, total); }
+                var pending = pendingStore();
+                if (pending) { pending.updateProgress(loaded, total); }
                 if (o.onProgress) { o.onProgress(loaded, total); }
               }
-              var seq = Promise.resolve();
-              indices.forEach(function (idx) {
-                seq = seq.then(function () {
-                  if (o.isCancelled && o.isCancelled()) {
-                    var err = new Error('上传已暂停');
-                    err.code = 'E_CANCELLED';
-                    throw err;
-                  }
-                  var start = idx * serverChunk;
-                  var end = Math.min(start + serverChunk, total);
-                  return file.slice(start, end).arrayBuffer().then(function (buf) {
-                    var bytes = new Uint8Array(buf);
-                    return deps.cryptoLib.sha256Hex(bytes).then(function (chunkSum) {
-                      var mp = deps.util.buildMultipart(
-                        { upload_id: sessionId, chunk_index: String(idx), chunk_checksum: chunkSum },
-                        { name: 'chunk', filename: String(idx).padStart(5, '0') + '.chunk', contentType: 'application/octet-stream', bytes: bytes }
-                      );
-                      return deps.api.request('POST', '/upload/chunk', { body: mp.body, contentType: mp.contentType, signal: signal })
-                        .then(deps.api.ensureOk)
-                        .then(function (resp) { return resp.json(); })
-                        .then(function (r) {
-                          if (!r.success && !r.should_retry) { throw new Error(r.message || ('分块 ' + idx + ' 上传失败')); }
-                          loaded += end - start;
-                          if (window.v2pending) { window.v2pending.updateProgress(loaded, total); }
-                          if (o.onProgress) { o.onProgress(loaded, total); }
-                        });
-                    });
-                  });
-                });
-              });
-              return seq.then(function () {
+              return uploadChunkIndices(indices, true).then(function () {
                 if (o.isCancelled && o.isCancelled()) { throw cancelledError(); }
-                if (window.v2pending) { window.v2pending.clear(); }
-                return deps.api.json('POST', '/upload/complete', {
-                  body: new TextEncoder().encode(JSON.stringify({ upload_id: sessionId })),
-                  contentType: 'application/json',
-                  signal: signal
-                }).then(function (done) {
-                  if (!done.success) { throw new Error(done.message || '合并失败'); }
+                var pending = pendingStore();
+                if (pending) { pending.clear(); }
+                return completeWithRetry().then(function (done) {
                   // outcome 由服务端给出（created/replaced/unchanged）；旧服务端无此字段 ⇒ 留空，
                   // 视图按「未标注」处理（绝不猜 created）。
                   return { skipped: false, uploadId: sessionId, checksum: done.file_checksum || checksum, outcome: done.outcome || '' };
