@@ -1552,6 +1552,8 @@
     "重试失败项": "Retry failed items",
     "链式下载完成：全部": "Chain download finished: all",
     "链接已复制": "Link copied",
+    "复制链接": "Copy link",
+    "当前环境不支持复制链接": "Copying links is not supported in this environment",
     "链接已复制（需口令）": "Link copied (password required)",
     "错误": "Error",
     "错误:": "Error: ",
