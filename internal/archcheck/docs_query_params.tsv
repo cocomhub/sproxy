@@ -1,0 +1,3 @@
+# R57 例外清单：文档里的伪 query 参数（实际不是 HTTP query）必须在此登记理由。
+# 格式：<参数名>\t<说明>
+preview	文件页 Web UI hash 片段参数 `#/files/...?preview=...`，由 web/static/v2/files-view.js 解析，不是服务端 HTTP query
