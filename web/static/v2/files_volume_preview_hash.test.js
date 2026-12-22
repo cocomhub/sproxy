@@ -60,6 +60,18 @@ test('preview 深链在列表就绪后自动打开且同一视图键只一次', 
   assert.match(loadSeg, /maybeOpenPreviewFromHash\(\);/, '列表成功后必须尝试打开 preview');
 });
 
+test('点击/关闭预览时同步 URL 的 preview 参数（保留目录/显式卷/搜索词）', () => {
+  assert.match(src, /function syncPreviewHash\(name\)/);
+  assert.match(src, /history\.replaceState\(null, '', hashForSubdir\(state\.subdir, state\.query, name \|\| ''\)\)/);
+  assert.match(src, /syncPreviewHash: syncPreviewHash/);
+  const pv = fs.readFileSync(path.join(__dirname, 'preview.js'), 'utf8');
+  const openSeg = pv.slice(pv.indexOf('function open(name)'), pv.indexOf('function openCloudTask'));
+  assert.match(openSeg, /syncPreviewHash\(name\)/, '打开文件预览必须把 preview 写入 URL');
+  const closeSeg = pv.slice(pv.indexOf('function close()'), pv.indexOf('function toastStart'));
+  assert.match(closeSeg, /syncPreviewHash\(''\)/, '关闭文件预览必须移除 preview');
+  assert.match(closeSeg, /state\.mode === 'file'/, '云任务预览不得改写文件页 hash');
+});
+
 test('新增 toast 文案已登记 i18n 词典', () => {
   assert.ok(dict.includes('"指定的卷不存在：{{name}}": "Specified volume does not exist: {{name}}"'));
   assert.ok(dict.includes('"找不到要预览的文件：{{name}}": "Preview file not found: {{name}}"'));

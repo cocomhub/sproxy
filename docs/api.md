@@ -92,7 +92,7 @@ BuildAt: 2026-06-01T12:00:00Z
   `volume` 显式指定目标卷（优先于 `localStorage`，多卷环境无需先手动选卷；深链不覆盖用户保存偏好；
   手动切卷会把 `volume` 写入 URL 与 `localStorage`；不存在的卷在 `/api/volumes` 加载后回落并提示）；
   `q` 回填搜索词并过滤；`preview` 在列表加载完成后自动打开该文件预览（同视图键只自动一次，文件缺失
-  toast 提示）。无 `volume` 的旧链接保持原 localStorage/单卷自动选择行为。
+  toast 提示）；页面内点击文件预览时也会自动写回 `preview=`，关闭预览时移除并保留目录/显式卷/搜索词。无 `volume` 的旧链接保持原 localStorage/单卷自动选择行为。
 - **对照与下线**：功能对照见 `docs/designs/webui-parity-matrix.md`，旧页 e2e 的等价映射见
   `docs/designs/webui-e2e-migration-map.md`；旧页静态资源与用例已随 v2 切换完成删除
   （2026-12-17，见 `docs/designs/webui-v2-cutover-readiness.md`）。

@@ -78,14 +78,10 @@ func TestV2_FilesURLVolumeAndPreviewDeepLink(t *testing.T) {
 		t.Fatalf("Route download: %v", err)
 	}
 
-	// 先让浏览器有旧偏好 alpha，再打开显式 volume=beta 的深链。
-	if _, err := page.Goto(baseURL + "/ui/v2/"); err != nil {
-		t.Fatalf("打开壳层: %v", err)
+	// 用 AddInitScript 预置旧偏好 alpha，再直接打开显式 volume=beta 的深链（避免初始页异步请求干扰断言）。
+	if err := page.AddInitScript(playwright.Script{Content: playwright.String(`try { localStorage.setItem('sproxy_v2_volume', 'alpha'); } catch (e) {}`)}); err != nil {
+		t.Fatalf("AddInitScript 设置 localStorage 偏好: %v", err)
 	}
-	if _, err := page.Evaluate(`() => { try { localStorage.setItem('sproxy_v2_volume', 'alpha'); } catch (e) {} }`, nil); err != nil {
-		t.Fatalf("写 localStorage 偏好: %v", err)
-	}
-	fileReqVolumes = nil
 	if _, err := page.Goto(baseURL + "/ui/v2/#/files/sub%2Fdir?volume=beta"); err != nil {
 		t.Fatalf("打开卷深链: %v", err)
 	}
@@ -155,10 +151,40 @@ func TestV2_FilesURLVolumeAndPreviewDeepLink(t *testing.T) {
 		t.Fatalf("预览标题应为 beta-video.txt（实际 %v）: %v", m, werr)
 	}
 
-	// 手动切卷：关闭预览 → 选 alpha ⇒ URL 写入 volume=alpha，列表加载 alpha 文件。
+	// 手动切卷前验证：关闭预览会自动移除 preview，但保留显式 volume。
 	if err := page.Locator("#v2-pv-close").Click(); err != nil {
 		t.Fatalf("关闭预览: %v", err)
 	}
+	if werr := waitEval(page, `() => {
+		const h = location.hash;
+		return h.indexOf('volume=beta') >= 0 && h.indexOf('preview=') < 0 &&
+			!!document.getElementById('v2-preview').hidden;
+	}`); werr != nil {
+		m, _ := page.Evaluate(`() => ({ hash: location.hash, hidden: document.getElementById('v2-preview').hidden })`, nil)
+		t.Fatalf("关闭预览后应移除 preview 并保留 volume=beta（实际 %v）: %v", m, werr)
+	}
+
+	// 页面内点击文件预览：URL 自动同步 preview=，再次关闭时移除。
+	if err := page.Locator(`#v2-file-body tr[data-name="beta-video.txt"] a`).Click(); err != nil {
+		t.Fatalf("点击文件预览: %v", err)
+	}
+	if werr := waitEval(page, `() => {
+		const h = location.hash;
+		return h.indexOf('volume=beta') >= 0 && h.indexOf('preview=beta-video.txt') >= 0 &&
+			!document.getElementById('v2-preview').hidden;
+	}`); werr != nil {
+		m, _ := page.Evaluate(`() => ({ hash: location.hash, hidden: document.getElementById('v2-preview').hidden })`, nil)
+		t.Fatalf("点击预览后 URL 应带 preview=beta-video.txt（实际 %v）: %v", m, werr)
+	}
+	if err := page.Locator("#v2-pv-close").Click(); err != nil {
+		t.Fatalf("再次关闭预览: %v", err)
+	}
+	if werr := waitEval(page, `() => location.hash.indexOf('preview=') < 0 && location.hash.indexOf('volume=beta') >= 0`); werr != nil {
+		m, _ := page.Evaluate(`() => location.hash`, nil)
+		t.Fatalf("再次关闭后应移除 preview（实际 %v）: %v", m, werr)
+	}
+
+	// 手动切卷：关闭预览 → 选 alpha ⇒ URL 写入 volume=alpha，列表加载 alpha 文件。
 	if _, err := page.Locator("#v2-volume").SelectOption(playwright.SelectOptionValues{Values: playwright.StringSlice("alpha")}); err != nil {
 		t.Fatalf("切卷 alpha: %v", err)
 	}

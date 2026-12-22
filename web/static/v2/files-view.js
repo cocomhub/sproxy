@@ -177,6 +177,12 @@
     try { history.replaceState(null, '', hashForSubdir(state.subdir, state.query)); } catch (e) { /* file:// */ }
   }
 
+  /** syncPreviewHash 把当前预览文件写回/移出 hash `preview=`（保留目录/显式卷/搜索词）。 */
+  function syncPreviewHash(name) {
+    if (String(window.location.hash || '').indexOf('#/files') !== 0) { return; }
+    try { history.replaceState(null, '', hashForSubdir(state.subdir, state.query, name || '')); } catch (e) { /* file:// */ }
+  }
+
   /** applyQueryFromHash 深链/刷新/回退时把 hash 里的搜索词同步到状态与输入框。 */
   function applyQueryFromHash() {
     var q = queryFromHash();
@@ -1227,6 +1233,7 @@
     state: state,
     subdir: function () { return state.subdir; },
     subdirFromHash: subdirFromHash,
+    syncPreviewHash: syncPreviewHash,
     volume: function () { return state.volume; },
     search: function () { return state.query; },
     selected: function () { return Object.keys(state.selected); },
