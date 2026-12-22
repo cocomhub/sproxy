@@ -229,6 +229,8 @@
     showFloatClose(true);
     focusInto();
     state.mode = 'file';
+    // 预览打开即同步 `preview=` 到 URL（复制地址栏即得直达链接；保留目录/显式卷/搜索词）。
+    if (view() && typeof view().syncPreviewHash === 'function') { view().syncPreviewHash(name); }
     syncSteps();
 
 
@@ -328,6 +330,11 @@
     showFloatClose(false);
     resetStage();
     exitModal(overlay);
+    // 关闭文件预览时移除 `preview=`（仍停留在文件页且保留目录/显式卷/搜索词）。
+    if (state.mode === 'file' && String(window.location.hash || '').indexOf('#/files') === 0 &&
+        view() && typeof view().syncPreviewHash === 'function') {
+      view().syncPreviewHash('');
+    }
   }
 
   function toastStart(name) {
