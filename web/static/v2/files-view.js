@@ -95,7 +95,14 @@
     // booted：是否已完成首屏加载（用于区分「首次恢复」与「用户显式导航」）。
     booted: false,
     // crumbKey / crumbsOpen：深层路径面包屑的「当前路径」与「是否已展开中间段」。
-    crumbKey: null, crumbsOpen: false
+    crumbKey: null, crumbsOpen: false,
+    // explicitVolume：当前卷是否必须写进 URL（深链 `?volume=` / 用户手动选卷）；
+    // 无显式卷的旧链接保持既有行为（localStorage/单卷自动选择，hash 不带 volume）。
+    explicitVolume: false,
+    // knownVolumes：`/api/volumes` 返回的卷名（用于校验 URL 指定卷是否真实存在）。
+    knownVolumes: [],
+    // previewOpenedKey：已经按 URL `?preview=` 打开过的视图键，防止刷新/轮询重复弹预览。
+    previewOpenedKey: ''
   };
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
@@ -117,11 +124,22 @@
   }
 
   function subdirFromHash() {
-    // 先剥掉 `?q=…`：`#/files/<dir>?q=x` 的目录段不能被查询串污染（搜索词已入 URL）。
+    // 先剥掉 `?…`：`#/files/<dir>?q=x&volume=v&preview=f` 的目录段不能被查询串污染。
     var raw = String(window.location.hash || '').replace(/^#\/?/, '').split('?')[0];
     var parts = raw.split('/');
     if (parts[0] !== 'files') { return ''; }
     try { return decodeURIComponent(parts.slice(1).join('/')); } catch (e) { return ''; }
+  }
+
+  /** hash 查询参数统一解析（`#/files[/<dir>]?volume=&q=&preview=`）；缺失/非法返回空串。 */
+  function hashParam(name) {
+    var h = String(window.location.hash || '');
+    var i = h.indexOf('?');
+    if (i < 0) { return ''; }
+    var qs = h.slice(i + 1);
+    var m = new RegExp('(?:^|&)' + name + '=([^&]*)').exec(qs);
+    if (!m) { return ''; }
+    try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (e) { return ''; }
   }
 
   /**
@@ -131,17 +149,27 @@
    * 而任务表、事项表早已把 q/status/page 写进 hash。同一族功能两种行为，会让人以为搜索没生效。
    */
   function queryFromHash() {
-    var h = String(window.location.hash || '');
-    var i = h.indexOf('?');
-    if (i < 0) { return ''; }
-    var m = /(?:^|&)q=([^&]*)/.exec(h.slice(i + 1));
-    if (!m) { return ''; }
-    try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (e) { return ''; }
+    return hashParam('q');
   }
 
-  function hashForSubdir(subdir, q) {
+  /** volumeFromHash 读深链 `?volume=<卷名>`：显式指定卷优先于 localStorage/单卷选择。 */
+  function volumeFromHash() {
+    return hashParam('volume').trim();
+  }
+
+  /** previewFromHash 读深链 `?preview=<文件名>`：列表加载完成后自动打开该文件预览。 */
+  function previewFromHash() {
+    return hashParam('preview').trim();
+  }
+
+  function hashForSubdir(subdir, q, preview) {
     var h = subdir ? '#/files/' + encodeURIComponent(subdir) : '#/files';
-    return q ? h + '?q=' + encodeURIComponent(q) : h;
+    var params = [];
+    // 显式卷才进 URL：旧的无 volume 链接行为不变（测试/旧书签零回归）。
+    if (state.explicitVolume && state.volume) { params.push('volume=' + encodeURIComponent(state.volume)); }
+    if (q) { params.push('q=' + encodeURIComponent(q)); }
+    if (preview) { params.push('preview=' + encodeURIComponent(preview)); }
+    return params.length ? h + '?' + params.join('&') : h;
   }
 
   /** syncSearchHash 把当前搜索词写进 hash（`replaceState`；与任务表/事项表同一口径）。 */
@@ -158,6 +186,97 @@
     if (s && s.value !== q) { s.value = q; }
     var c = el('v2-search-clear');
     if (c) { c.hidden = !q; }
+  }
+
+  function savedVolumeValue() {
+    try { return localStorage.getItem(VOL_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  function rememberVolume(v) {
+    try {
+      if (v) { localStorage.setItem(VOL_KEY, v); } else { localStorage.removeItem(VOL_KEY); }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  function syncVolumeSelect() {
+    var sel = el('v2-volume');
+    if (sel && sel.value !== state.volume) { sel.value = state.volume; }
+  }
+
+  function toastTemplate(kind, tpl, params) {
+    if (typeof window === 'undefined' || !window.v2toast) { return; }
+    var I = window.v2i18n;
+    window.v2toast(kind, (I && I.tp) ? I.tp(tpl, params) : tpl);
+  }
+
+  /**
+   * applyHashVolume 把 `?volume=<卷>` 应用到当前状态（最高优先级，不依赖 localStorage）。
+   *
+   * - 显式 volume：选定该卷并保持 `explicitVolume=true`（后续目录/搜索链接继续携带）；
+   * - URL 不再带 volume 时回到 localStorage 偏好（旧链接行为不变）；
+   * - 已加载卷列表时，不存在的显式卷回落并移除 URL 参数（不把错卷发到 `/api/files`）。
+   */
+  function applyHashVolume() {
+    var hv = volumeFromHash();
+    if (hv) {
+      if (state.knownVolumes.length && state.knownVolumes.indexOf(hv) < 0) {
+        var fallback = savedVolumeValue();
+        if (state.knownVolumes.indexOf(fallback) < 0) { fallback = ''; }
+        state.volume = fallback;
+        state.explicitVolume = false;
+        state.selected = Object.create(null);
+        syncVolumeSelect();
+        syncUploadGate();
+        syncVolumeChrome();
+        toastTemplate('warn', '指定的卷不存在：{{name}}', { name: hv });
+        try { history.replaceState(null, '', hashForSubdir(subdirFromHash(), queryFromHash(), previewFromHash())); } catch (e) { /* file:// */ }
+        return;
+      }
+      if (!state.explicitVolume || state.volume !== hv) {
+        state.volume = hv;
+        state.explicitVolume = true;
+        state.selected = Object.create(null);
+        syncVolumeSelect();
+        syncUploadGate();
+        syncVolumeChrome();
+      }
+      return;
+    }
+    if (state.explicitVolume) {
+      state.explicitVolume = false;
+      var sv = savedVolumeValue();
+      if (state.knownVolumes.length && sv && state.knownVolumes.indexOf(sv) < 0) { sv = ''; }
+      if (state.volume !== sv) {
+        state.volume = sv;
+        state.selected = Object.create(null);
+        syncVolumeSelect();
+        syncUploadGate();
+        syncVolumeChrome();
+      }
+    }
+  }
+
+  /**
+   * maybeOpenPreviewFromHash 根据 `?preview=<文件名>` 在列表数据就绪后自动打开预览。
+   * 同一视图键只自动打开一次（关掉预览后点刷新/轮询重载不会反复弹）；文件缺失提示一次。
+   */
+  function maybeOpenPreviewFromHash() {
+    var want = previewFromHash();
+    if (!want) { state.previewOpenedKey = ''; return; }
+    var key = state.volume + '|' + state.subdir + '|' + want;
+    if (state.previewOpenedKey === key) { return; }
+    var file = null;
+    for (var i = 0; i < state.files.length; i += 1) {
+      if (state.files[i] && !state.files[i].isDir && state.files[i].name === want) { file = state.files[i]; break; }
+    }
+    if (!file) {
+      if (state.hasMore) { return; }
+      state.previewOpenedKey = key;
+      toastTemplate('warn', '找不到要预览的文件：{{name}}', { name: want });
+      return;
+    }
+    state.previewOpenedKey = key;
+    if (window.v2preview) { window.v2preview.open(want); }
   }
 
   // lastStateKind：最近一次 setState 的 kind。空态（'empty'）的文案与「上传 / 新建目录」出路按钮
@@ -632,6 +751,8 @@
     var d0 = (typeof window !== 'undefined') ? window.v2dom : null;
     var keepFocus = (d0 && d0.captureRowFocus) ? d0.captureRowFocus(el('v2-file-body'), 'data-name') : null;
     var subdir = subdirFromHash();
+    // URL 显式卷优先（深链/回退/手动改 hash）；之后再应用搜索词。
+    applyHashVolume();
     // 搜索词优先取 hash（深链/刷新/回退），并把「hash → 输入框」同步一次（见 queryFromHash）。
     applyQueryFromHash();
     // 「按卷记忆子目录」只用于**恢复**：首次打开、切卷。
@@ -718,6 +839,8 @@
         // 空态（含两个出路按钮的可见性）统一走 applyEmptyState()：它也由 loadVolumes() 在卷
         // 异步到达后重算一次，避免两处判据漂移（见 applyEmptyState 注释）。
         applyEmptyState();
+        // 深链 `?preview=<文件名>`：列表就绪后自动打开预览（同一视图键只自动一次）。
+        maybeOpenPreviewFromHash();
       })
       .catch(function (err) {
         if (tok.stale()) { return; }
@@ -852,19 +975,43 @@
         o.value = v.name; o.textContent = v.name;
         sel.appendChild(o);
       });
+      state.knownVolumes = vols.filter(function (v) { return v && v.name; }).map(function (v) { return v.name; });
       var prevVolume = state.volume;
-      try { state.volume = localStorage.getItem(VOL_KEY) || ''; } catch (e) { state.volume = ''; }
-      // 已保存卷可能已被删除/改名 ⇒ 不得把不存在的卷名继续当当前卷（否则上传/列表
-      // 都会指向无效目标）；回落聚合视图，单卷部署由下方单卷自选兜底。
-      if (state.volume && !vols.some(function (v) { return v && v.name === state.volume; })) {
+      var hashVol = volumeFromHash();
+      var invalidHashVol = '';
+      if (hashVol) {
+        if (state.knownVolumes.indexOf(hashVol) >= 0) {
+          // URL 显式指定卷：优先于 localStorage；深链打开不覆盖用户本地保存偏好。
+          state.volume = hashVol;
+          state.explicitVolume = true;
+        } else {
+          invalidHashVol = hashVol;
+          state.explicitVolume = false;
+          state.volume = '';
+        }
+      } else {
+        state.explicitVolume = false;
         state.volume = '';
-        try { localStorage.removeItem(VOL_KEY); } catch (e) { /* 忽略 */ }
       }
-      // 只有一个卷时「全部卷」与它等价 ⇒ 自动选中它，避免单卷部署（最常见）无法上传。
-      // 多卷才是真聚合视图（上传目标不可预期 ⇒ 禁用，由用户显式选卷）。
-      if (!state.volume && vols.length === 1) {
-        state.volume = vols[0].name;
-        try { localStorage.setItem(VOL_KEY, state.volume); } catch (e) { /* 忽略 */ }
+      if (!state.explicitVolume) {
+        var stored = savedVolumeValue();
+        // 已保存卷可能已被删除/改名 ⇒ 不得把不存在的卷名继续当当前卷（否则上传/列表
+        // 都会指向无效目标）；回落聚合视图，单卷部署由下方单卷自选兜底。
+        if (stored && state.knownVolumes.indexOf(stored) < 0) {
+          stored = '';
+          rememberVolume('');
+        }
+        state.volume = stored;
+        // 只有一个卷时「全部卷」与它等价 ⇒ 自动选中它，避免单卷部署（最常见）无法上传。
+        // 多卷才是真聚合视图（上传目标不可预期 ⇒ 禁用，由用户显式选卷）。
+        if (!state.volume && vols.length === 1) {
+          state.volume = vols[0].name;
+          rememberVolume(state.volume);
+        }
+      }
+      if (invalidHashVol) {
+        toastTemplate('warn', '指定的卷不存在：{{name}}', { name: invalidHashVol });
+        try { history.replaceState(null, '', hashForSubdir(subdirFromHash(), state.query, previewFromHash())); } catch (e) { /* file:// */ }
       }
       sel.value = state.volume;
       syncUploadGate();
@@ -913,6 +1060,12 @@
   }
 
   function init() {
+    // 深链 `?volume=` 在首个 load() 前就生效（不让首屏先用错卷/聚合请求再重载一次）。
+    var initialHashVolume = volumeFromHash();
+    if (initialHashVolume) {
+      state.volume = initialHashVolume;
+      state.explicitVolume = true;
+    }
     // 语言切换后重算表头 aria-label/title（它们是**动态文案**，applyAttrs 只处理静态 data-i18n-*）。
     if (typeof window !== 'undefined') { window.addEventListener('v2:lang', renderSortMarks); }
     // 面包屑的「全部卷」与折叠按钮文案随语言变 ⇒ 切语言必须重渲染（否则停在旧语言，
@@ -964,15 +1117,17 @@
     if (vol) {
       vol.addEventListener('change', function () {
         state.volume = vol.value;
+        // 用户手动选卷 ⇒ 把卷写进 URL（自包含链接）+ 本地偏好；选「全部卷」则不带 volume。
+        state.explicitVolume = !!state.volume;
         // 切卷 = 换视图：选中项已不可见，必须清空（否则批量操作会作用到另一张卷的文件）。
         state.selected = Object.create(null);
-        try { localStorage.setItem(VOL_KEY, state.volume); } catch (e) { /* 忽略 */ }
+        rememberVolume(state.volume);
         syncUploadGate();
         syncVolumeChrome();
         // 切卷：跳回该卷上次目录（root 时清 hash 子路径）。
         window.__v2volSwitch = true;
         var target = subdirForVolume(state.volume);
-        try { history.replaceState(null, '', target ? '#/files/' + encodeURIComponent(target) : '#/files'); } catch (e) { /* 忽略 */ }
+        try { history.replaceState(null, '', hashForSubdir(target)); } catch (e) { /* 忽略 */ }
         load();
       });
     }

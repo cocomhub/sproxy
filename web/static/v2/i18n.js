@@ -858,6 +858,8 @@
     "卷名已被占用": "Volume name is already taken",
     "用户卷已存在": "User volume already exists",
     "卷不存在": "Volume does not exist",
+    "指定的卷不存在：{{name}}": "Specified volume does not exist: {{name}}",
+    "找不到要预览的文件：{{name}}": "Preview file not found: {{name}}",
     "操作失败": "Operation failed",
     "路径不能包含 . 或 ..": "Path must not contain . or ..",
     "名称不能是 . 或 ..": "Name must not be . or ..",

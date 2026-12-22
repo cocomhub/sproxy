@@ -17,12 +17,14 @@ test('解析：目录段必须**先剥掉** ?q=，否则查询串会污染子目
   const fn = src.slice(src.indexOf('function subdirFromHash()'), src.indexOf('function queryFromHash()'));
   assert.match(fn, /\.split\('\?'\)\[0\]/, 'subdirFromHash 必须先剥 query');
   assert.match(src, /function queryFromHash\(\)/);
-  assert.match(src, /\/\(\?:\^\|&\)q=\(\[\^&\]\*\)\/\.exec\(h\.slice\(i \+ 1\)\)/, 'q 解析要按参数边界匹配');
+  assert.match(src, /function hashParam\(name\)/, 'hash 参数统一解析');
+  assert.match(src, /new RegExp\('\(\?:\^\|&\)' \+ name \+ '=\(\[\^&\]\*\)'\)/, 'q/volume/preview 按参数边界解析');
 });
 
 test('构造：hashForSubdir 支持可选 q（无 q 时不带 ?）', () => {
-  assert.match(src, /function hashForSubdir\(subdir, q\)/);
-  assert.match(src, /return q \? h \+ '\?q=' \+ encodeURIComponent\(q\) : h;/);
+  assert.match(src, /function hashForSubdir\(subdir, q, preview\)/);
+  assert.match(src, /if \(state\.explicitVolume && state\.volume\)/);
+  assert.match(src, /return params\.length \? h \+ '\?' \+ params\.join\('&'\) : h;/);
 });
 
 test('写入：搜索动作必须写 hash（replaceState，与任务表同口径）', () => {
@@ -35,6 +37,6 @@ test('写入：搜索动作必须写 hash（replaceState，与任务表同口径
 test('读取：load() 必须把 hash 里的 q 同步回状态与输入框', () => {
   assert.match(src, /function applyQueryFromHash\(\)/);
   assert.match(src, /if \(s && s\.value !== q\) \{ s\.value = q; \}/);
-  const loadSeg = src.slice(src.indexOf('function load(reset)'), src.indexOf('function load(reset)') + 500);
+  const loadSeg = src.slice(src.indexOf('function load(reset)'), src.indexOf('var path = listPath();'));
   assert.match(loadSeg, /applyQueryFromHash\(\);/, 'load 必须先应用 hash 里的 q');
 });
