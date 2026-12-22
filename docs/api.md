@@ -84,9 +84,15 @@ BuildAt: 2026-06-01T12:00:00Z
 - **前端分层**：`shared/`（格式化/凭据等纯逻辑，唯一来源）← `v2/`（视图与壳层）；新增 JS 必须登记
   `make web-test`（门禁 R10）。
 - **能力覆盖**：文件（列表/卷过滤+按卷记忆目录/搜索/上传含指定卷与断点续传/预览/检查器含 Meta 编辑、
-  版本、分享）、回收站、传输（云端任务含筛选排序分页深链与 TSV 导入导出、任务组、同步任务含载体列）、
+  版本、分享；文件页深链 `#/files[/<dir>]?volume=<卷>&q=<搜索词>&preview=<文件名>` 支持 URL 显式指定卷与
+  自动打开预览）、回收站、传输（云端任务含筛选排序分页深链与 TSV 导入导出、任务组、同步任务含载体列）、
   控制台 11 个分区（概览/任务/事项/审计/配置/通知/巡检/接入/卷/Mesh/Hub）、连接设置（AK 校验、TOTP
   登录与注册含二维码、隧道开关）、键盘（⌘K / g 前缀 / j k x / ? / 密度）。
+- **文件页深链**：`/ui/v2/#/files[/<dir>][?volume=<卷>&q=<搜索词>&preview=<文件名>]`。
+  `volume` 显式指定目标卷（优先于 `localStorage`，多卷环境无需先手动选卷；深链不覆盖用户保存偏好；
+  手动切卷会把 `volume` 写入 URL 与 `localStorage`；不存在的卷在 `/api/volumes` 加载后回落并提示）；
+  `q` 回填搜索词并过滤；`preview` 在列表加载完成后自动打开该文件预览（同视图键只自动一次，文件缺失
+  toast 提示）。无 `volume` 的旧链接保持原 localStorage/单卷自动选择行为。
 - **对照与下线**：功能对照见 `docs/designs/webui-parity-matrix.md`，旧页 e2e 的等价映射见
   `docs/designs/webui-e2e-migration-map.md`；旧页静态资源与用例已随 v2 切换完成删除
   （2026-12-17，见 `docs/designs/webui-v2-cutover-readiness.md`）。
