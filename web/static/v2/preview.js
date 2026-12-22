@@ -229,8 +229,10 @@
     showFloatClose(true);
     focusInto();
     state.mode = 'file';
-    // 预览打开即同步 `preview=` 到 URL（复制地址栏即得直达链接；保留目录/显式卷/搜索词）。
+    // 预览打开即同步 `preview=` 到 URL（复制地址栏/预览内「复制链接」即得直达链接）。
     if (view() && typeof view().syncPreviewHash === 'function') { view().syncPreviewHash(name); }
+    var copyBtn = el('v2-pv-copy');
+    if (copyBtn) { copyBtn.hidden = false; }
     syncSteps();
 
 
@@ -288,6 +290,8 @@
     focusInto();
     // 云任务产物不在文件列表里 ⇒ 没有可切换的相邻文件。
     state.mode = 'cloud_task';
+    var cloudCopyBtn = el('v2-pv-copy');
+    if (cloudCopyBtn) { cloudCopyBtn.hidden = true; }
     syncSteps();
 
     var img = el('v2-pv-img'), video = el('v2-pv-video'), text = el('v2-pv-text'), msg = el('v2-pv-msg');
@@ -341,6 +345,17 @@
     if (window.v2toast) { window.v2toast('ok', '已开始下载 ' + (name || '')); }
   }
 
+  /** copyCurrentLink 复制当前预览的直达 URL（仅在文件预览模式；含显式卷与 preview）。 */
+  function copyCurrentLink() {
+    if (state.mode !== 'file') { return; }
+    var url = (typeof window !== 'undefined' && window.location) ? String(window.location.href || '') : '';
+    if (window.v2copy && typeof window.v2copy.text === 'function') {
+      window.v2copy.text(url, { okMsg: '链接已复制' });
+      return;
+    }
+    if (window.v2toast) { window.v2toast('warn', '当前环境不支持复制链接'); }
+  }
+
   function download(name) {
     var file = view() ? view().file(name) : null;
     if (!file) { return Promise.resolve(); }
@@ -375,6 +390,8 @@
       var guardedDownload = window.v2inflight ? window.v2inflight.guard(dl, doDownload) : doDownload;
       dl.addEventListener('click', guardedDownload);
     }
+    var cp = el('v2-pv-copy');
+    if (cp) { cp.addEventListener('click', copyCurrentLink); }
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { close(); return; }
       // ←/→ 切换同目录的相邻**文件**（跳过目录）——看图/看视频时不必退出重进。

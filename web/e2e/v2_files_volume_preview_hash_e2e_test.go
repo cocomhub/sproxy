@@ -77,7 +77,6 @@ func TestV2_FilesURLVolumeAndPreviewDeepLink(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route download: %v", err)
 	}
-
 	// 用 AddInitScript 预置旧偏好 alpha，再直接打开显式 volume=beta 的深链（避免初始页异步请求干扰断言）。
 	if err := page.AddInitScript(playwright.Script{Content: playwright.String(`try { localStorage.setItem('sproxy_v2_volume', 'alpha'); } catch (e) {}`)}); err != nil {
 		t.Fatalf("AddInitScript 设置 localStorage 偏好: %v", err)
@@ -142,13 +141,37 @@ func TestV2_FilesURLVolumeAndPreviewDeepLink(t *testing.T) {
 	if werr := waitEval(page, `() => {
 		const t = document.getElementById('v2-pv-title');
 		const ov = document.getElementById('v2-preview');
-		return !!ov && !ov.hidden && !!t && t.textContent === 'beta-video.txt';
+		return !!ov && !ov.hidden && !!t && t.textContent === 'beta-video.txt' &&
+			!document.getElementById('v2-pv-copy').hidden;
 	}`); werr != nil {
 		m, _ := page.Evaluate(`() => ({
 			hidden: (document.getElementById('v2-preview') || {}).hidden,
-			title: (document.getElementById('v2-pv-title') || {}).textContent
+			title: (document.getElementById('v2-pv-title') || {}).textContent,
+			copyHidden: (document.getElementById('v2-pv-copy') || {}).hidden
 		})`, nil)
-		t.Fatalf("预览标题应为 beta-video.txt（实际 %v）: %v", m, werr)
+		t.Fatalf("预览标题应为 beta-video.txt 且显示复制链接（实际 %v）: %v", m, werr)
+	}
+	// 点击预览内「复制链接」：先桩住剪贴板，应复制当前完整 URL（含 volume + preview）。
+	if _, err := page.Evaluate(`() => {
+		window.__copied = [];
+		Object.defineProperty(navigator, 'clipboard', {
+			configurable: true,
+			value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } }
+		});
+	}`, nil); err != nil {
+		t.Fatalf("装剪贴板桩: %v", err)
+	}
+	if err := page.Locator("#v2-pv-copy").Click(); err != nil {
+		t.Fatalf("点击复制链接: %v", err)
+	}
+	if werr := waitEval(page, `() => {
+		const list = window.__copied || [];
+		const h = location.href;
+		return list.length > 0 && list[list.length - 1] === h &&
+			h.indexOf('volume=beta') >= 0 && h.indexOf('preview=beta-video.txt') >= 0;
+	}`); werr != nil {
+		m, _ := page.Evaluate(`() => ({ copied: window.__copied, href: location.href })`, nil)
+		t.Fatalf("复制链接应写入当前带 volume/preview 的 URL（实际 %v）: %v", m, werr)
 	}
 
 	// 手动切卷前验证：关闭预览会自动移除 preview，但保留显式 volume。

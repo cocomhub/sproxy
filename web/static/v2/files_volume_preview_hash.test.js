@@ -72,6 +72,21 @@ test('点击/关闭预览时同步 URL 的 preview 参数（保留目录/显式�
   assert.match(closeSeg, /state\.mode === 'file'/, '云任务预览不得改写文件页 hash');
 });
 
+test('预览内复制链接按钮（仅文件模式）已接入 v2copy 且翻译词条齐全', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /id="v2-pv-copy"[^>]*hidden>复制链接</);
+  const pv = fs.readFileSync(path.join(__dirname, 'preview.js'), 'utf8');
+  assert.match(pv, /function copyCurrentLink\(\)/);
+  assert.match(pv, /window\.v2copy\.text\(url, \{ okMsg: '链接已复制' \}\)/);
+  const openSeg = pv.slice(pv.indexOf('function open(name)'), pv.indexOf('function openCloudTask'));
+  assert.match(openSeg, /copyBtn\.hidden = false/);
+  const cloudSeg = pv.slice(pv.indexOf('function openCloudTask'), pv.indexOf('function close()'));
+  assert.match(cloudSeg, /cloudCopyBtn\.hidden = true/);
+  assert.match(pv, /cp\.addEventListener\('click', copyCurrentLink\)/);
+  assert.ok(dict.includes('"复制链接": "Copy link"'));
+  assert.ok(dict.includes('"当前环境不支持复制链接": "Copying links is not supported in this environment"'));
+});
+
 test('新增 toast 文案已登记 i18n 词典', () => {
   assert.ok(dict.includes('"指定的卷不存在：{{name}}": "Specified volume does not exist: {{name}}"'));
   assert.ok(dict.includes('"找不到要预览的文件：{{name}}": "Preview file not found: {{name}}"'));
