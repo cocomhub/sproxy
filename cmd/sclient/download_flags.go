@@ -117,11 +117,6 @@ func validateSkipExistingCombos(cmd *cobra.Command, recursive bool) error {
 		return fmt.Errorf("--skip-existing 不能与 --decrypt 同用：跳过判据比较的是远端密文大小，" +
 			"而本地落盘是明文，条件永不成立")
 	}
-	// 清单下载逐条都要额外一次远端 `Stat` 才能拿到大小（条目可能很多）⇒ 暂不支持，明确拒绝。
-	if flagString(cmd, flagDownloadManifest) != "" {
-		return fmt.Errorf("--skip-existing 不支持 --%s（清单没有大小信息，逐条探测代价高）；"+
-			"请用 `download -r --skip-existing` 或先删除本地文件", flagDownloadManifest)
-	}
 	// 区间下载只取片段，而跳过判据是「本地 == 远端**整文件**大小」：
 	// - 恰好相等 ⇒ 跳过（用户拿不到区间）；
 	// - 不相等 ⇒ 区间结果覆盖成本地片段（用户丢掉原文件），且下次判据错乱。

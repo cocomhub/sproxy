@@ -34,6 +34,9 @@ import (
 type downloadManifestEntry struct {
 	Remote string `json:"remote"`
 	Local  string `json:"local"`
+	// Size 是可选的远端文件大小（>0 时生效）：带 size 才能让 `--skip-existing` 免额外 Stat。
+	// 来源：`sclient list --json` 的 `size` 字段可直接填进来。
+	Size int64 `json:"size,omitempty"`
 	// line 是来源行号（仅诊断用，不参与 JSON）。
 	line int
 }
@@ -49,8 +52,8 @@ func loadDownloadManifest(file string) ([]downloadManifestEntry, error) {
 		}
 		e.Remote = strings.TrimSpace(e.Remote)
 		e.Local = strings.TrimSpace(e.Local)
-		if e.Remote == "" {
-			return jsonlLineError("下载清单", line, "缺少 remote")
+		if lerr := validateManifestEntry(e); lerr != nil {
+			return jsonlLineError("下载清单", line, " "+lerr.Error())
 		}
 		// **清单可能来自外部工具**：`..` 段会让远端解析或本地落点跑出预期目录
 		// （服务端会拒远端穿越，但本地落点没有服务端兜底）⇒ 解析期直接拒绝并给出行号。
@@ -154,21 +157,39 @@ func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]l
 		if lerr != nil {
 			return nil, lerr
 		}
-		out = append(out, localTarget{remote: e.Remote, local: local, size: -1})
+		sz := e.Size
+		if sz <= 0 {
+			sz = -1 // 未知 ⇒ `--skip-existing` 不跳过（与 `-r` 同一判据）
+		}
+		out = append(out, localTarget{remote: e.Remote, local: local, size: sz})
 	}
 	return out, nil
 }
 
 // runManifestDownload 按清单并发下载（复用递归下载的并发/汇总实现）。
 func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader, entries []downloadManifestEntry,
-	manifestPath string, jobs int, withMeta bool, dec downloadDecryptor) error {
+	manifestPath string, opts downloadOpts) error {
 	curVol, _ := volumectx.From(cmd.Context())
 	items, terr := manifestTargets(entries, curVol)
 	if terr != nil {
 		return terr
 	}
-	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items,
-		downloadOpts{jobs: jobs, withMeta: withMeta, dec: dec})
+	// `--skip-existing` 的判据是远端大小 ⇒ 清单条目**必须带 size**（缺则拒绝并指路，
+	// 不做逐条 Stat：清单可能上百条，那正是当初拒绝该组合的理由）。
+	if opts.skipExisting {
+		missing := 0
+		for _, e := range entries {
+			if e.Size <= 0 {
+				missing++
+			}
+		}
+		if missing > 0 {
+			return fmt.Errorf("--skip-existing 需要清单每条带 `size`（%d/%d 条缺失）；"+
+				"请从 `sclient list --json` 补上 size 字段，或改用 `download -r --skip-existing`",
+				missing, len(entries))
+		}
+	}
+	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items, opts)
 	if derr != nil {
 		// 清单部分失败：已成功项的统计仍要可见（与 `-r` 同一 helper；`--json` 下并入错误对象）。
 		printPartialStats(cmd, ios, stats)
@@ -217,4 +238,15 @@ func dotDotSegment(p string) string {
 		}
 	}
 	return ""
+}
+
+// validateManifestEntry 校验单条清单的必填/取值范围（与行号无关的部分，便于单测与控复杂度）。
+func validateManifestEntry(e downloadManifestEntry) error {
+	if e.Remote == "" {
+		return fmt.Errorf("缺少 remote")
+	}
+	if e.Size < 0 {
+		return fmt.Errorf("size 不能为负数（%d）", e.Size)
+	}
+	return nil
 }

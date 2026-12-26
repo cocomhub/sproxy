@@ -49,7 +49,7 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 	cmd.Flags().Int("concurrency", 0, "下载并发数 (默认 4)")
 	cmd.Flags().String(flagDownloadManifest, "", "批量下载清单（JSONL：{\"remote\":\"...\",\"local\":\"...\"}；本地路径省略则取文件名）")
 	cmd.Flags().Bool(flagWithMeta, false, "下载后把服务端 meta 写成本地侧车 `<output>.spxmeta.json`")
-	cmd.Flags().Bool("skip-existing", false, "本地已存在且大小与远端一致时跳过（不重传、不覆盖）；支持单文件与 -r，清单/decrypt/区间不支持")
+	cmd.Flags().Bool("skip-existing", false, "本地已存在且大小与远端一致时跳过（不重传、不覆盖）；支持单文件、-r 与带 size 的 --manifest；decrypt/区间不支持")
 	cmd.Flags().Int64("offset", 0, "区间下载起点（字节；需配合 --length，优先于 --chunked）")
 	cmd.Flags().Int64("length", 0, "区间下载长度（字节；>0 启用区间模式，输出到文件或 stdout）")
 	return cmd
@@ -266,7 +266,9 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	// 清单模式（与 upload --meta-manifest 对称）：精确控制每条 remote→local。
 	// **必须在读取 args[0] 之前**——清单模式允许零位置参数（否则 panic: index out of range）。
 	if manifestEntries != nil {
-		return runManifestDownload(cmd, ios, svc, manifestEntries, manifestPathOf(cmd), jobsOf(cmd), withMetaOf(cmd), dec)
+		return runManifestDownload(cmd, ios, svc, manifestEntries, manifestPathOf(cmd), downloadOpts{
+			jobs: jobsOf(cmd), withMeta: withMetaOf(cmd), skipExisting: skipExistingOf(cmd), dec: dec,
+		})
 	}
 	filename, err := st.ResolveRemotePathOrErr(args[0])
 	if err != nil {

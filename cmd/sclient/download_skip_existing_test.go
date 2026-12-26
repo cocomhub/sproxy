@@ -87,12 +87,11 @@ func TestValidateDownloadFlagCombos_SkipExisting(t *testing.T) {
 		c.Flags().Bool(flagWithMeta, false, "")
 		return c
 	}
-	if err := validateDownloadFlagCombos(newCmd("")); err != nil {
-		t.Fatalf("单文件 + --skip-existing 现在应通过：%v", err)
-	}
-	err := validateDownloadFlagCombos(newCmd("list.jsonl"))
-	if err == nil || !strings.Contains(err.Error(), flagDownloadManifest) {
-		t.Fatalf("清单 + --skip-existing 应被拒绝并指路：%v", err)
+	// 单文件与清单现在都**通过校验**（清单是否可跳过由条目是否带 size 决定，在 runManifestDownload 里判）。
+	for _, m := range []string{"", "list.jsonl"} {
+		if err := validateDownloadFlagCombos(newCmd(m)); err != nil {
+			t.Fatalf("manifest=%q 应通过：%v", m, err)
+		}
 	}
 }
 
@@ -521,5 +520,25 @@ func TestLoadDownloadManifest_RejectsDotDot(t *testing.T) {
 	}
 	if _, err := loadDownloadManifest(ok); err != nil {
 		t.Fatalf("正常清单不应报错：%v", err)
+	}
+}
+
+// TestRunManifestDownload_SkipExistingNeedsSize 锁定「清单 + --skip-existing 必须每条带 size」：
+// 缺 size ⇒ 报错并指路（**不做逐条 Stat** —— 清单可能上百条，那正是当初拒绝该组合的理由）。
+func TestRunManifestDownload_SkipExistingNeedsSize(t *testing.T) {
+	t.Parallel()
+	f := &manifestFakeDownloader{}
+	entries := []downloadManifestEntry{
+		{Remote: "v/a.bin", Size: 4},
+		{Remote: "v/b.bin"}, // 缺 size
+	}
+	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
+	err := runManifestDownload(&cobra.Command{}, ios, f, entries, "m.jsonl",
+		downloadOpts{jobs: 1, skipExisting: true})
+	if err == nil || !strings.Contains(err.Error(), "size") {
+		t.Fatalf("缺 size 应报错并指路：%v", err)
+	}
+	if len(f.got) != 0 {
+		t.Fatalf("应在任何下载前失败：%d", len(f.got))
 	}
 }
