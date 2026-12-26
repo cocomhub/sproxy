@@ -20,6 +20,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 )
@@ -738,5 +740,20 @@ func TestEmptyRemoteDirError_DistinguishesFile(t *testing.T) {
 	err2 := emptyRemoteDirError(context.Background(), svc2, "nope")
 	if err2 == nil || !strings.Contains(err2.Error(), "空或不存在") {
 		t.Fatalf("404 应保持空/不存在文案：%v", err2)
+	}
+}
+
+// TestDownload_RecursiveRequiresOutputDir 锁定 `-r` 缺本地目录参数时的报错与指路
+// （旧：一路走到 `os.MkdirAll("")` ⇒ `创建本地目录 : mkdir : no such file or directory`）。
+func TestDownload_RecursiveRequiresOutputDir(t *testing.T) {
+	t.Parallel()
+	svc := client.NewFileClient("http://127.0.0.1:1")
+	factory := clientfactory.NewMock(svc, nil)
+	var out, errOut strings.Builder
+	cmd := NewCmdDownload(factory, cli.IOStreams{Out: &out, ErrOut: &errOut}, &state.State{})
+	cmd.SetArgs([]string{"-r", "v/a.bin"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "本地目录参数") {
+		t.Fatalf("应提示需要本地目录参数：%v", err)
 	}
 }

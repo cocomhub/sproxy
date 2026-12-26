@@ -293,8 +293,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	// 目录下载（2026-12-10）：远端路径是目录时必须显式 `-r/--recursive`；
 	// 语义与 upload 对称（默认只接受文件，避免误操作拉整棵树）。
 	if recursive, _ := cmd.Flags().GetBool("recursive"); recursive {
-		jobs, _ := cmd.Flags().GetInt("jobs")
-		return runRecursiveDownload(cmd, ios, svc, filename, outputPath, jobs, dec)
+		return dispatchRecursiveDownload(cmd, ios, svc, filename, outputPath, dec)
 	}
 
 	offset, length, rangeMode, rerr := prepareSingleDownload(cmd, outputPath)
@@ -955,4 +954,17 @@ func emptyRemoteDirError(ctx context.Context, svc *client.FileClient, remoteDir 
 		return fmt.Errorf("%s 是文件，不是目录：下载单文件请**去掉 -r**；下载目录请给目录路径", remoteDir)
 	}
 	return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
+}
+
+// dispatchRecursiveDownload 校验并启动 `-r` 目录下载。
+//
+// `-r` 是**目录到目录**：缺本地目录参数时旧代码一路走到 `os.MkdirAll("")`
+// ⇒ `创建本地目录 : mkdir : no such file or directory`（看不出要补参数）。
+func dispatchRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
+	filename, outputPath string, dec downloadDecryptor) error {
+	if outputPath == "" {
+		return fmt.Errorf("--recursive 需要本地目录参数：`sclient download -r <远端目录> <本地目录>`")
+	}
+	jobs, _ := cmd.Flags().GetInt("jobs")
+	return runRecursiveDownload(cmd, ios, svc, filename, outputPath, jobs, dec)
 }
