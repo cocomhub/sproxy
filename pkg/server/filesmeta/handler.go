@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -111,12 +112,25 @@ func (p Service) readMetaUpdate(w http.ResponseWriter, r *http.Request) (files.M
 		httpjson.Send(w, http.StatusBadRequest, map[string]string{"error": "mode 非法（merge|replace|delete）"})
 		return "", nil, false
 	}
-	extra := meta.TrimExtra(req.Extra)
+	extra := normalizeMetaUpdateExtra(req.Extra, mode)
 	if msg, ok := validateMetaExtra(extra, mode, maxExtra); !ok {
 		httpjson.Send(w, http.StatusBadRequest, map[string]string{"error": msg})
 		return "", nil, false
 	}
 	return mode, extra, true
+}
+
+// normalizeMetaUpdateExtra 归一请求 extra：
+//   - merge/replace 走 meta.TrimExtra（字符串去空白，空串键丢弃）；
+//   - delete 的**值被忽略**（客户端常以空串/占位值提交待删键）⇒ 只保留键集合，
+//     不能让 TrimExtra 把空串值的键丢掉（否则 400 且删不掉）。
+func normalizeMetaUpdateExtra(extra map[string]any, mode files.MetaUpdateMode) map[string]any {
+	if mode != files.MetaUpdateDelete {
+		return meta.TrimExtra(extra)
+	}
+	out := make(map[string]any, len(extra))
+	maps.Copy(out, extra)
+	return out
 }
 
 // validateMetaExtra 校验 extra 与模式的一致性；返回 (错误文案, 是否通过)。

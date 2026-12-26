@@ -625,7 +625,7 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
 
 - 查询参数：`filename`（必填，用户可见相对路径；支持卷 URI）
 - 响应：`{"success":true,"tags":["hot","red"]}`（`tags` 为空数组 = 未打标）
-- 只读，不改任何状态；`filename` 缺失 → 400，文件不存在 → 404
+- 只读，不改任何状态；`filename` 缺失 → 400；**文件不存在/未打标返回空数组 200**（仅校验路径合法性，不做存在性探测，避免外部卷刚上传未入索引时误报 404 —— 存在性请用 stat/list 判定）
 - 对应 `sclient tag show <file>`
 
 ### POST /api/tags
