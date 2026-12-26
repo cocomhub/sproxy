@@ -675,3 +675,35 @@ func TestRejectDirDownloadOutput(t *testing.T) {
 		t.Fatalf("空输出应放行：%v", err)
 	}
 }
+
+// TestRejectDirDownloadOutput_TrailingSlash 锁定「输出路径以 `/` 结尾」的单文件预检：
+// 即使目录还不存在，也不能当文件路径（真机：整文件下完后 rename 报 file exists，还顺手建空目录）。
+func TestRejectDirDownloadOutput_TrailingSlash(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, p := range []string{
+		filepath.Join(dir, "newdir") + "/",
+		filepath.Join(dir, "newdir") + string(filepath.Separator),
+	} {
+		err := rejectDirDownloadOutput(p)
+		if err == nil || !strings.Contains(err.Error(), "download -r") {
+			t.Fatalf("尾分隔符应报错并指路 -r：%q → %v", p, err)
+		}
+	}
+}
+
+// TestRunRecursiveDownload_OutputIsFile 锁定 `-r` 输出目录是已存在文件时**下载前**指路
+// （否则只得到 `mkdir <path>: not a directory`）。
+func TestRunRecursiveDownload_OutputIsFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	f := filepath.Join(dir, "afile")
+	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := runRecursiveDownload(&cobra.Command{}, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard},
+		nil, "series", f, 1, downloadDecryptor{})
+	if err == nil || !strings.Contains(err.Error(), "输出目录") {
+		t.Fatalf("输出是文件应报错指路：%v", err)
+	}
+}
