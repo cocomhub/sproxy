@@ -22,6 +22,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -41,16 +44,7 @@ type conditionalHandler struct {
 }
 
 func (h conditionalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Range") != "" {
-		// WebDAV 上游对 `bytes=-0` 会生成 206 空体 + 倒置 Content-Range；先归一化为越界起点，
-		// 交给上游 ServeContent 返回 416。
-		if hdr := r.Header.Get("Range"); hdr != "" {
-			if norm := httpx.NormalizeRangeHeaderForSize(hdr, 1<<63-1); norm != hdr {
-				r = r.Clone(r.Context())
-				r.Header.Set("Range", norm)
-			}
-		}
-	}
+	r = normalizeRangeRequest(r)
 	if isUnsafeMethod(r.Method) && hasPreconditions(r.Header) {
 		if err := h.checkPreconditions(r); err != nil {
 			http.Error(w, "412 前置条件不满足（If-Match / If-None-Match / If-Unmodified-Since）",
@@ -58,7 +52,79 @@ func (h conditionalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.Method == "MOVE" || r.Method == "COPY" {
+		h.serveMoveCopy(w, r)
+		return
+	}
 	h.next.ServeHTTP(w, r)
+}
+
+// normalizeRangeRequest 归一 GET/HEAD 的零长度后缀 Range（bytes=-0 → 不可满足 ⇒ 416）。
+func normalizeRangeRequest(r *http.Request) *http.Request {
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.Header.Get("Range") == "" {
+		return r
+	}
+	hdr := r.Header.Get("Range")
+	norm := httpx.NormalizeRangeHeaderForSize(hdr, 1<<63-1)
+	if norm == hdr {
+		return r
+	}
+	r = r.Clone(r.Context())
+	r.Header.Set("Range", norm)
+	return r
+}
+
+// serveMoveCopy 做 MOVE/COPY 预检并按需直接回包（404/409）。
+func (h conditionalHandler) serveMoveCopy(w http.ResponseWriter, r *http.Request) {
+	switch h.checkMoveCopy(r) {
+	case http.StatusNotFound:
+		http.Error(w, "404 源不存在", http.StatusNotFound)
+		return
+	case http.StatusConflict:
+		http.Error(w, "409 目标父集合不存在", http.StatusConflict)
+		return
+	}
+	h.next.ServeHTTP(w, r)
+}
+
+// checkMoveCopy 做 MOVE/COPY 的 RFC 4918 前置修正与校验（返回 0 表示继续）：
+//   - `Overwrite` 缺省 = T（RFC 4918 §9.8.4/§10.6；上游 x/net MOVE 把缺省当 false ⇒ 误 412）；
+//   - 源不存在 ⇒ 404（上游 moveFiles 把 Rename 错误一律 403，客户端无法区分）；
+//   - 目标父集合不存在 ⇒ 409（上游 MOVE 同样落 403）。
+func (h conditionalHandler) checkMoveCopy(r *http.Request) int {
+	if strings.TrimSpace(r.Header.Get("Overwrite")) == "" {
+		r.Header.Set("Overwrite", "T")
+	}
+	entry, err := h.fs.Stat(r.Context(), cleanRel(r.URL.Path))
+	if (err == nil && entry == nil) || os.IsNotExist(err) {
+		return http.StatusNotFound
+	}
+	if err != nil {
+		return 0 // 其它错误交上游按原语义处理
+	}
+	dest := strings.TrimSpace(r.Header.Get("Destination"))
+	if dest == "" {
+		return 0
+	}
+	u, perr := url.Parse(dest)
+	if perr != nil {
+		return 0
+	}
+	parent := path.Dir(cleanRel(u.Path))
+	if parent == "." || parent == "" || parent == "/" {
+		return 0
+	}
+	pe, perr := h.fs.Stat(r.Context(), parent)
+	if perr != nil {
+		if os.IsNotExist(perr) {
+			return http.StatusConflict
+		}
+		return 0
+	}
+	if pe == nil || !pe.IsDir {
+		return http.StatusConflict
+	}
+	return 0
 }
 
 // isUnsafeMethod 判断方法是否可能修改资源（条件请求只对这些方法有意义）。
