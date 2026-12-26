@@ -42,9 +42,9 @@ import (
 // 成功/失败/扫描中状态同步给 API（`GET /api/volumes/user` 的 state/reason），避免「记录
 // 存在但不可用」只在启动日志里出现（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
 type restoreObserver struct {
-	failed   func(name, reason string)
-	ok       func(name string)
-	scanning func(name string)
+	failed   func(owner, name, reason string)
+	ok       func(owner, name string)
+	scanning func(owner, name string)
 }
 
 // restoreUserVolumesAsync 同步扫描 store 并标记待恢复卷为 scanning，随后**后台**执行恢复。
@@ -67,10 +67,10 @@ func restoreUserVolumesAsync(ctx context.Context, auditSvc *audit.Service, set *
 		if _, exists := set.ByNameFor("", uv.Name); exists {
 			log.Info("用户卷已在配置中定义 ⇒ 跳过持久化记录的恢复（以配置为准，不重复注册）",
 				"volume", uv.Name, "owner", uv.Owner)
-			onOK(uv.Name)
+			onOK(uv.Owner, uv.Name)
 			continue
 		}
-		onScanning(uv.Name)
+		onScanning(uv.Owner, uv.Name)
 		pending = append(pending, uv)
 	}
 	if len(pending) == 0 {
@@ -94,8 +94,8 @@ type restoreRun struct {
 	set        *registry.Set
 	store      *uservolume.Store
 	log        *slog.Logger
-	markFailed func(name, reason string)
-	markOK     func(name string)
+	markFailed func(owner, name, reason string)
+	markOK     func(owner, name string)
 }
 
 // list 是该次恢复的循环主体。
@@ -190,7 +190,7 @@ func setVolumeReadyFor(set *registry.Set, owner, base string) bool {
 
 func restoreOneUserVolume(ctx context.Context, auditSvc *audit.Service, set *registry.Set,
 	store *uservolume.Store, log *slog.Logger, uv uservolume.Volume,
-	markFailed func(name, reason string), markOK func(name string)) bool {
+	markFailed func(owner, name, reason string), markOK func(owner, name string)) bool {
 	// 存量记录显式拒绝（决策④，2026-10-15）：`type: enclosure` 自 f97e9346a 起不是可写卷类型，
 	// 且**历史实现也从不持久化该 type**（翻译层只在内存改写 Type，store 恒存用户面原形态
 	// `wrapper 类型 + extra.target`；建卷 API 对该 type 在落盘前即失败）。故正常 store 不会出现
@@ -198,7 +198,7 @@ func restoreOneUserVolume(ctx context.Context, auditSvc *audit.Service, set *reg
 	if uv.Type == enclosure.TypeEnclosure {
 		log.Warn("用户卷恢复拒绝：type=enclosure 是内部装配机制，不是可持久化卷类型"+
 			"（请把该记录改写为 wrapper 类型 + extra.source）", "volume", uv.Name, "owner", uv.Owner)
-		markFailed(uv.Name, "type=enclosure 是内部装配机制，不是可持久化卷类型")
+		markFailed(uv.Owner, uv.Name, "type=enclosure 是内部装配机制，不是可持久化卷类型")
 		return false
 	}
 	// **幂等**（2026-12-04 真实数据）：同名卷若已由 config.yaml 注册，则持久化记录只作历史，
@@ -211,7 +211,7 @@ func restoreOneUserVolume(ctx context.Context, auditSvc *audit.Service, set *reg
 	if _, exists := set.ByNameFor("", uv.Name); exists {
 		log.Info("用户卷已在配置中定义 ⇒ 跳过持久化记录的恢复（以配置为准，不重复注册）",
 			"volume", uv.Name, "owner", uv.Owner)
-		markOK(uv.Name) // 配置已注册 ⇒ 对用户而言可用
+		markOK(uv.Owner, uv.Name) // 配置已注册 ⇒ 对用户而言可用
 		return true
 	}
 	base, _, nested := splitNestedUVTarget(uv)
@@ -230,17 +230,17 @@ func restoreOneUserVolume(ctx context.Context, auditSvc *audit.Service, set *reg
 		// 内包 CapacityFS），与本进程内建卷路径同源 ⇒ 重启前后额度口径一致。
 		if err := serverenclosure.AttachEnclosureVolume(volCtx, set, log, store.Root(), tv); err != nil {
 			log.Warn("用户卷恢复跳过（封装卷装配失败）", "volume", uv.Name, "owner", uv.Owner, "error", err)
-			markFailed(uv.Name, "封装卷装配失败："+err.Error())
+			markFailed(uv.Owner, uv.Name, "封装卷装配失败："+err.Error())
 			return false
 		}
 		log.Info("用户卷已恢复", "volume", uv.Name, "owner", uv.Owner, "type", uv.Type, "capacity", uv.Capacity, "enclosure", true)
-		markOK(uv.Name)
+		markOK(uv.Owner, uv.Name)
 		return true
 	}
 	be, bErr := registry.NewBackend(volCtx, v)
 	if bErr != nil {
 		log.Warn("用户卷恢复跳过（后端构造失败）", "volume", uv.Name, "owner", uv.Owner, "error", bErr)
-		markFailed(uv.Name, "后端构造失败："+bErr.Error())
+		markFailed(uv.Owner, uv.Name, "后端构造失败："+bErr.Error())
 		return false
 	}
 	// C2 卷级计数：包 CapacityFS。计数器是**唯一实现**（分片日志账本，建在**原始**卷 FS 上
@@ -263,11 +263,11 @@ func restoreOneUserVolume(ctx context.Context, auditSvc *audit.Service, set *reg
 	if aErr := set.AddExternalVolume(v, be); aErr != nil {
 		log.Warn("用户卷恢复跳过（注册失败）", "volume", uv.Name, "owner", uv.Owner, "error", aErr)
 		_ = be.Close()
-		markFailed(uv.Name, "注册失败："+aErr.Error())
+		markFailed(uv.Owner, uv.Name, "注册失败："+aErr.Error())
 		return false
 	}
 	log.Info("用户卷已恢复", "volume", uv.Name, "owner", uv.Owner, "type", uv.Type, "capacity", uv.Capacity, "enclosure", false)
-	markOK(uv.Name)
+	markOK(uv.Owner, uv.Name)
 	return true
 }
 
@@ -298,24 +298,24 @@ func splitNestedUVTarget(uv uservolume.Volume) (base, subdir string, ok bool) {
 }
 
 // bindRestoreObserver 把（可选的）观察者解包成 nil-safe 回调（拆出来以控制认知复杂度）。
-func bindRestoreObserver(obs []restoreObserver) (failed func(name, reason string), ok func(name string), scanning func(name string)) {
+func bindRestoreObserver(obs []restoreObserver) (failed func(owner, name, reason string), ok func(owner, name string), scanning func(owner, name string)) {
 	var raw restoreObserver
 	if len(obs) > 0 {
 		raw = obs[0]
 	}
-	failed = func(name, reason string) {
+	failed = func(owner, name, reason string) {
 		if raw.failed != nil {
-			raw.failed(name, reason)
+			raw.failed(owner, name, reason)
 		}
 	}
-	ok = func(name string) {
+	ok = func(owner, name string) {
 		if raw.ok != nil {
-			raw.ok(name)
+			raw.ok(owner, name)
 		}
 	}
-	scanning = func(name string) {
+	scanning = func(owner, name string) {
 		if raw.scanning != nil {
-			raw.scanning(name)
+			raw.scanning(owner, name)
 		}
 	}
 	return failed, ok, scanning

@@ -36,7 +36,7 @@ func (h *Handlers) wireUserVolumeSvc() {
 		func() *registry.Set { return h.volSet },
 		h.syncMgr,
 		func(v volume.Volume, owner string) (int64, bool) { return h.volumeUsage(v) },
-		func(name string) (string, bool) { return h.UserVolumeDisabledReason(name) },
+		func(owner, name string) (string, bool) { return h.UserVolumeDisabledReason(owner, name) },
 		func(ctx context.Context, owner, name string) { h.volumeSettings.ForgetFor(ctx, owner, name) },
 		h.logger,
 		func(ctx context.Context, evt uservolume.Record) {
@@ -46,6 +46,7 @@ func (h *Handlers) wireUserVolumeSvc() {
 			})
 		})
 	h.userVolumeSvc.SetVolumeStateProvider(h.UserVolumeRuntime.State)
+	h.userVolumeSvc.SetVolumeStateClearer(h.UserVolumeRuntime.Clear)
 	h.userVolumeSvc.SetAuditService(h.AuditService)
 }
 

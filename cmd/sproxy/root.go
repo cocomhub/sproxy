@@ -1841,9 +1841,8 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 		logger.With("component", "user_volumes"), restoreObserver{
 			scanning: h.UserVolumeRuntime.MarkScanning,
 			failed:   h.UserVolumeRuntime.MarkDisabled,
-			ok: func(name string) {
-				h.UserVolumeRuntime.ClearDisabled(name)
-				h.UserVolumeRuntime.ClearScanning(name)
+			ok: func(owner, name string) {
+				h.UserVolumeRuntime.Clear(owner, name)
 			},
 		})
 	if rErr != nil {

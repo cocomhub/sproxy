@@ -59,7 +59,7 @@ type ListResponse struct {
 
 // View 是用户卷的对外投影：持久化字段 + **运行时装配状态**。
 //
-// `state` ∈ {`active`, `disabled`}：`disabled` 表示记录存在但本次启动装配失败（原因见 `reason`）——
+// `state` ∈ {`active`, `scanning`, `disabled`}：`disabled` 表示记录存在但本次启动装配失败（原因见 `reason`）——
 // 只列记录会让运维以为卷可用（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
 type View struct {
 	Volume
@@ -344,6 +344,7 @@ func (s *Service) CreateNestedUserVolume(
 	// `target` 以登记密文容器前缀）——不登记会让本进程内该卷到重启前都不缓存；
 	// 失败分支已在上方还原 store，无需额外清理。
 	s.NoteCache(owner, v)
+	s.clearState(owner, req.Name)
 	s.RecordUserVolumeCreated(r.Context(), req)
 	sendJSON(w, map[string]bool{"success": true}, http.StatusOK)
 }
@@ -414,6 +415,7 @@ func (s *Service) CreatePlainUserVolume(
 		sendJSON(w, map[string]string{"error": "register failed: " + aerr.Error()}, http.StatusInternalServerError)
 		return
 	}
+	s.clearState(owner, req.Name)
 	s.RecordUserVolumeCreated(r.Context(), req)
 	sendJSON(w, map[string]bool{"success": true}, http.StatusOK)
 }
@@ -530,7 +532,7 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 	views := make([]View, 0, len(vols))
 	for _, v := range vols {
 		view := View{Volume: v}
-		view.State, view.Reason = s.volumeStateOf(v.Name)
+		view.State, view.Reason = s.volumeStateOf(owner, v.Name)
 		views = append(views, view)
 	}
 	sendJSON(w, ListResponse{Volumes: views}, http.StatusOK)
@@ -617,7 +619,7 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]string{"error": "卷不存在"}, http.StatusNotFound)
 		return
 	}
-	if st, _ := s.volumeStateOf(name); st == "scanning" {
+	if st, _ := s.volumeStateOf(owner, name); st == "scanning" {
 		sendJSON(w, map[string]string{"error": "卷正在扫描目录中，暂不可删除"}, http.StatusConflict)
 		return
 	}
@@ -661,6 +663,8 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]string{"error": err.Error()}, http.StatusInternalServerError)
 		return
 	}
+	// 删除成功 ⇒ 清掉该卷的运行时残留（disabled/scanning），避免同名重建继承旧状态。
+	s.clearState(owner, name)
 	// **不删容量计数文件**：卷删除仅移除元数据/句柄，远端已写入的字节仍在（本系统不删
 	// 远端内容）；保留 used 使同名重建时 Load 到旧占用（否则 delete+recreate 把上限变成
 	// 「每轮限额 × 轮数」，绕过「Σ占用 ≤ 卷限额」）。计数文件为安全保留，非泄漏。

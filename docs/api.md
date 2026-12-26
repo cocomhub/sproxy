@@ -2874,7 +2874,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 列出当前 owner 的用户自有卷（按认证过滤，只返回自己的）。
 
-每条带**运行时装配状态**：`state` ∈ {`active`, `scanning`, `disabled`}；`disabled` 表示记录存在但本次启动装配
+每条带**运行时装配状态**：`state` ∈ {`active`, `scanning`, `disabled`}（状态按 `(owner, 卷名)` 隔离；删除/重建成功会清除旧状态残留）；`disabled` 表示记录存在但本次启动装配
 失败，`reason` 给出原因（如源路径与其它封装卷冲突）；`scanning` 表示重启后的后台扫描恢复进行中
 （2026-12-27：远程加密卷首次/中断扫描不阻塞服务启动；扫描完成前数据面 fail-closed，HTTP 写/读请求不得访问该卷，
 完成后自动转 `active`，失败转 `disabled`）。

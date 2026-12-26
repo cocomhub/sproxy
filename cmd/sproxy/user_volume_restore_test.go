@@ -405,7 +405,7 @@ func TestRestoreUserVolumes_ReportsFailureToObserver(t *testing.T) {
 
 	var failed []string
 	err := restoreUserVolumes(set, store, discardLoggerMain(), restoreObserver{
-		failed: func(name, reason string) {
+		failed: func(owner, name, reason string) {
 			if reason == "" {
 				t.Fatalf("失败原因不得为空：%s", name)
 			}
