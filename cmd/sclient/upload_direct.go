@@ -134,7 +134,7 @@ func directUpload(ctx context.Context, svc *client.FileClient, backend, localPat
 	if err := completeDirectUpload(ctx, svc, backend, rel, fileSize, sha, st.ModTime(), metaExtra); err != nil {
 		return err
 	}
-	fmt.Fprintf(ios.Out, "直传完成: %s → %s/%s\\n", localPath, backend, rel)
+	fmt.Fprint(ios.Out, directUploadDoneLine(localPath, backend, rel))
 	return nil
 }
 
@@ -203,4 +203,9 @@ func directUploadAttempt(ctx context.Context, svc *client.FileClient, putClient 
 		return fmt.Errorf("直传失败 %d: %s", putResp.StatusCode, string(b)), true
 	}
 	return nil, false
+}
+
+// directUploadDoneLine 直传完成提示（换行必须是真实换行；旧代码写成转义串导致输出字面反斜杠 n）。
+func directUploadDoneLine(localPath, backend, rel string) string {
+	return fmt.Sprintf("直传完成: %s → %s/%s\n", localPath, backend, rel)
 }
