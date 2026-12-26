@@ -733,6 +733,95 @@ func TestLoadIndex_IgnoresBadScanCheckpoints(t *testing.T) {
 	}
 }
 
+// TestCheckpointIntervalAdaptive 锁检查点间隔默认自适应（避免大卷每 16 容器全量写放大）；
+// 测试注入 scanCheckpointEvery 优先不变。
+func TestCheckpointIntervalAdaptive(t *testing.T) {
+	t.Parallel()
+	fs := &SecretdataFS{}
+	if got := fs.checkpointInterval(0); got != defaultScanCheckpointEvery {
+		t.Fatalf("total0=%d，want %d", got, defaultScanCheckpointEvery)
+	}
+	if got := fs.checkpointInterval(128); got != defaultScanCheckpointEvery {
+		t.Fatalf("total128=%d，want %d", got, defaultScanCheckpointEvery)
+	}
+	if got := fs.checkpointInterval(1000); got != 125 {
+		t.Fatalf("total1000=%d，want 125", got)
+	}
+	fs.opts.scanCheckpointEvery = 3
+	if got := fs.checkpointInterval(1000); got != 3 {
+		t.Fatalf("注入间隔应优先，got %d", got)
+	}
+}
+
+// concurrentFileMetaFS 记录文件 meta OpenRead 的最大并发数（验证 Phase 3 批量并发）。
+type concurrentFileMetaFS struct {
+	syncpkg.FS
+	mu      sync.Mutex
+	active  int
+	maxOpen int
+	reached chan struct{}
+	once    sync.Once
+}
+
+func newConcurrentFileMetaFS(inner syncpkg.FS) *concurrentFileMetaFS {
+	return &concurrentFileMetaFS{FS: inner, reached: make(chan struct{})}
+}
+
+func (f *concurrentFileMetaFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
+	if shardseal.ClassifyName(path.Base(p)) == shardseal.KindFileMeta {
+		f.mu.Lock()
+		f.active++
+		if f.active > f.maxOpen {
+			f.maxOpen = f.active
+		}
+		if f.active >= 2 {
+			f.once.Do(func() { close(f.reached) })
+		}
+		f.mu.Unlock()
+		select {
+		case <-f.reached:
+		case <-time.After(150 * time.Millisecond):
+		}
+		rc, err := f.FS.OpenRead(ctx, p)
+		f.mu.Lock()
+		f.active--
+		f.mu.Unlock()
+		return rc, err
+	}
+	return f.FS.OpenRead(ctx, p)
+}
+
+func (f *concurrentFileMetaFS) maxConcurrent() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.maxOpen
+}
+
+// TestLoadIndex_FileMetasBatchConcurrent 锁 Phase 3 批内并发：多容器文件 meta 读取
+// 不再退化为单容器串行（错开 throttle 上界 maxContainerScanParallel）。
+func TestLoadIndex_FileMetasBatchConcurrent(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	opts := resumeTestOpts(filepath.Join(t.TempDir(), "vol.idx"), nil)
+	opts.TempDir = t.TempDir()
+	wrapped := newConcurrentFileMetaFS(syncpkg.NewLocalFS(backing, nil))
+	fs, err := NewFS(wrapped, opts)
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	t.Cleanup(func() {
+		if fs.snapshotRebuildStop != nil {
+			close(fs.snapshotRebuildStop)
+		}
+	})
+	if len(fs.index) < 4 {
+		t.Fatalf("索引条目=%d，期望 >=4", len(fs.index))
+	}
+	if wrapped.maxConcurrent() < 2 {
+		t.Fatalf("Phase 3 文件 meta 加载未并发（maxConcurrent=%d）", wrapped.maxConcurrent())
+	}
+}
+
 // ctxProbeFS 的 ListDir 仅在 ctx 取消时返回 ctx.Err；否则超时返回哨兵错误（证明 NewFS 未传 ctx）。
 type ctxProbeFS struct {
 	syncpkg.FS

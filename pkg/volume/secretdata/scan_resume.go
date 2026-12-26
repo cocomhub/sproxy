@@ -33,6 +33,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"sync"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -68,12 +69,20 @@ func (s *SecretdataFS) resumableScanEnabled() bool {
 	return !s.opts.scanResumeDisabled && s.partialScanPath() != "" && s.snapshotAllowed()
 }
 
-// scanCheckpointEvery 返回检查点容器间隔（测试可注更小值）。
-func (s *SecretdataFS) scanCheckpointEvery() int {
+// checkpointInterval 返回检查点容器间隔：测试注入 scanCheckpointEvery 优先；
+// 生产默认至少 16 且按总容器数自适应（约每 1/8 一次，最多 ~8 次全量检查点写出），
+// 避免大卷扫描时每 16 容器就序列化/加密/落盘整份快照造成 O(N²) 写放大。
+func (s *SecretdataFS) checkpointInterval(total int) int {
 	if s.opts.scanCheckpointEvery > 0 {
 		return s.opts.scanCheckpointEvery
 	}
-	return defaultScanCheckpointEvery
+	every := defaultScanCheckpointEvery
+	if total > 0 {
+		if adaptive := (total + 7) / 8; adaptive > every {
+			every = adaptive
+		}
+	}
+	return every
 }
 
 // scanJournalSave 记录扫描进度（失败只告警：审计/进度记录不阻断数据面扫描）。
@@ -218,7 +227,7 @@ func (s *SecretdataFS) loadDirMetasPhase(ctx context.Context, root []syncpkg.Ent
 // scanDirMetasResumable 按批次（每批 ≤ maxContainerScanParallel）并发扫描剩余容器的目录
 // meta，并周期性写 Phase 1 检查点（按容器顺序合并，保持重扫结果确定）。
 func (s *SecretdataFS) scanDirMetasResumable(ctx context.Context, containers []string, scans []dirScan, remaining []string) ([]dirScan, error) {
-	every := s.scanCheckpointEvery()
+	every := s.checkpointInterval(len(containers))
 	done := make([]string, 0, len(scans))
 	for _, sc := range scans {
 		done = append(done, sc.container)
@@ -299,26 +308,56 @@ func (s *SecretdataFS) loadFileMetasPhase(ctx context.Context, res []dirRes, con
 // loadFileMetasResumable 顺序逐容器加载文件 meta，按间隔写检查点并记录审计进度。
 // done 为已完成容器列表（续扫时来自检查点）；出错立即返回（保留最近检查点）。
 func (s *SecretdataFS) loadFileMetasResumable(ctx context.Context, res []dirRes, containers, done []string) error {
-	every := s.scanCheckpointEvery()
-	validTotal := 0
+	valid := make([]dirRes, 0, len(res))
 	for _, r := range res {
 		if r.ok {
-			validTotal++
+			valid = append(valid, r)
 		}
 	}
+	total := len(valid)
+	every := s.checkpointInterval(total)
 	processed := 0
-	for _, r := range res {
-		if !r.ok {
-			continue
-		}
-		if err := s.loadContainerFileMetasStrict(ctx, r.container, r.rel); err != nil {
+	since := 0
+	for start := 0; start < total; {
+		n := min(maxContainerScanParallel, total-start)
+		batch := valid[start : start+n]
+		if err := s.loadFileMetaBatch(ctx, batch); err != nil {
 			return err
 		}
-		done = append(done, r.container)
-		processed++
-		if processed%every == 0 && processed < validTotal {
+		for _, r := range batch {
+			done = append(done, r.container)
+		}
+		start += n
+		processed += n
+		since += n
+		if since >= every && processed < total {
 			s.writePartialScanCheckpoint(containers, done)
 			s.scanJournalSave(ctx, scanCheckpointPhaseFileMetas, len(done), len(containers))
+			since = 0
+		}
+	}
+	return nil
+}
+
+// loadFileMetaBatch 并发加载一批（≤ maxContainerScanParallel）容器的文件 meta；
+// 任一容器 strict 失败即返回（保留上个检查点）。
+func (s *SecretdataFS) loadFileMetaBatch(ctx context.Context, batch []dirRes) error {
+	if len(batch) == 1 {
+		return s.loadContainerFileMetasStrict(ctx, batch[0].container, batch[0].rel)
+	}
+	errs := make([]error, len(batch))
+	var wg sync.WaitGroup
+	for i, r := range batch {
+		wg.Add(1)
+		go func(i int, r dirRes) {
+			defer wg.Done()
+			errs[i] = s.loadContainerFileMetasStrict(ctx, r.container, r.rel)
+		}(i, r)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
 	return nil

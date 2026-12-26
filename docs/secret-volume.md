@@ -288,8 +288,10 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
   容器清单检查点（`phase=containers`）**，重启直接复用清单跳过 dirContainers 递归列举；
   **Phase 1 目录 meta 扫描按批推进并周期写 `phase=dir_metas` 检查点（`DirScans` + 已完成
   容器）**，重启跳过已完成容器；Phase 2 路径解析完成后改写为 `phase=file_metas` Partial
-  检查点（目录映射 + 已完成容器），文件 meta 阶段**按容器顺序**推进（确定性排序），每 16
-  容器（测试可注）刷新一次 Partial 检查点。中断/重启时 `loadIndex` 优先尝试完整快照 →
+  检查点（目录映射 + 已完成容器），文件 meta 阶段**按批并发**推进（每批 ≤
+  `maxContainerScanParallel=4` 并行容器，内部文件读取仍受 `scanMetaGate≤4`；确定性容器顺序），
+  检查点间隔默认取 `max(16, total/8)`（约 ≤8 次全量检查点写，避免大卷每 16 容器序列化/加密
+  落盘的 O(N²) 写放大；测试可注 `scanCheckpointEvery`）。中断/重启时 `loadIndex` 优先尝试完整快照 →
   容器清单检查点（跳 Phase 0）→ `dir_metas` 检查点（跳已完成 Phase 1）→ `file_metas` 检查点
   续扫；成功后写完整快照并删除 `.scan`。
 - **安全语义**：`Partial` 检查点**绝不作为可用索引直接服务**（完整快照路径显式拒绝）；续扫前
