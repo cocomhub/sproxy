@@ -5,12 +5,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -169,5 +171,133 @@ func TestRestoreUserVolumesAsync_FastVolumeNotBlockedBySlow(t *testing.T) {
 	case <-restore.done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("全部恢复完成后 done 应关闭")
+	}
+}
+
+// TestRestoreUserVolumesAsync_RetriesFailedVolume 锁启动恢复失败后的后台退避自动重试：
+// 首次构造失败 → failed 回调 + 卷未注册；后续重试成功 → 卷进卷集 + ok 回调。
+func TestRestoreUserVolumesAsync_RetriesFailedVolume(t *testing.T) {
+	t.Parallel()
+	const typ = "user-vol-restore-retry-flaky"
+	var attempts atomic.Int32
+	registry.RegisterBackend(typ, func(context.Context, volume.Volume) (registry.ExternalBackend, error) {
+		if attempts.Add(1) == 1 {
+			return nil, errors.New("injected transient startup failure")
+		}
+		return &fakeUVRestoreBackend{}, nil
+	})
+	t.Cleanup(func() { registry.UnregisterBackendForTest(typ) })
+	store := uservolume.New(t.TempDir())
+	if err := store.Create("alice", uservolume.Volume{Name: "flaky", Type: typ}); err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+	set := registry.NewSet([]volume.Volume{}, nil, map[string]registry.ExternalBackend{}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	var failedSeen, okSeen atomic.Int32
+	restore, err := restoreUserVolumesAsync(ctx, nil, set, store, discardLoggerMain(), restoreObserver{
+		retryBase: 5 * time.Millisecond,
+		retryMax:  10 * time.Millisecond,
+		failed: func(owner, name, reason string) {
+			if owner == "alice" && name == "flaky" {
+				failedSeen.Add(1)
+			}
+		},
+		ok: func(owner, name string) {
+			if owner == "alice" && name == "flaky" {
+				okSeen.Add(1)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("restoreUserVolumesAsync: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		restore.waitShutdown(discardLoggerMain())
+	})
+	select {
+	case <-restore.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("首次恢复未在期限内完成")
+	}
+	if failedSeen.Load() < 1 {
+		t.Fatal("首次失败应回调 failed")
+	}
+	testutil.WaitFor(t, 3*time.Second, func() bool { return set.External("flaky") != nil }, "后台重试未在期限内恢复卷（attempts=%d）", attempts.Load())
+	if attempts.Load() < 2 {
+		t.Fatalf("应至少重试一次（attempts=%d）", attempts.Load())
+	}
+	if okSeen.Load() < 1 {
+		t.Fatal("重试成功应回调 ok")
+	}
+}
+
+// TestRestoreUserVolumesAsync_StopsRetryWhenRecordDeleted 锁重试不自动复活已删除记录：
+// 首次失败后 store 删除卷，后续重试见记录不存在即退出，不再尝试构造。
+func TestRestoreUserVolumesAsync_StopsRetryWhenRecordDeleted(t *testing.T) {
+	t.Parallel()
+	const typ = "user-vol-restore-retry-deleted"
+	var attempts atomic.Int32
+	secondAttempt := make(chan struct{}, 1)
+	registry.RegisterBackend(typ, func(context.Context, volume.Volume) (registry.ExternalBackend, error) {
+		if attempts.Add(1) > 1 {
+			select {
+			case secondAttempt <- struct{}{}:
+			default:
+			}
+		}
+		return nil, errors.New("always fail")
+	})
+	t.Cleanup(func() { registry.UnregisterBackendForTest(typ) })
+	store := uservolume.New(t.TempDir())
+	if err := store.Create("alice", uservolume.Volume{Name: "gone", Type: typ}); err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+	set := registry.NewSet([]volume.Volume{}, nil, map[string]registry.ExternalBackend{}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	restore, err := restoreUserVolumesAsync(ctx, nil, set, store, discardLoggerMain(), restoreObserver{
+		retryBase: 40 * time.Millisecond,
+		retryMax:  80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("restoreUserVolumesAsync: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		restore.waitShutdown(discardLoggerMain())
+	})
+	select {
+	case <-restore.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("首次恢复未在期限内完成")
+	}
+	if err := store.Delete("alice", "gone"); err != nil {
+		t.Fatalf("store.Delete: %v", err)
+	}
+	select {
+	case <-secondAttempt:
+		t.Fatal("记录已删除后不得再重试构造")
+	case <-time.After(120 * time.Millisecond):
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("记录已删除后不得再重试构造（attempts=%d，期望 1）", got)
+	}
+	if set.External("gone") != nil {
+		t.Fatal("已删除记录不得被恢复注册")
+	}
+}
+
+func TestNextRestoreRetryDelay(t *testing.T) {
+	t.Parallel()
+	if got := nextRestoreRetryDelay(0, 30*time.Second, 10*time.Minute); got != 30*time.Second {
+		t.Fatalf("attempt0=%v，want 30s", got)
+	}
+	if got := nextRestoreRetryDelay(1, 30*time.Second, 10*time.Minute); got != 60*time.Second {
+		t.Fatalf("attempt1=%v，want 60s", got)
+	}
+	if got := nextRestoreRetryDelay(10, 30*time.Second, 10*time.Minute); got != 10*time.Minute {
+		t.Fatalf("封顶=%v，want 10m", got)
 	}
 }

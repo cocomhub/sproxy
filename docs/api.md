@@ -2879,7 +2879,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 每条带**运行时装配状态**：`state` ∈ {`active`, `scanning`, `disabled`}（状态按 `(owner, 卷名)` 隔离；删除/重建成功会清除旧状态残留）；`disabled` 表示记录存在但本次启动装配
 失败，`reason` 给出原因（如源路径与其它封装卷冲突）；`scanning` 表示重启后的后台扫描恢复进行中
 （2026-12-27：远程加密卷首次/中断扫描不阻塞服务启动；扫描完成前数据面 fail-closed，HTTP 写/读请求不得访问该卷，
-完成后自动转 `active`，失败转 `disabled`）。
+完成后自动转 `active`，失败先转 `disabled` 并在记录仍存在时后台退避重试（30s→10m，重试中回 `scanning`，
+成功后 `active`；记录被删除则停止不复活））。
 
 > 为什么必须有（2026-12-05 生产实测）：卷 `vault` 声明 `target: mydisk/s`，与 YAML 卷 `baidu` 争同一源目录
 > ⇒ 恢复流程只打一条启动 WARN 就跳过，而本端点仍把它列出来 ⇒ 运维看到「卷存在」却读不到数据，
