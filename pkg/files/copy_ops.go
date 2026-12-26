@@ -119,11 +119,21 @@ func (s *Service) copyFileCore(ctx context.Context, input CopyFileInput) (CopyFi
 		return res, cerr
 	}
 
+	// 跨卷同 rel 复制（换卷保留同名）：源卷持有同 rel 是预期状态，必须把源卷列入 AD-4
+	// 查重豁免；否则装配层显式卷路由（checkVolumeUniqueness）首拷即 409「同名文件已存在」。
+	// 仅跨卷且同 rel 时豁免（源=目标的复制本身语义即换卷副本）；跨路径复制仍正常查重。
+	exemptVol, auditAction := input.UniqueExemptVol, "copy"
+	if exemptVol != "" {
+		auditAction = "move" // MoveFile 显式传入豁免卷（唯一使用方）
+	}
+	if exemptVol == "" && srcVol != "" && dstVol != "" && srcVol != dstVol && fromRel == toRel {
+		exemptVol = srcVol
+	}
 	// 读源 → 统一写内核写目标（跨卷 / 本地同卷 / 卷不支持 blob 直拷）。
 	return s.copyViaKernel(ctx, owner, copyArgs{
 		from: from, to: to, fromRel: fromRel, toRel: toRel,
 		srcVol: srcVol, dstVol: dstVol, src: input.Src, root: root, force: input.Force,
-		uniqueExemptVol: input.UniqueExemptVol,
+		uniqueExemptVol: exemptVol, auditAction: auditAction,
 	})
 }
 
@@ -191,9 +201,11 @@ type copyArgs struct {
 	src            DownloadSource
 	root           *storage.Root
 	force          bool
-	// uniqueExemptVol 非空 = 跨卷移动（值为移动**源卷**）：唯一性查重豁免该卷 + 改用
-	// 「显式卷定卷（不查重）」写路径（查重由 moveUniqueConflict 按源卷豁免口径完成）。
+	// uniqueExemptVol 非空 = 跨卷移动/跨卷同 rel 复制（值为**源卷**）：唯一性查重豁免该卷 +
+	// 改用「显式卷定卷（不查重）」写路径（查重由 moveUniqueConflict 按源卷豁免口径完成）。
 	uniqueExemptVol string
+	// auditAction 是豁免路径写成功后的审计动作（move / copy；空 = copy）。
+	auditAction string
 }
 
 // removeExistingCopyTarget 在 force 覆盖前移除**已存在**的目标（不存在 ⇒ 直接返回 nil）。
@@ -456,7 +468,14 @@ func (s *Service) copyViaTargetForMove(ctx context.Context, owner string, a copy
 	if terr != nil {
 		return CopyFileResult{}, terr
 	}
-	s.rt.recordFileAudit(ctx, "move", a.from, auditResultSuccess, "to="+a.to+" volume="+tres.VolumeName)
+	action := a.auditAction
+	if action == "" {
+		action = "copy"
+	}
+	s.rt.recordFileAudit(ctx, action, a.from, auditResultSuccess, "to="+a.to+" volume="+tres.VolumeName)
+	if action == "copy" {
+		s.rt.publishFileEvent(EventUpload, owner, a.to, tres.Size)
+	}
 	return CopyFileResult{From: a.from, To: a.to, VolumeName: tres.VolumeName,
 		Checksum: tres.Checksum, Size: tres.Size}, nil
 }

@@ -57,6 +57,8 @@ type dirsEnv struct {
 	// 行为不变）。写面族用例在 newDirsEnv 后按需赋值并调用 rebuild() 生效。
 	locateOwnerFile func(owner, rel string) (FileLocation, bool)
 	routeUpload     func(ctx context.Context, owner, rel, explicitVol string, size int64, forceHomeVol string) (UploadRoute, error)
+	// routeTarget 可选：显式卷目标路由（不查重，与生产 RouteTarget 同义）；nil 回落 routeUpload。
+	routeTarget     func(ctx context.Context, owner, rel, volName string, size int64) (UploadRoute, error)
 	acquireFileLock func(owner, rel string) (func(), bool)
 	// versioningEnabled / versioningMaxVersions / versioningRetention 供覆盖写版本化分支
 	// （默认 false / 0 / 0，与迁移前装配层同缺省；Retention 0 = 不启用保留期清理）。
@@ -290,8 +292,11 @@ func (r testRuntime) Route(ctx context.Context, owner, rel, explicitVol string, 
 	return r.e.routeUpload(context.Background(), owner, rel, explicitVol, size, forceHomeVol)
 }
 
-// RouteTarget 显式卷（不查重）：回落 dirsEnv.routeUpload 的显式卷形态（替身 routeUploadDefault 不查重）。
+// RouteTarget 显式卷（不查重）：优先测试注入的 routeTarget；否则回落 routeUpload 的显式卷形态。
 func (r testRuntime) RouteTarget(ctx context.Context, owner, rel, volName string, size int64) (UploadRoute, error) {
+	if r.e.routeTarget != nil {
+		return r.e.routeTarget(ctx, owner, rel, volName, size)
+	}
 	return r.e.routeUpload(context.Background(), owner, rel, volName, size, "")
 }
 
