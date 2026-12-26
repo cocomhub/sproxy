@@ -1813,6 +1813,13 @@
     "。阶段可重叠，总耗时不等于各阶段相加。": ". Phases may overlap; total duration is not the sum of phases.",
     "搜索文件名或卷": "Search filename or volume",
     "上传记录列表": "Upload records list",
+    "已开始后台创建卷 {{name}}（正在扫描，完成后自动刷新）": "Started creating volume {{name}} in the background (scanning; refreshes when done)",
+    "正在扫描卷目录（完成后自动出现）": "Scanning volume contents (it will appear when done)",
+    "创建卷失败：": "Create volume failed: ",
+    "任务状态轮询超时（可稍后刷新页面查看结果）": "Task status polling timed out (reload later to see the result)",
+    "操作已完成": "Operation completed",
+    "卷正在扫描中，完成后可用": "Volume is scanning; it will be available when done",
+    "卷正在扫描中，暂不可删除": "Volume is scanning and cannot be deleted yet",
   };
 
   /**

@@ -58,4 +58,21 @@ func TestNilRegistry_NilSafe(t *testing.T) {
 	if r.Len() != 0 {
 		t.Fatalf("nil 容器 Len = %d，期望 0", r.Len())
 	}
+	if _, ok := r.Get("k"); ok {
+		t.Fatal("nil 容器 Get 应返回 ok=false")
+	}
+}
+
+// TestRegistryGet 只读查询：不存在/已创建（同实例）两种情况。
+func TestRegistryGet(t *testing.T) {
+	t.Parallel()
+	r := New()
+	if _, ok := r.Get("missing"); ok {
+		t.Fatal("未创建的 key 应返回 ok=false")
+	}
+	obj := r.GetOrCreate("k", func() any { return &struct{ n int }{} })
+	got, ok := r.Get("k")
+	if !ok || got != obj {
+		t.Fatalf("Get 应返回 GetOrCreate 的同一实例: ok=%v got=%v want=%v", ok, got, obj)
+	}
 }

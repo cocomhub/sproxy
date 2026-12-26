@@ -17,17 +17,44 @@ const console_ = fs.readFileSync(path.join(__dirname, 'volumes-console.js'), 'ut
 
 test('refresh.js：轮询语义（running=false 结束 + 上限 + 失败如实提示）', () => {
   assert.match(refresh, /\/api\/volumes\/refresh\/status\?volume=/);
+  assert.match(refresh, /\/api\/volumes\/user\/status\?name=/);
   assert.match(refresh, /if \(st && st\.running\) \{/);
-  assert.match(refresh, /if \(tries > MAX_POLLS\) \{ throw new Error\('刷新状态轮询超时/);
-  assert.match(refresh, /failed \? \('刷新失败：' \+ st\.error\)/);
+  assert.match(refresh, /if \(tries > MAX_POLLS\) \{ throw new Error\('任务状态轮询超时/);
+  assert.match(refresh, /failed \? \(failPrefix \+ st\.error\)/);
+  assert.match(refresh, /pollVolumeCreate: pollVolumeCreate/);
 });
 
-test('文件页与控制台都必须复用 v2refresh.poll（不得各写一份轮询）', () => {
+test('pollVolumeCreate 返回最终状态并按失败给 toast', async () => {
+  const prevWindow = global.window;
+  const toasts = [];
+  let urlSeen = '';
+  global.window = {
+    v2api: {
+      json: (method, url) => {
+        urlSeen = method + ' ' + url;
+        return Promise.resolve({ success: true, name: 'v1', running: false, error: 'boom' });
+      }
+    },
+    v2toast: (kind, msg) => { toasts.push([kind, msg]); }
+  };
+  try {
+    const st = await require('./refresh.js').pollVolumeCreate('v1');
+    assert.equal(urlSeen, 'GET /api/volumes/user/status?name=v1');
+    assert.equal(st.error, 'boom');
+    assert.deepEqual(toasts, [['bad', '创建卷失败：boom']]);
+  } finally {
+    global.window = prevWindow;
+  }
+});
+
+test('文件页与控制台都必须复用 v2refresh.poll/pollVolumeCreate（不得各写一份轮询）', () => {
   assert.match(filesView, /return R\.poll\(vol, doneMsg\)/);
   assert.match(console_, /return R\.poll\(name, body && body\.message\)/);
+  assert.match(console_, /R\.pollVolumeCreate\(name\)/);
   // 反向判据：两个视图都**不得**再自己打 status 端点。
   assert.ok(!filesView.includes("'/api/volumes/refresh/status?volume='"), '文件页不得自带轮询实现');
   assert.ok(!console_.includes("'/api/volumes/refresh/status?volume='"), '控制台不得自带轮询实现');
+  assert.ok(!console_.includes("'/api/volumes/user/status?name='"), '控制台不得自带创建状态轮询实现');
 });
 
 test('控制台单卷刷新走 async + busy；全部卷保持同步', () => {

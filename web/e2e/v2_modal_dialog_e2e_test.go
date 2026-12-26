@@ -204,7 +204,7 @@ func TestV2_CreateVolumeServerErrorStaysInDialog(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route backends: %v", err)
 	}
-	if err := page.Route("**/api/volumes/user", func(route playwright.Route) {
+	if err := page.Route("**/api/volumes/user*", func(route playwright.Route) {
 		if route.Request().Method() == "POST" {
 			_ = route.Fulfill(playwright.RouteFulfillOptions{
 				Status:  playwright.Int(http.StatusBadRequest),
@@ -315,7 +315,7 @@ func TestV2_DeleteOnTrashlessVolumeFallsBackWithConfirm(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route files: %v", err)
 	}
-	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user", "**/api/ui/prefs", "**/api/secrets*"} {
+	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user*", "**/api/ui/prefs", "**/api/secrets*"} {
 		if err := page.Route(pat, func(route playwright.Route) {
 			_ = route.Fulfill(playwright.RouteFulfillOptions{
 				Status: playwright.Int(http.StatusOK), Body: playwright.String(`{"volumes":[],"prefs":{},"secrets":[]}`),

@@ -57,6 +57,7 @@ localMux	POST /api/volumes/import	tunnel	pkg/server/routes.go:254
 localMux	POST /api/backup	tunnel	pkg/server/routes.go:257
 localMux	POST /api/volumes/user	tunnel	pkg/server/routes.go:259
 localMux	GET /api/volumes/user	tunnel	pkg/server/routes.go:260
+localMux	GET /api/volumes/user/status	tunnel	pkg/server/routes_files.go（用户卷异步创建状态：只读，隧道内已有同等权限的用户卷接口）
 localMux	GET /api/volumes/locate	tunnel	pkg/server/fileops/routes.go（显式卷定位候选，只读）
 localMux	DELETE /api/volumes/user	tunnel	pkg/server/routes.go:261
 localMux	GET /api/quota	tunnel	pkg/server/routes.go:263
@@ -158,6 +159,7 @@ srvMux	POST /api/volumes/import	user	pkg/server/routes.go:406
 srvMux	POST /api/backup	auth	pkg/server/routes.go:409
 srvMux	POST /api/volumes/user	user	pkg/server/routes.go:411
 srvMux	GET /api/volumes/user	reader	pkg/server/routes.go:412
+srvMux	GET /api/volumes/user/status	reader	pkg/server/routes_files.go（用户卷异步创建状态：与 GET /api/volumes/user 同为只读）
 srvMux	GET /api/volumes/locate	reader	pkg/server/fileops/routes.go（显式卷定位候选：只读探测 owner 可见卷）
 srvMux	GET /api/quota	reader	pkg/server/routes.go:414
 srvMux	DELETE /api/volumes/user	user	pkg/server/routes.go:415

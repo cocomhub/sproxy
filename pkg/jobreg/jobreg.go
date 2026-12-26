@@ -51,6 +51,20 @@ func (r *Registry) GetOrCreate(key string, mk func() any) any {
 	return j
 }
 
+// Get 只读查询 key 对应的作业（不存在返回 false）；不创建新作业。
+//
+// 用途：状态端点先判断「是否有进行中/已完成的作业」，而不是为了查询状态无所事事地
+// 在注册表里留下一个空作业对象。
+func (r *Registry) Get(key string) (any, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j, ok := r.jobs[key]
+	return j, ok
+}
+
 // Len 返回已登记的作业数（可观测/测试用）。
 func (r *Registry) Len() int {
 	if r == nil {

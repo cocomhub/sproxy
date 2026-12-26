@@ -15,6 +15,7 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/jobreg"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -31,6 +32,8 @@ type Service struct {
 	forgetSettings func(ctx context.Context, owner, name string)
 	logger         *slog.Logger
 	recordAudit    func(ctx context.Context, evt Record)
+	// createJobs 是后台建卷作业表（同 (owner,name) 单飞；零值可用）。
+	createJobs jobreg.Registry
 }
 
 // CacheSnapshot 是缓存卷状态的不透明快照句柄（具体类型由缓存实现决定；

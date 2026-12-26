@@ -28,7 +28,7 @@ func TestV2_CreateVolumeRejectsInvalidCapacity(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user"} {
+	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user*"} {
 		body := `{"volumes":[]}`
 		if err := page.Route(pat, func(route playwright.Route) {
 			_ = route.Fulfill(playwright.RouteFulfillOptions{
@@ -48,7 +48,7 @@ func TestV2_CreateVolumeRejectsInvalidCapacity(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route backends: %v", err)
 	}
-	if err := page.Route("**/api/volumes/user", func(route playwright.Route) {
+	if err := page.Route("**/api/volumes/user*", func(route playwright.Route) {
 		if route.Request().Method() == "POST" {
 			atomic.AddInt32(&posts, 1)
 		}
@@ -134,7 +134,7 @@ func TestV2_CreateVolumeTypesAndFieldsFromBackends(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route backends: %v", err)
 	}
-	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user", "**/api/ui/prefs", "**/api/stats", "**/api/secrets*"} {
+	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user*", "**/api/ui/prefs", "**/api/stats", "**/api/secrets*"} {
 		if err := page.Route(pat, func(route playwright.Route) {
 			if route.Request().Method() == "POST" {
 				atomic.AddInt32(&posts, 1)
