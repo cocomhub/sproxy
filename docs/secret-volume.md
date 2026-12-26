@@ -283,11 +283,12 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
   加载新增 `scanMetaGate`，并发不超过 `min(loadGate, maxContainerScanParallel=4)`（保留
   `loadGate` 的 scrypt 内存预算约束）。
 - **断点续扫（`.scan` 检查点）**：启用索引快照路径时（用户 secretdata 卷已**默认注入**
-  `index_snapshot_path`，含远程 target；本地 target 后端会清空），目录阶段完成后先写
-  `<snap>.scan`（`Partial=true, phase=file_metas`，与完整快照同加密/校验）；文件 meta 阶段
-  **按容器顺序**推进（确定性排序），每 16 容器（测试可注）刷新一次 Partial 检查点。中断/重启
-  时 `loadIndex` 优先尝试完整快照 → 再造 `Partial` 检查点续扫（应用已完成后条目、跳过已完成/
-  目录阶段），成功后写完整快照并删除 `.scan`。
+  `index_snapshot_path`，含远程 target；本地 target 后端会清空），**Phase 0 容器树列举完成后即写
+  容器清单检查点（`phase=containers`）**，重启直接复用清单跳过 dirContainers 递归列举；
+  目录 meta 阶段完成后改写为 `phase=file_metas` Partial 检查点（当期目录/映射 + 已完成容器），
+  文件 meta 阶段**按容器顺序**推进（确定性排序），每 16 容器（测试可注）刷新一次 Partial 检查点。
+  中断/重启时 `loadIndex` 优先尝试完整快照 → 容器清单检查点（跳 Phase 0）→ `phase=file_metas`
+  检查点续扫（应用已完成后条目、跳过已完成/目录阶段），成功后写完整快照并删除 `.scan`。
 - **安全语义**：`Partial` 检查点**绝不作为可用索引直接服务**（完整快照路径显式拒绝）；续扫前
   与完整快照走同一套校验（顶层容器集合 + 抽样 Stat；任一步失效即丢弃 `.scan` 回退全量扫描）；
   续扫模式下单个文件 meta 读取失败先做有限次退避重试（默认 3 次含首次，5s/20s 封顶，锁外退避），

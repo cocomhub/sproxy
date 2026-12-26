@@ -188,12 +188,10 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	if handled, herr := s.trySnapshotBeforeWalk(ctx, root, allowSnapshot); handled {
 		return herr
 	}
-	containers, cerr := s.dirContainers(ctx, root)
+	containers, cerr := s.loadContainersWithCheckpoint(ctx, root)
 	if cerr != nil {
-		return fmt.Errorf("secretdata: 扫描容器树失败（拒绝空视图挂载）: %w", cerr)
+		return cerr
 	}
-	// 确定性容器顺序：检查点续扫/测试均依赖可复现的扫描次序。
-	sort.Strings(containers)
 	if allowSnapshot && s.tryLoadIndexSnapshot(ctx, containers) {
 		s.sampleVerifySnapshot(ctx)
 		s.removePartialScan()
@@ -232,6 +230,25 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	}
 	s.finalizeScan(ctx, containers)
 	return nil
+}
+
+// loadContainersWithCheckpoint 获取有序容器清单：优先复用 Phase 0 `.scan` 检查点，
+// 否则递归列举并在完成后立即写容器清单检查点（重启可跳过深树列举）。
+func (s *SecretdataFS) loadContainersWithCheckpoint(ctx context.Context, root []syncpkg.Entry) ([]string, error) {
+	if containers, resumed := s.tryResumeContainers(ctx, root); resumed {
+		return containers, nil
+	}
+	containers, cerr := s.dirContainers(ctx, root)
+	if cerr != nil {
+		return nil, fmt.Errorf("secretdata: 扫描容器树失败（拒绝空视图挂载）: %w", cerr)
+	}
+	// 确定性容器顺序：检查点续扫/测试均依赖可复现的扫描次序。
+	sort.Strings(containers)
+	if s.resumableScanEnabled() {
+		s.writeScanContainersCheckpoint(containers)
+		s.scanJournalSave(ctx, scanCheckpointPhaseContainers, len(containers), len(containers))
+	}
+	return containers, nil
 }
 
 // trySnapshotBeforeWalk 在容器树列举前尝试两条快路径：完整快照命中（直接服务）或

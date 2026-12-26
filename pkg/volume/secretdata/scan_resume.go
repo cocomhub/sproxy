@@ -10,8 +10,10 @@ package secretdata
 // 重复下载/解密全部 meta。
 //
 // 方案（复用既有索引快照 + 审计 WAL，不新造持久化/恢复框架）：
-//   - 目录阶段（容器树 + 目录 meta + 路径解析）完成后，把目录状态写到
-//     `<IndexSnapshotPath>.scan`（Partial=true, Phase=file_metas）；
+//   - Phase 0（容器树列举）完成即写 `<IndexSnapshotPath>.scan`（Partial=true,
+//     ScanPhase=containers，仅含容器清单）⇒ 重启直接跳过 dirContainers 递归列举；
+//   - 目录阶段（容器树 + 目录 meta + 路径解析）完成后，把目录状态写到同一 `.scan`
+//     （Partial=true, Phase=file_metas）；
 //   - 文件 meta 阶段**按容器顺序**推进（降低跨容器并发突发；单容器内仍由 loadGate 限并发），
 //     每 `scanCheckpointEvery` 个容器刷新一次 Partial 检查点；同时通过审计作用域
 //     （ScanJournal）记录 done/total 进度；
@@ -29,9 +31,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"sort"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
+
+// scanCheckpointPhaseContainers 是容器树列举完成后的检查点阶段名（跳过 Phase 0 重启直接续扫）。
+const scanCheckpointPhaseContainers = "containers"
 
 // scanCheckpointPhaseFileMetas 是目录阶段完成后的检查点阶段名（文件 meta 扫描中）。
 const scanCheckpointPhaseFileMetas = "file_metas"
@@ -83,6 +89,40 @@ func (s *SecretdataFS) scanJournalDone(ctx context.Context) {
 	if err := j.MarkDone(ctx); err != nil {
 		slog.Warn("secretdata: 扫描完成提交记录写入失败（仅告警）", "error", err)
 	}
+}
+
+// writeScanContainersCheckpoint 在容器树列举完成后落 Phase 0 检查点（仅含容器清单）：
+// 重启后可直接跳过 dirContainers 递归列举（深树大量目录的主要远端成本）。
+func (s *SecretdataFS) writeScanContainersCheckpoint(containers []string) {
+	if !s.resumableScanEnabled() {
+		return
+	}
+	snap := s.buildIndexSnapshot(containers)
+	snap.Partial = true
+	snap.ScanPhase = scanCheckpointPhaseContainers
+	snap.DoneContainers = nil
+	s.writeSnapshotFile(s.partialScanPath(), snap, true)
+}
+
+// tryResumeContainers 尝试从 Phase 0 `.scan` 检查点恢复容器清单（跳过 dirContainers）：
+// 校验通过返回 (containers,true)；无此阶段检查点/失效 ⇒ (nil,false) 回退正常列举。
+func (s *SecretdataFS) tryResumeContainers(ctx context.Context, root []syncpkg.Entry) ([]string, bool) {
+	if !s.resumableScanEnabled() {
+		return nil, false
+	}
+	p := s.partialScanPath()
+	snap, ok := s.readIndexSnapshotFile(p)
+	if !ok || !snap.Partial || snap.ScanPhase != scanCheckpointPhaseContainers {
+		return nil, false
+	}
+	if !s.resumeCheckpointUsable(ctx, snap, root, p) {
+		return nil, false
+	}
+	containers := append([]string(nil), snap.Containers...)
+	sort.Strings(containers)
+	slog.Info("secretdata: 从容器清单检查点恢复（跳过容器树递归列举）", "path", p, "containers", len(containers))
+	s.scanJournalSave(ctx, scanCheckpointPhaseContainers, len(containers), len(containers))
+	return containers, true
 }
 
 // writePartialScanCheckpoint 把当前目录/索引状态写为 Partial 检查点（仅续扫用）。
@@ -152,7 +192,7 @@ func (s *SecretdataFS) loadFileMetasResumable(ctx context.Context, res []dirRes,
 		}
 		done = append(done, r.container)
 		processed++
-		if processed%every == 0 || processed == validTotal {
+		if processed%every == 0 && processed < validTotal {
 			s.writePartialScanCheckpoint(containers, done)
 			s.scanJournalSave(ctx, scanCheckpointPhaseFileMetas, len(done), len(containers))
 		}
