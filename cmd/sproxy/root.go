@@ -1852,9 +1852,9 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 		logger.Warn("用户卷恢复扫描失败（用户卷功能降级为不可用）", "error", rErr)
 	}
 	if restore != nil {
-		// 退出/装配失败时先 cancel 根 ctx（defer 顺序），teardown 再等后台恢复收敛（上限 30s），
+		// 退出/装配失败时先 cancel 根 ctx（defer 顺序），teardown 再等后台恢复/重试收敛（上限 30s），
 		// 避免关闭 Set/Handlers 与在途扫描竞态。
-		rt.addCleanup(func() { waitUserVolumeRestoreDone(restore.done, logger) })
+		rt.addCleanup(func() { restore.waitShutdown(logger) })
 	}
 	return uvStore, restore
 }
