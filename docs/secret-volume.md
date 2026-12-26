@@ -309,7 +309,7 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
   显示「扫描中…」且暂不可用/不可删），后台按有界并发（`restoreMaxParallel=4`）按依赖分轮恢复；
   扫描完成才 `AddExternalVolume`（数据面 fail-closed）并转 `active`；失败转 `disabled+原因`。运行时状态键为
   `(owner, 卷名)`（不同 owner 同名卷状态互不影响），删除/重建成功清除旧状态残留。**初始恢复失败的卷**
-  在记录仍存在时进入后台退避自动重试（30s 起倍增封顶 10m；重试前转 `scanning`、成功后 `active`；
+  在记录仍存在时**立即**进入后台退避自动重试（不等待其它慢卷初始扫描完成；30s 起倍增封顶 10m；重试前转 `scanning`、成功后 `active`；
   每轮与注册前后都复核 store 记录，已删除记录不复活）。每卷完成门经
   `syncmgr.ManagerOptions.RecoverGate(owner, volume)` 按卷唤醒已持久化同步任务（`kind=volume` 等
   对应卷；direct/mesh 任务不等待），避免一个慢扫描卷阻塞健康卷的任务恢复。退出/装配失败时先
