@@ -51,8 +51,19 @@ var _ webdav.FileSystem = (*webdavFS)(nil)
 // 故此处先 Stat 存在性——已存在返回 os.ErrExist（webdav handler 非 NotExist 错误 → 405）。
 func (w *webdavFS) Mkdir(ctx context.Context, name string, _ os.FileMode) error {
 	rel := cleanRel(name)
+	// RFC 4918 MKCOL：父集合不存在 ⇒ 409（上游 handler 把 os.ErrNotExist 映射为 409）。
+	// sync.FS.MakeDir 是 MkdirAll（递归建父），不先校验父目录会静默创建多级。
+	if parent := path.Dir(rel); parent != "." && parent != "" {
+		pe, perr := w.fs.Stat(ctx, parent)
+		if perr != nil && !os.IsNotExist(perr) {
+			return perr
+		}
+		if pe == nil || !pe.IsDir {
+			return os.ErrNotExist
+		}
+	}
 	entry, err := w.fs.Stat(ctx, rel)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if entry != nil {
@@ -61,9 +72,46 @@ func (w *webdavFS) Mkdir(ctx context.Context, name string, _ os.FileMode) error 
 	return w.fs.MakeDir(ctx, rel)
 }
 
-// RemoveAll 删除文件/目录树（sync.FS.Delete）。
+// RemoveAll 删除文件/目录树。DELETE 集合按 RFC 4918 是 Depth: infinity（递归）：
+// sync.FS.Delete 只删单条（目录非空会失败 → 上游映射 405），故先递归删子项再删自身。
 func (w *webdavFS) RemoveAll(ctx context.Context, name string) error {
-	return w.fs.Delete(ctx, cleanRel(name))
+	rel := cleanRel(name)
+	if rel == "" {
+		return os.ErrInvalid // 根由挂载层保护
+	}
+	entry, err := w.fs.Stat(ctx, rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if entry == nil {
+		return nil
+	}
+	if entry.IsDir {
+		if derr := w.removeDirChildren(ctx, rel); derr != nil {
+			return derr
+		}
+	}
+	return w.fs.Delete(ctx, rel)
+}
+
+// removeDirChildren 递归删除目录的所有子项。
+func (w *webdavFS) removeDirChildren(ctx context.Context, rel string) error {
+	children, err := w.fs.ListDir(ctx, rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, child := range children {
+		if cerr := w.RemoveAll(ctx, path.Join(rel, child.Name)); cerr != nil {
+			return cerr
+		}
+	}
+	return nil
 }
 
 // Rename 重命名/移动（sync.FS.Rename）。
