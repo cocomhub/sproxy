@@ -79,10 +79,12 @@ func restoreGateKey(owner, name string) string {
 // userVolumeRestore 是后台用户卷恢复的句柄：done 在全部卷处理完后关闭；
 // gate(owner, name) 返回该卷单独的完成通道（非待恢复卷 ⇒ nil，不等待）。
 type userVolumeRestore struct {
-	done     <-chan struct{}
-	gates    map[string]*restoreGate
-	retryWG  sync.WaitGroup
-	retrySem chan struct{}
+	done         <-chan struct{}
+	gates        map[string]*restoreGate
+	retryWG      sync.WaitGroup
+	retrySem     chan struct{}
+	retryMu      sync.Mutex
+	retryStarted map[string]struct{}
 }
 
 // wait 返回某 (owner, 卷名) 的恢复完成通道（nil = 无需等待）。
@@ -94,6 +96,29 @@ func (r *userVolumeRestore) wait(owner, name string) <-chan struct{} {
 		return g.ch
 	}
 	return nil
+}
+
+// scheduleRetry 为首次失败的卷启动唯一后台重试循环（同卷只启动一次；
+// 由初始恢复回调即时触发，不等待其它慢卷初始扫描完成）。
+func (r *userVolumeRestore) scheduleRetry(ctx context.Context, run *restoreRun,
+	owner, name string, base, max time.Duration) {
+	if r == nil || run == nil {
+		return
+	}
+	key := restoreGateKey(owner, name)
+	r.retryMu.Lock()
+	if r.retryStarted == nil {
+		r.retryStarted = make(map[string]struct{})
+	}
+	if _, exists := r.retryStarted[key]; exists {
+		r.retryMu.Unlock()
+		return
+	}
+	r.retryStarted[key] = struct{}{}
+	r.retryMu.Unlock()
+	r.retryWG.Go(func() {
+		run.retryOne(ctx, owner, name, base, max, r.retrySem)
+	})
 }
 
 // waitShutdown 等待初始恢复与后台重试循环退出（上限 30s；先 cancel 根 ctx，再调用）。
@@ -196,11 +221,23 @@ func restoreUserVolumesAsync(ctx context.Context, auditSvc *audit.Service, set *
 			}
 		}()
 		started := time.Now()
-		run := newRestoreRun(auditSvc, set, store, log, onFailed, onOK, onScanning, gates)
+		run := &restoreRun{auditSvc: auditSvc, set: set, store: store, log: log, markScanning: onScanning}
+		closeGate := func(owner, name string) {
+			if g := gates[restoreGateKey(owner, name)]; g != nil {
+				g.close()
+			}
+		}
+		run.markFailed = func(owner, name, reason string) {
+			onFailed(owner, name, reason)
+			closeGate(owner, name)
+			res.scheduleRetry(ctx, run, owner, name, retryBase, retryMax)
+		}
+		run.markOK = func(owner, name string) {
+			onOK(owner, name)
+			closeGate(owner, name)
+		}
 		n := run.list(ctx, pending)
 		log.Info("用户卷后台恢复完成", "volumes", n, "pending", len(pending), "elapsed", time.Since(started).String())
-		// 失败/跳过但记录仍存在且未注册的卷：启动后台退避重试（永不自动复活已删除记录）。
-		spawnRestoreRetries(ctx, res, run, pending, retryBase, retryMax)
 	}()
 	return res, nil
 }
@@ -224,49 +261,6 @@ func prepareRestorePending(uvs []uservolume.Volume, set *registry.Set, log *slog
 	return pending
 }
 
-// newRestoreRun 组装一次性恢复上下文（完成门关闭回调用闭包捕获 gates）。
-func newRestoreRun(auditSvc *audit.Service, set *registry.Set, store *uservolume.Store, log *slog.Logger,
-	onFailed func(owner, name, reason string), onOK func(owner, name string), onScanning func(owner, name string),
-	gates map[string]*restoreGate) *restoreRun {
-	closeGate := func(owner, name string) {
-		if g := gates[restoreGateKey(owner, name)]; g != nil {
-			g.close()
-		}
-	}
-	return &restoreRun{
-		auditSvc: auditSvc, set: set, store: store, log: log, markScanning: onScanning,
-		markFailed: func(owner, name, reason string) {
-			onFailed(owner, name, reason)
-			closeGate(owner, name)
-		},
-		markOK: func(owner, name string) {
-			onOK(owner, name)
-			closeGate(owner, name)
-		},
-	}
-}
-
-// spawnRestoreRetries 为初始失败但记录仍存在的卷启动后台退避重试（受 retrySem 限并发）。
-func spawnRestoreRetries(ctx context.Context, res *userVolumeRestore, run *restoreRun,
-	pending []uservolume.Volume, base, max time.Duration) {
-	for _, uv := range pending {
-		if ctx.Err() != nil {
-			return
-		}
-		if _, exists := run.set.ByNameFor(uv.Owner, uv.Name); exists {
-			continue
-		}
-		if cur, gerr := run.store.Get(uv.Owner, uv.Name); gerr != nil || cur == nil {
-			continue
-		}
-		res.retryWG.Add(1)
-		go func(uv uservolume.Volume) {
-			defer res.retryWG.Done()
-			run.retryOne(ctx, uv, base, max, res.retrySem)
-		}(uv)
-	}
-}
-
 // restoreRun 是一次用户卷恢复的上下文与回调（拆出以控恢复循环认知复杂度）。
 type restoreRun struct {
 	auditSvc     *audit.Service
@@ -279,12 +273,12 @@ type restoreRun struct {
 }
 
 // retryOne 对恢复失败的卷做后台退避重试（直到成功/ctx 取消/记录被删除）。
-func (r *restoreRun) retryOne(ctx context.Context, uv uservolume.Volume, base, max time.Duration, sem chan struct{}) {
+func (r *restoreRun) retryOne(ctx context.Context, owner, name string, base, max time.Duration, sem chan struct{}) {
 	for attempt := 0; ; attempt++ {
 		if !waitRestoreRetry(ctx, nextRestoreRetryDelay(attempt, base, max)) {
 			return
 		}
-		cur, ok := r.prepareRetry(uv.Owner, uv.Name)
+		cur, ok := r.prepareRetry(owner, name)
 		if !ok {
 			return
 		}

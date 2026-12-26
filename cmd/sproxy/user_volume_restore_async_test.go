@@ -289,6 +289,76 @@ func TestRestoreUserVolumesAsync_StopsRetryWhenRecordDeleted(t *testing.T) {
 	}
 }
 
+// TestRestoreUserVolumesAsync_RetryStartsWhileOtherVolumeStillScanning 锁失败卷的自动重试
+// 不等待其它慢卷初始扫描结束：慢卷阻塞期间，失败卷已开始退避重试并成功恢复。
+func TestRestoreUserVolumesAsync_RetryStartsWhileOtherVolumeStillScanning(t *testing.T) {
+	t.Parallel()
+	const slowType = "user-vol-retry-now-slow"
+	const flakyType = "user-vol-retry-now-flaky"
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	var flakyAttempts atomic.Int32
+	registry.RegisterBackend(slowType, func(ctx context.Context, _ volume.Volume) (registry.ExternalBackend, error) {
+		enterOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return &fakeUVRestoreBackend{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	registry.RegisterBackend(flakyType, func(context.Context, volume.Volume) (registry.ExternalBackend, error) {
+		if flakyAttempts.Add(1) == 1 {
+			return nil, errors.New("injected transient failure")
+		}
+		return &fakeUVRestoreBackend{}, nil
+	})
+	t.Cleanup(func() {
+		registry.UnregisterBackendForTest(slowType)
+		registry.UnregisterBackendForTest(flakyType)
+	})
+	store := uservolume.New(t.TempDir())
+	for _, v := range []uservolume.Volume{
+		{Name: "a-slow", Type: slowType},
+		{Name: "b-flaky", Type: flakyType},
+	} {
+		if err := store.Create("alice", v); err != nil {
+			t.Fatalf("store.Create(%s): %v", v.Name, err)
+		}
+	}
+	set := registry.NewSet([]volume.Volume{}, nil, map[string]registry.ExternalBackend{}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	restore, err := restoreUserVolumesAsync(ctx, nil, set, store, discardLoggerMain(), restoreObserver{
+		retryBase: 5 * time.Millisecond,
+		retryMax:  10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("restoreUserVolumesAsync: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		restore.waitShutdown(discardLoggerMain())
+	})
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("慢卷未开始扫描")
+	}
+	testutil.WaitFor(t, 2*time.Second, func() bool { return set.External("b-flaky") != nil },
+		"慢卷扫描期间失败卷重试未独立开始（attempts=%d）", flakyAttempts.Load())
+	if set.External("a-slow") != nil {
+		t.Fatal("慢卷未释放前不应已完成注册")
+	}
+	close(release)
+	select {
+	case <-restore.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("全部恢复完成后 done 应关闭")
+	}
+}
+
 func TestNextRestoreRetryDelay(t *testing.T) {
 	t.Parallel()
 	if got := nextRestoreRetryDelay(0, 30*time.Second, 10*time.Minute); got != 30*time.Second {
