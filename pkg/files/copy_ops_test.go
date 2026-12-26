@@ -14,6 +14,7 @@ package files
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,5 +107,84 @@ func TestCopyFile_ForceToNewTarget(t *testing.T) {
 	}
 	if got := env.readFile(t, "alice", "user/brand-new.txt"); !bytes.Equal(got, []byte(body)) {
 		t.Fatalf("目标内容不一致: %q", got)
+	}
+}
+
+// TestCopyFile_CrossVolumeSameRel_ExemptsSourceVolume 锁定「跨卷同 rel 通用复制」：
+// 源卷持有同 rel 是预期状态；装配层 routeUpload 会按 AD-4 判「其它卷已存在同名」（生产
+// checkVolumeUniqueness），同 rel 跨卷复制必须走豁免源卷的目标路由（RouteTarget），
+// 否则首拷就 409（真机 default→enc1 同 rel 复制实测）。
+func TestCopyFile_CrossVolumeSameRel_ExemptsSourceVolume(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableVolumes(t, "main", "disk2")
+	writeUserFile(t, env, "alice", "user/a.txt", "cross-rel-body")
+
+	routeFor := func(owner, rel, vol string, size int64) (UploadRoute, error) {
+		owner = normalizeOwner(owner)
+		tnt := env.volumeTenant(vol, owner)
+		if tnt == nil || tnt.Root() == nil {
+			return UploadRoute{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgInvalidPath}
+		}
+		route := UploadRoute{VolumeName: vol, Tenant: tnt, PhysSize: TenantPhysSizer(tnt)}
+		env.reserveScope(&route, owner, rel, route.PhysicalSize(size))
+		env.reservePool(&route, vol, route.PhysicalSize(size))
+		route.Release = func() {
+			if route.ScopeRes != nil {
+				route.ScopeRes.Release()
+			}
+			if route.PoolRes != nil {
+				route.PoolRes.Release()
+			}
+		}
+		return route, nil
+	}
+	// 模拟生产 checkVolumeUniqueness：显式目标卷路由时若其它卷已持有该 rel ⇒ 409。
+	env.routeUpload = func(ctx context.Context, owner, rel, explicitVol string, size int64, forceHomeVol string) (UploadRoute, error) {
+		if explicitVol != "" {
+			for _, v := range []string{"main", "disk2"} {
+				if v == explicitVol {
+					continue
+				}
+				root := env.volumeTenant(v, owner).Root()
+				if _, err := root.Stat(rel); err == nil {
+					return UploadRoute{}, &HTTPError{Status: http.StatusConflict, Message: "同名文件已存在于卷 \"" + v + "\""}
+				}
+			}
+		}
+		vol := explicitVol
+		if vol == "" {
+			vol = "main"
+		}
+		return routeFor(owner, rel, vol, size)
+	}
+	env.routeTarget = func(ctx context.Context, owner, rel, volName string, size int64) (UploadRoute, error) {
+		return routeFor(owner, rel, volName, size)
+	}
+	env.locateOwnerFile = env.locateOwnerFileDefault
+	env.enableWriteDefaults()
+	// enableWriteDefaults 仅在 nil 时覆盖 routeUpload：重新绑定我们注入的两条路由。
+	env.routeTarget = func(ctx context.Context, owner, rel, volName string, size int64) (UploadRoute, error) {
+		return routeFor(owner, rel, volName, size)
+	}
+	env.rebuild()
+
+	res, err := env.svc.CopyFile(context.Background(), CopyFileInput{
+		Owner: "alice", From: "a.txt", To: "a.txt",
+		FromVol: "main", ToVol: "disk2",
+	})
+	if err != nil {
+		t.Fatalf("跨卷同 rel 复制应成功: %v", err)
+	}
+	if res.Checksum != sha256Hex([]byte("cross-rel-body")) {
+		t.Fatalf("checksum=%q", res.Checksum)
+	}
+	got, rerr := os.ReadFile(filepath.Join(env.volDirs["disk2"], "alice", "user", "a.txt"))
+	if rerr != nil || string(got) != "cross-rel-body" {
+		t.Fatalf("目标内容缺失/不符: %q err=%v", got, rerr)
+	}
+	got, rerr = os.ReadFile(filepath.Join(env.volDirs["main"], "alice", "user", "a.txt"))
+	if rerr != nil || string(got) != "cross-rel-body" {
+		t.Fatalf("源应保留: %q err=%v", got, rerr)
 	}
 }
