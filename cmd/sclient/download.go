@@ -305,10 +305,13 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 		return fmt.Errorf("%s: %w", filename, derr)
 	}
 
-	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", outputPath)
+	// **本地落点要解析出来**：`--output` 省略时 client 落到 `filename`（远端相对路径），
+	// 旧代码用原始 outputPath（空串）打印成「文件已下载到: 」并把侧车写到 `./.spxmeta.json`。
+	localPath := resolveDownloadLocal(filename, outputPath)
+	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", localPath)
 	// --with-meta：把服务端 meta 落成本地侧车（与 upload --meta-sidecar 对称）。
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
-		if merr := writeMetaSidecarForDownload(cmd.Context(), progressWriter(cmd, ios), ios, svc, filename, outputPath); merr != nil {
+		if merr := writeMetaSidecarForDownload(cmd.Context(), progressWriter(cmd, ios), ios, svc, filename, localPath); merr != nil {
 			return fmt.Errorf("%s: meta 侧车: %w", filename, merr)
 		}
 	}
