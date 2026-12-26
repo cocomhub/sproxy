@@ -311,8 +311,7 @@ func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, i
 	if uerr != nil {
 		// `--skip-existing`：目标已有同名文件 ⇒ **跳过**（计为 skipped，不判失败）。
 		if opts.skipExisting && errors.Is(uerr, client.ErrAlreadyExists) {
-			stats.AddSkipped(remotePath)
-			fmt.Fprintf(ios.Out, "跳过（目标已存在）: %s → %s\n", filePath, remotePath)
+			reportSkippedUpload(ios, stats, filePath, remotePath, extra, tags)
 			return nil
 		}
 		// **唯一的路径前缀层**：`sclient: <path>: 上传失败 (HTTP 409): …`。
@@ -693,4 +692,18 @@ func printUploadSummary(cmd *cobra.Command, ios cli.IOStreams, stats *TransferSt
 		fmt.Fprintf(progressWriter(cmd, ios), "无需上传：%d 个文件已存在（目标已有同名文件）\n", stats.Skipped)
 	}
 	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
+}
+
+// reportSkippedUpload 输出 `--skip-existing` 跳过信息并记入统计。
+//
+// 跳过时**没有发出写请求** ⇒ 本次给出的 meta/tags 都没落到远端（此前静默丢弃）；
+// 有这类请求时补一行提示与更新入口（`meta set` / `tag set`）。
+func reportSkippedUpload(ios cli.IOStreams, stats *TransferStats, filePath, remotePath string,
+	extra map[string]any, tags []string) {
+	stats.AddSkipped(remotePath)
+	fmt.Fprintf(ios.Out, "跳过（目标已存在）: %s → %s\n", filePath, remotePath)
+	if len(extra) > 0 || len(tags) > 0 {
+		fmt.Fprintf(ios.Out, "  注意：本次的 meta/tags 未应用到远端（未上传）；"+
+			"如需更新请用 `sclient meta set` / `sclient tag set`\n")
+	}
 }
