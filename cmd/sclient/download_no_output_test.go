@@ -6,6 +6,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -79,5 +80,64 @@ func TestDownload_NoOutputUsesResolvedLocalPath(t *testing.T) {
 	}
 	if _, serr := os.Stat(filepath.Join(dir, ".spxmeta.json")); serr == nil {
 		t.Fatal("不应写到 cwd 根 .spxmeta.json")
+	}
+}
+
+// TestDownload_NoOutputStatsPathResolved 锁定 `--json` 的 `stats.files[].path` 也是**解析后**落点
+// （旧代码传空 outputPath 给 stats ⇒ `path:""`）。
+func TestDownload_NoOutputStatsPathResolved(t *testing.T) {
+	body := []byte("abc")
+	sum := sha256.Sum256(body)
+	hexSum := hex.EncodeToString(sum[:])
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/files/stat"):
+			w.Header().Set("X-File-Size", fmt.Sprintf("%d", len(body)))
+			w.Header().Set("X-File-Checksum", hexSum)
+			w.WriteHeader(http.StatusOK)
+		case strings.HasPrefix(r.URL.Path, "/download"):
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("X-File-Checksum", hexSum)
+			w.Header().Set("ETag", `"`+hexSum+`"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+		default:
+			http.Error(w, "unexpected: "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	svc := client.NewFileClient(ts.URL)
+	factory := clientfactory.NewMock(svc, nil)
+	st := &state.State{CurrentDir: ""}
+	var out, errOut strings.Builder
+	cmd := NewCmdDownload(factory, cli.IOStreams{Out: &out, ErrOut: &errOut}, st)
+	// `--json` 是 root 的 persistent flag（此处单独执行子命令 ⇒ 手工挂上）。
+	cmd.Flags().Bool("json", false, "")
+	_ = cmd.Flags().Set("json", "true")
+	cmd.SetArgs([]string{"sub/a.bin"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("download --json: %v（%s）", err, errOut.String())
+	}
+	var doc struct {
+		Stats struct {
+			Files []struct {
+				Path   string `json:"path"`
+				Remote string `json:"remote"`
+			} `json:"files"`
+		} `json:"stats"`
+	}
+	if uerr := json.Unmarshal([]byte(out.String()), &doc); uerr != nil {
+		t.Fatalf("stdout 应为一个 JSON 文档：%v（%q）", uerr, out.String())
+	}
+	if len(doc.Stats.Files) != 1 {
+		t.Fatalf("stats.files 应有 1 项：%q", out.String())
+	}
+	want := filepath.FromSlash("sub/a.bin")
+	if doc.Stats.Files[0].Path != want || doc.Stats.Files[0].Remote != "sub/a.bin" {
+		t.Fatalf("stats path/remote 不符：%+v（want path=%q）", doc.Stats.Files[0], want)
 	}
 }
