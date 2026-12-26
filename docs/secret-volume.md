@@ -290,7 +290,8 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
   目录阶段），成功后写完整快照并删除 `.scan`。
 - **安全语义**：`Partial` 检查点**绝不作为可用索引直接服务**（完整快照路径显式拒绝）；续扫前
   与完整快照走同一套校验（顶层容器集合 + 抽样 Stat；任一步失效即丢弃 `.scan` 回退全量扫描）；
-  续扫模式下单个文件 meta 读取失败改为**中止并保留检查点**（下次重试），不再静默跳过造成不完整视图。
+  续扫模式下单个文件 meta 读取失败先做有限次退避重试（默认 3 次含首次，5s/20s 封顶，锁外退避），
+  重试耗尽仍**中止并保留检查点**（下次重试），不再静默跳过造成不完整视图。
 - **失效与清理**：写操作调用 `invalidateIndexSnapshot` 时同时删除完整快照与 `.scan`（防止旧检查点
   在写后重启被误续扫）；命中完整快照（含顶层目录不存在）也清理残留 `.scan`。
 - **审计 WAL + 恢复包**：每次扫描/续扫用确定性审计作用域 `volscan.<owner>.<name>.<hash>`
@@ -298,10 +299,12 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
   未完成作用域）；启动恢复协调器（`pkg/recovery` legacy `user-volume-scan`）枚举未完成作用域
   并在日志可见，实际续扫由用户卷后台恢复发现 `.scan` 自动接续。
 - **启动恢复非阻塞**：`restoreUserVolumesAsync` 同步阶段只读 store 并标记 `scanning`（API/UI
-  显示「扫描中…」且暂不可用/不可删），后台 goroutine 按依赖分轮恢复；扫描完成才
-  `AddExternalVolume`（数据面 fail-closed）并转 `active`；失败转 `disabled+原因`。运行时状态键为
-  `(owner, 卷名)`（不同 owner 同名卷状态互不影响），删除/重建成功清除旧状态残留。已持久化的
-  同步任务恢复通过 `syncmgr.ManagerOptions.RecoverAfter` 等 `done` 通道，避免卷未就绪时误跑。
+  显示「扫描中…」且暂不可用/不可删），后台按有界并发（`restoreMaxParallel=4`）按依赖分轮恢复；
+  扫描完成才 `AddExternalVolume`（数据面 fail-closed）并转 `active`；失败转 `disabled+原因`。运行时状态键为
+  `(owner, 卷名)`（不同 owner 同名卷状态互不影响），删除/重建成功清除旧状态残留。每卷完成门经
+  `syncmgr.ManagerOptions.RecoverGate(owner, volume)` 按卷唤醒已持久化同步任务（`kind=volume` 等
+  对应卷；direct/mesh 任务不等待），避免一个慢扫描卷阻塞健康卷的任务恢复。退出/装配失败时先
+  cancel 根 ctx，再等待后台恢复收敛（上限 30s）后执行 teardown。
   注：此异步路径适用于**持久化用户卷**（动态创建后重启恢复）；配置 `volumes[]` 声明的
   系统卷仍按装配期同步 fail-closed 装配（可能被其它配置卷/依赖链引用，保持启动一致性）。
 

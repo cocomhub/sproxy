@@ -195,6 +195,8 @@ type Manager struct {
 	wg                sync.WaitGroup
 	stopCleanup       chan struct{}
 	closeOnce         sync.Once
+	recoverAfter      <-chan struct{}
+	recoverGate       func(owner, volume string) <-chan struct{}
 }
 
 // ManagerOptions 是 NewManager 的装配参数（S107：8 参数 → 结构体）。
@@ -212,6 +214,11 @@ type ManagerOptions struct {
 	// RecoverAfter 非 nil 时：持久化任务的恢复（recoverTasks）等该通道关闭后再执行。
 	// 用于启动时用户卷后台恢复尚未完成的场景（避免中断重启的同步任务误判卷不存在）。
 	RecoverAfter <-chan struct{}
+	// RecoverGate 非 nil 时：按任务引用的用户卷（remote.kind=volume）单独等待对应恢复门
+	// （owner, volume）→ 该卷恢复完成即关闭的通道；非用户卷任务（direct/mesh）不等门。
+	// 启动时用户卷并发恢复下，健康卷的同步任务不再被单个慢卷全局阻塞。
+	// 返回 nil ⇒ 该任务无门依赖（立即恢复）；与 RecoverAfter 不同时使用（RecoverAfter 优先兼容）。
+	RecoverGate func(owner, volume string) <-chan struct{}
 }
 
 // NewManager 创建 SyncManager 并恢复持久化任务。
@@ -247,19 +254,21 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 
 	m := &Manager{
-		tasks:       make(map[string]*SyncTask),
-		tenantRoot:  tenantRoot,
-		listTenants: listTenants,
-		quota:       quota,
-		quotaCat:    quotaCat,
-		remotes:     rmap,
-		executor:    executor,
-		logger:      log,
-		semaphore:   make(chan struct{}, cfg.MaxConcurrent),
-		config:      cfg,
-		cancelFuncs: make(map[string]context.CancelFunc),
-		running:     make(map[string]bool),
-		stopCleanup: make(chan struct{}),
+		tasks:        make(map[string]*SyncTask),
+		tenantRoot:   tenantRoot,
+		listTenants:  listTenants,
+		quota:        quota,
+		quotaCat:     quotaCat,
+		remotes:      rmap,
+		executor:     executor,
+		logger:       log,
+		semaphore:    make(chan struct{}, cfg.MaxConcurrent),
+		config:       cfg,
+		cancelFuncs:  make(map[string]context.CancelFunc),
+		running:      make(map[string]bool),
+		stopCleanup:  make(chan struct{}),
+		recoverAfter: opts.RecoverAfter,
+		recoverGate:  opts.RecoverGate,
 	}
 	if quota == nil {
 		m.quota = noopQuota{}
@@ -271,7 +280,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		"remotes", len(rmap),
 	)
 
-	if opts.RecoverAfter != nil {
+	if opts.RecoverAfter != nil && opts.RecoverGate == nil {
 		m.wg.Go(func() {
 			select {
 			case <-opts.RecoverAfter:
@@ -1387,10 +1396,41 @@ func (m *Manager) recoverTaskFile(persistDir, name string) (recovered, restarted
 		m.running[task.ID] = true
 		m.mu.Unlock()
 		m.wg.Add(1)
-		go m.executeSync(context.Background(), &task) //nolint:gosec
+		go m.startRecoveredTask(&task, m.taskRecoverAfter(task.Owner, task.Remote)) //nolint:gosec
 		return true, true
 	}
 	return true, false
+}
+
+// taskRecoverAfter 返回某持久化同步任务恢复前需等待的用户卷恢复门（nil ⇒ 无依赖）。
+// 仅 remote.kind=volume（本机卷，含用户卷）需要等对应 (owner, volume) 恢复完成；
+// direct/mesh 对端任务不依赖本机用户卷恢复（不被启动扫描阻塞）。
+func (m *Manager) taskRecoverAfter(owner, remoteName string) <-chan struct{} {
+	if m.recoverGate != nil {
+		rc, ok := m.remotes[remoteName]
+		if ok && rc.KindOrDirect() == RemoteKindVolume && rc.Volume != "" {
+			return m.recoverGate(owner, rc.Volume)
+		}
+		return nil
+	}
+	return m.recoverAfter
+}
+
+// startRecoveredTask 在调用方已 wg.Add(1) 后等待恢复门（可被 Stop 中断）再执行任务；
+// executeSync 自带 wg.Done（未进入 executeSync 的取消路径在此补 Done）。
+func (m *Manager) startRecoveredTask(task *SyncTask, gate <-chan struct{}) {
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-m.stopCleanup:
+			m.mu.Lock()
+			delete(m.running, task.ID)
+			m.mu.Unlock()
+			m.wg.Done()
+			return
+		}
+	}
+	m.executeSync(context.Background(), task)
 }
 
 // cleanupExpiredOnce 清理超过 TTL 的终态任务，返回清理数量。

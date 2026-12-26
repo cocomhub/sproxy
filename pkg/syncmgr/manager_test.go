@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -631,6 +632,70 @@ func TestRecoverTasks_WaitsForRecoverAfter(t *testing.T) {
 	waitStarted(t, blocking2)
 	blocking2.release()
 	_ = waitForStatus(t, mgr2, task.ID, "completed", 10*time.Second)
+}
+
+// TestRecoverTasks_PerVolumeGate 锁 RecoverGate：持久化任务按引用用户卷单独等待；
+// 一个被慢卷阻塞的同步任务不得拖住其它卷/直连任务恢复。
+func TestRecoverTasks_PerVolumeGate(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	tenantRoot, listTenants := newTestTenantRoot(base)
+	remotes := []RemoteConfig{
+		testRemote("r-direct", "http://127.0.0.1:1"),
+		{Name: "r-vol", Kind: RemoteKindVolume, Volume: "v1"},
+	}
+	mgr1 := NewManager(ManagerOptions{TenantRoot: tenantRoot, ListTenants: listTenants, Quota: newMockQuota(0), QuotaCat: 0, Remotes: remotes, Executor: newMockExecutor(completedResult()), Logger: discardLogger(), Config: &Config{MaxConcurrent: 3, TaskTTL: time.Hour}})
+	directTask, _, err := mgr1.CreateTask(CreateRequest{Direction: "pull", Remote: "r-direct", Src: "", Dst: "d1", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	volTask, _, err := mgr1.CreateTask(CreateRequest{Direction: "pull", Remote: "r-vol", Src: "", Dst: "d2", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range []*SyncTask{directTask, volTask} {
+		task.Status = StatusSyncing
+		task.UpdatedAt = time.Now()
+		if err := mgr1.saveTask(task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mgr1.Stop()
+
+	gate := make(chan struct{})
+	blocking := newBlockingMockExecutor()
+	var gateCalled atomic.Bool
+	mgr2 := NewManager(ManagerOptions{
+		TenantRoot: tenantRoot, ListTenants: listTenants, Quota: newMockQuota(0), QuotaCat: 0,
+		Remotes: remotes, Executor: blocking, Logger: discardLogger(),
+		Config: &Config{MaxConcurrent: 3, TaskTTL: time.Hour},
+		RecoverGate: func(owner, volume string) <-chan struct{} {
+			if owner == "alice" && volume == "v1" {
+				gateCalled.Store(true)
+				return gate
+			}
+			return nil
+		},
+	})
+	t.Cleanup(mgr2.Stop)
+	// direct 任务不等用户卷门，立即开始执行（blocking）。
+	waitStarted(t, blocking)
+	blocking.release()
+	_ = waitForStatus(t, mgr2, directTask.ID, "completed", 10*time.Second)
+	if !gateCalled.Load() {
+		t.Fatal("volume 任务应查询 (alice,v1) 恢复门")
+	}
+	if blocking.callCount() != 1 {
+		t.Fatalf("卷恢复门未关闭前不得执行 volume 任务（calls=%d）", blocking.callCount())
+	}
+	if got := mgr2.Get(volTask.ID, "alice"); got == nil || got.Status != StatusSyncing {
+		t.Fatalf("volume 任务应仍为 syncing，got %+v", got)
+	}
+	close(gate)
+	_ = waitForStatus(t, mgr2, volTask.ID, "completed", 10*time.Second)
+	if blocking.callCount() != 2 {
+		t.Fatalf("门关闭后 volume 任务应执行（calls=%d）", blocking.callCount())
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -210,6 +210,11 @@ type Options struct {
 	// listRetryAttempts 是装配期列举的**总尝试次数**（0 ⇒ defaultListInnerAttempts）；
 	// 同样仅供测试注入（否则持续失败用例要真实等 ≈4.6 分钟）。
 	listRetryAttempts int
+	// metaRetryAttempts 是续扫严格模式下单个文件 meta 读取失败的**总尝试次数**
+	// （0 ⇒ defaultScanMetaAttempts；仅测试注入小值；默认生产 3 次含首次）。
+	metaRetryAttempts int
+	// metaRetryBase 是文件 meta 重试退避基数（0 ⇒ defaultScanMetaRetryBase = 5s）。
+	metaRetryBase time.Duration
 
 	// MetaCacheDir 是装配期 meta blob 的**本机磁盘密文缓存**目录（空 = 禁用，默认零回归）。
 	// 外部卷每读一个 meta 都要起一次下载 CLI 并落随机临时目录（Close 即删）⇒ 每次重启

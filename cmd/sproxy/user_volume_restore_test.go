@@ -404,16 +404,25 @@ func TestRestoreUserVolumes_ReportsFailureToObserver(t *testing.T) {
 	t.Cleanup(func() { _ = set.Close() })
 
 	var failed []string
+	var failedMu sync.Mutex
+	var emptyReason bool
 	err := restoreUserVolumes(set, store, discardLoggerMain(), restoreObserver{
 		failed: func(owner, name, reason string) {
+			failedMu.Lock()
 			if reason == "" {
-				t.Fatalf("失败原因不得为空：%s", name)
+				emptyReason = true
 			}
 			failed = append(failed, name)
+			failedMu.Unlock()
 		},
 	})
 	if err != nil {
 		t.Fatalf("restoreUserVolumes: %v", err)
+	}
+	failedMu.Lock()
+	defer failedMu.Unlock()
+	if emptyReason {
+		t.Fatal("观察者失败原因不得为空")
 	}
 	if len(failed) != 2 {
 		t.Fatalf("观察者应收到 2 条失败，实际 %v", failed)

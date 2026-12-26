@@ -13,7 +13,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -366,6 +368,53 @@ func TestResumeScan_StaleCheckpointSampleFallsBackToFullScan(t *testing.T) {
 	}
 	if _, serr := os.Stat(snapPath + ".scan"); !errors.Is(serr, os.ErrNotExist) {
 		t.Fatalf("回退全量扫描完成应删除旧 .scan（err=%v）", serr)
+	}
+}
+
+// flakyFileMetaFS 让每个文件 meta 的首次 OpenRead 失败一次（模拟远端瞬时限流/抖动），
+// 重试后成功；用于锁严格模式下的文件 meta 退避重试。
+type flakyFileMetaFS struct {
+	syncpkg.FS
+	mu     sync.Mutex
+	failed map[string]bool
+}
+
+func (f *flakyFileMetaFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
+	if shardseal.ClassifyName(path.Base(p)) == shardseal.KindFileMeta {
+		f.mu.Lock()
+		if f.failed == nil {
+			f.failed = map[string]bool{}
+		}
+		if !f.failed[p] {
+			f.failed[p] = true
+			f.mu.Unlock()
+			return nil, errors.New("injected transient meta read error")
+		}
+		f.mu.Unlock()
+	}
+	return f.FS.OpenRead(ctx, p)
+}
+
+// TestLoadIndex_StrictMetaRetriesTransientFailure 锁续扫严格模式下单文件 meta 瞬时失败
+// 会退避重试（不因一次远端抖动直接中止整卷恢复）。
+func TestLoadIndex_StrictMetaRetriesTransientFailure(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	opts := resumeTestOpts(filepath.Join(t.TempDir(), "vol.idx"), nil)
+	opts.TempDir = t.TempDir()
+	opts.metaRetryAttempts = 3
+	opts.metaRetryBase = time.Millisecond
+	fs, err := NewFS(&flakyFileMetaFS{FS: syncpkg.NewLocalFS(backing, nil)}, opts)
+	if err != nil {
+		t.Fatalf("瞬时 meta 读取失败应重试后成功: %v", err)
+	}
+	t.Cleanup(func() {
+		if fs.snapshotRebuildStop != nil {
+			close(fs.snapshotRebuildStop)
+		}
+	})
+	if len(fs.index) < 4 {
+		t.Fatalf("重试成功后索引条目数=%d，期望 >=4", len(fs.index))
 	}
 }
 
