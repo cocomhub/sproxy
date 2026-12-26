@@ -364,3 +364,31 @@ func TestGetFileMeta_ExtraTagsProjectedOut(t *testing.T) {
 		t.Fatalf("顶层 tags 投影必须保留：%v", body["tags"])
 	}
 }
+
+// TestUpdateFileMeta_ModeDeleteIgnoresValues 锁定 delete 模式：值被忽略，
+// 空串/空白占位值不得让待删键被 TrimExtra 丢弃（此前 400「--delete 至少指定一个键」）。
+func TestUpdateFileMeta_ModeDeleteIgnoresValues(t *testing.T) {
+	t.Parallel()
+	for _, val := range []any{"", "   ", nil, true} {
+		svc := &fakeMetaService{}
+		h := New(Deps{Files: func() MetaService { return svc }})
+		body, _ := json.Marshal(map[string]any{
+			"extra": map[string]any{"x_title": val, "code": val},
+			"mode":  "delete",
+		})
+		req := httptest.NewRequest(http.MethodPut, "/api/files/meta?filename=a.mp4", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		h.HandleUpdateMeta(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("delete val=%#v status=%d body=%s", val, w.Code, w.Body.String())
+		}
+		if svc.got.Mode != files.MetaUpdateDelete || len(svc.got.Extra) != 2 {
+			t.Fatalf("delete 应透传 2 个键: mode=%q extra=%v", svc.got.Mode, svc.got.Extra)
+		}
+		for _, k := range []string{"x_title", "code"} {
+			if _, ok := svc.got.Extra[k]; !ok {
+				t.Fatalf("delete 待删键 %q 被丢弃: %v", k, svc.got.Extra)
+			}
+		}
+	}
+}
