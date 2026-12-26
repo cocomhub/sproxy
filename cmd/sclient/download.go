@@ -321,6 +321,12 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 // 单文件失败即中止并报错（部分下载会留下不完整目录树，用户可重跑——已存在文件由下载器覆盖）。
 func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
 	remoteDir, outputDir string, jobs int, dec downloadDecryptor) error {
+	// **落点预检**：`-r` 的输出必须是目录；若该路径是已存在文件 ⇒ 建子目录时只会得到
+	// `mkdir <path>: not a directory`（难懂）⇒ 下载前直接指路。
+	if ast, aerr := os.Stat(outputDir); aerr == nil && !ast.IsDir() {
+		return fmt.Errorf("%s 是文件，不能作为 `-r` 的输出目录；请给目录路径，或去掉 `-r` 下载单文件",
+			outputDir)
+	}
 	ctx := context.Background()
 	total := 0
 	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
@@ -893,6 +899,14 @@ func takePartialStats() *TransferStats { return partialStats.Swap(nil) }
 func rejectDirDownloadOutput(outputPath string) error {
 	if outputPath == "" {
 		return nil
+	}
+	// 以路径分隔符结尾 = 用户意图是目录（即使该目录还不存在）：单文件下载需要**文件路径**。
+	// 真机（2026-12-26）：`download vault:/a.bin ./newdir/` 会先把整文件下完，再在 rename 处
+	// 报 `rename …/newdir/.part …/newdir/: file exists`，并且顺手建了空目录。
+	if strings.HasSuffix(outputPath, "/") || strings.HasSuffix(outputPath, string(filepath.Separator)) {
+		return fmt.Errorf("%s 以路径分隔符结尾（表示目录），不能作为单文件下载的输出路径；"+
+			"请给出文件路径（如 %s），下载整个目录请用 `download -r`",
+			outputPath, filepath.Join(outputPath, "<文件名>"))
 	}
 	st, err := os.Stat(outputPath)
 	if err != nil || !st.IsDir() {
