@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -259,4 +260,40 @@ func itoa(n int64) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+// TestHandleList_NewestFirst 锁定列表排序：versions 按 version_id **倒序**（最近在前），
+// 与文档及 pageVersions 注释一致（否则 UI 把最旧版本显示为「最新版本」且恢复默认取错）。
+func TestHandleList_NewestFirst(t *testing.T) {
+	t.Parallel()
+	f := newVerFixture(t, 10)
+	f.writeUser(t, "n.txt", "one")
+	first := f.saveVersion(t, "n.txt")
+	f.writeUser(t, "n.txt", "second-long")
+	second := f.saveVersion(t, "n.txt")
+
+	rec := httptest.NewRecorder()
+	f.svc.HandleList(rec, vreq(http.MethodGet, "/api/versions?filename=n.txt", "alice", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Versions []struct {
+			VersionID int64 `json:"version_id"`
+			Size      int64 `json:"size"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v body=%s", err, rec.Body.String())
+	}
+	if len(resp.Versions) != 2 {
+		t.Fatalf("应有 2 个版本: %s", rec.Body.String())
+	}
+	if resp.Versions[0].VersionID != second || resp.Versions[1].VersionID != first {
+		t.Fatalf("版本应按 id 倒序（最近在前）: got [%d,%d] want [%d,%d]",
+			resp.Versions[0].VersionID, resp.Versions[1].VersionID, second, first)
+	}
+	if resp.Versions[0].Size != int64(len("second-long")) || resp.Versions[1].Size != int64(len("one")) {
+		t.Fatalf("大小应与目录顺序对应: %+v", resp.Versions)
+	}
 }
