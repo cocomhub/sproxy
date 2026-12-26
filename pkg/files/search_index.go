@@ -106,6 +106,11 @@ type searchIndex struct {
 	// ⇒ 删除快照失败（权限/占用/崩溃窗口）时失效仍然生效。全局失效（invalidateAll）
 	// 由「删除全部快照」实现（含内存未知的 owner），跨进程同样有效。
 	gen map[string]uint64
+	// snapshotStale 记录「索引未载入期间发生过写路径变更」的 owner：其持久化快照必然过期
+	// （upsert/remove 在未构建时 no-op），ensureOwner 不得直接载入旧快照，必须全量重建。
+	// 为什么需要：写路径与 event bridge 之间有 ~100ms 失效延迟，新写入后立即 search 会命中
+	// 旧快照（实测 lmat 矩阵：刚上传的嵌套文件搜不到）。
+	snapshotStale map[string]bool
 	// maxOwners/ownerOrder/ownerElems 是 owner 维度 LRU（审计 2026-10-29 P2-2）：
 	// 只保留最近使用的 N 个 owner 的内存索引，超出淘汰最旧（快照保留 ⇒ 重建不打磁盘全扫）。
 	maxOwners  int
@@ -124,21 +129,22 @@ func newSearchIndex(svc *Service, logger func() *slog.Logger, volSet func() Volu
 	tenant func(volName, owner string) *storage.Tenant, tenant0 func(owner string) *storage.Tenant,
 	content bool) *searchIndex {
 	return &searchIndex{
-		svc:         svc,
-		owners:      map[string]*ownerIndex{},
-		built:       map[string]bool{},
-		logger:      logger,
-		volSet:      volSet,
-		tenant:      tenant,
-		tenant0:     tenant0,
-		content:     content,
-		pendingSave: map[string]bool{},
-		gen:         map[string]uint64{},
-		maxOwners:   defaultMaxIndexOwners,
-		ownerOrder:  list.New(),
-		ownerElems:  map[string]*list.Element{},
-		applied:     appliedRev{rev: map[string]int64{}},
-		revCounter:  map[string]int64{},
+		svc:           svc,
+		owners:        map[string]*ownerIndex{},
+		built:         map[string]bool{},
+		logger:        logger,
+		volSet:        volSet,
+		tenant:        tenant,
+		tenant0:       tenant0,
+		content:       content,
+		pendingSave:   map[string]bool{},
+		gen:           map[string]uint64{},
+		snapshotStale: map[string]bool{},
+		maxOwners:     defaultMaxIndexOwners,
+		ownerOrder:    list.New(),
+		ownerElems:    map[string]*list.Element{},
+		applied:       appliedRev{rev: map[string]int64{}},
+		revCounter:    map[string]int64{},
 	}
 }
 
@@ -159,6 +165,7 @@ func (ix *searchIndex) rebuildSubtree(owner, userRel, volume string, root *stora
 	defer ix.mu.Unlock()
 	oi := ix.owners[owner]
 	if oi == nil {
+		ix.markSnapshotStaleLocked(owner)
 		return // 索引未构建 ⇒ 首次搜索会全量构建
 	}
 	newOI := cloneOwnerIndexLocked(oi)
@@ -234,16 +241,19 @@ func (ix *searchIndex) ensureOwner(owner string) *ownerIndex {
 		ix.touchOwnerLocked(owner)
 		return ix.owners[owner]
 	}
-	if oi, ok := ix.tryLoadSnapshotLocked(owner); ok {
-		ix.owners[owner] = oi
-		ix.built[owner] = true
-		ix.touchOwnerLocked(owner)
-		return oi
+	if !ix.snapshotStale[owner] {
+		if oi, ok := ix.tryLoadSnapshotLocked(owner); ok {
+			ix.owners[owner] = oi
+			ix.built[owner] = true
+			ix.touchOwnerLocked(owner)
+			return oi
+		}
 	}
 	// 全量构建：owner 视图逐卷 WalkDir user 桶。
 	oi := ix.buildLocked(owner)
 	ix.owners[owner] = oi
 	ix.built[owner] = true
+	delete(ix.snapshotStale, owner)
 	ix.touchOwnerLocked(owner)
 	ix.saveOwnerSnapshotLocked(owner, oi)
 	return oi
@@ -305,6 +315,7 @@ func (ix *searchIndex) invalidate(owner string) {
 		delete(ix.ownerElems, owner)
 	}
 	ix.gen[owner]++ // 代际失效：即使快照删除失败/被复活也不会被载入
+	delete(ix.snapshotStale, owner)
 	ix.mu.Unlock()
 	ix.deleteSnapshot(owner)
 }
@@ -424,6 +435,14 @@ func (ix *searchIndex) deleteSnapshot(owner string) {
 	}
 }
 
+// markSnapshotStaleLocked 标记「索引未载入期间写入」，阻止下次 ensureOwner 载入过期快照。
+func (ix *searchIndex) markSnapshotStaleLocked(owner string) {
+	if ix.snapshotStale == nil {
+		ix.snapshotStale = map[string]bool{}
+	}
+	ix.snapshotStale[owner] = true
+}
+
 // cloneOwnerIndexLocked 深拷贝 owner 索引（写路径 copy-on-write 用）：map 本身 + 每条
 // entry 值拷贝。**必须深拷贝 entry**：rename 会改 entry 的 name/base 字段，若浅拷贝共享
 // 指针，在途 reader 遍历旧 map 时读到的 entry 会被写路径改写（数据竞争）。深拷贝后
@@ -451,6 +470,7 @@ func (ix *searchIndex) upsert(owner, rel string, size, modTime int64, volume str
 	defer ix.mu.Unlock()
 	oi := ix.owners[owner]
 	if oi == nil {
+		ix.markSnapshotStaleLocked(owner)
 		return // 索引尚未构建（首次搜索会全量构建），无需增量
 	}
 	relKey := filepath.ToSlash(rel)
@@ -486,6 +506,7 @@ func (ix *searchIndex) upsertDir(owner, rel string) {
 	defer ix.mu.Unlock()
 	oi := ix.owners[owner]
 	if oi == nil {
+		ix.markSnapshotStaleLocked(owner)
 		return // 索引尚未构建（首次搜索会全量构建），无需增量
 	}
 	newOI := cloneOwnerIndexLocked(oi)
@@ -517,6 +538,7 @@ func (ix *searchIndex) remove(owner, rel string) {
 	defer ix.mu.Unlock()
 	oi := ix.owners[owner]
 	if oi == nil {
+		ix.markSnapshotStaleLocked(owner)
 		return
 	}
 	newOI := cloneOwnerIndexLocked(oi)
@@ -531,6 +553,7 @@ func (ix *searchIndex) removePrefix(owner, rel string) {
 	ix.mu.Lock()
 	oi := ix.owners[owner]
 	if oi == nil {
+		ix.markSnapshotStaleLocked(owner)
 		ix.mu.Unlock()
 		return
 	}
@@ -742,6 +765,7 @@ func (ix *searchIndex) setTags(owner, rel string, tags []string) {
 	defer ix.mu.Unlock()
 	oi := ix.owners[owner]
 	if oi == nil {
+		ix.markSnapshotStaleLocked(owner)
 		return // 索引尚未构建（首次搜索会全量构建），无需增量
 	}
 	newOI := cloneOwnerIndexLocked(oi)

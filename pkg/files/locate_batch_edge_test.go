@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 type stubContentLocator struct {
@@ -81,5 +83,27 @@ func TestBatchDelete_ExplicitUnknownVolumeFails(t *testing.T) {
 	// 默认卷文件不受影响（错卷条目不能删到默认卷）。
 	if rr := env.serve(env.svc.ListFiles, "alice", http.MethodGet, "/api/files?subdir="); !strings.Contains(rr.Body.String(), "keep.txt") {
 		t.Fatalf("默认卷文件应仍在: %s", rr.Body.String())
+	}
+}
+
+// TestSearch_WriteWhileIndexUnloadedInvalidatesPersistedSnapshot 锁定「索引未载入时写入」
+// 不得让随后的首次搜索命中旧持久化快照（必须重建看到新文件）。
+func TestSearch_WriteWhileIndexUnloadedInvalidatesPersistedSnapshot(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	writeUserFile(t, env, "alice", "user/old.txt", "old")
+	rr := env.serve(env.svc.SearchFiles, "alice", http.MethodGet, "/api/files/search?q=old")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "old.txt") {
+		t.Fatalf("初建索引应看到 old.txt: %d %s", rr.Code, rr.Body.String())
+	}
+	// 新 Service（索引未载入，但磁盘上存在刚才落盘的快照）。
+	env.rebuild()
+	writeUserFile(t, env, "alice", "user/new.txt", "new")
+	env.svc.ApplyRootMutation(storage.Mutation{
+		Op: storage.MutationWrite, Rel: "alice/user/new.txt", Root: env.defaultRoot(),
+	})
+	rr = env.serve(env.svc.SearchFiles, "alice", http.MethodGet, "/api/files/search?q=new")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "new.txt") {
+		t.Fatalf("写入后首次搜索应看到 new.txt（不得载入过期快照）: %d %s", rr.Code, rr.Body.String())
 	}
 }
