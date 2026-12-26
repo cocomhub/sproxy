@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -191,6 +192,9 @@ func (s *Service) BuildVersionList(w http.ResponseWriter, owner, remotePath, rel
 		}
 		versions = append(versions, fi)
 	}
+	// 版本 ID 是时间戳派生数值（越大越新）：ops.ReadDir 按文件名字典序返回 ⇒ 这里显式按
+	// version_id 倒序（最近在前，文档/pageVersions 契约）。不乱序会让 UI 把最旧版本当最新。
+	sort.SliceStable(versions, func(i, j int) bool { return versions[i].VersionID > versions[j].VersionID })
 	return versions, true
 }
 
