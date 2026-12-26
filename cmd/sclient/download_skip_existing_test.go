@@ -707,3 +707,36 @@ func TestRunRecursiveDownload_OutputIsFile(t *testing.T) {
 		t.Fatalf("输出是文件应报错指路：%v", err)
 	}
 }
+
+// TestEmptyRemoteDirError_DistinguishesFile 锁定 `download -r` 指向单文件时的诊断：
+// 旧文案「远端目录为空或不存在」会误导用户以为路径写错；Stat 显示是文件 ⇒ 提示去掉 -r。
+func TestEmptyRemoteDirError_DistinguishesFile(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/files/stat" {
+			w.Header().Set("X-File-IsDir", "false")
+			w.Header().Set("X-File-Size", "2")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Error(w, "unexpected: "+r.URL.Path, http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+	svc := client.NewFileClient(ts.URL)
+
+	err := emptyRemoteDirError(context.Background(), svc, "rof/a.bin")
+	if err == nil || !strings.Contains(err.Error(), "去掉 -r") || strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("是文件时应指路去掉 -r：%v", err)
+	}
+
+	// Stat 404 ⇒ 保留「为空或不存在」。
+	ts2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(ts2.Close)
+	svc2 := client.NewFileClient(ts2.URL)
+	err2 := emptyRemoteDirError(context.Background(), svc2, "nope")
+	if err2 == nil || !strings.Contains(err2.Error(), "空或不存在") {
+		t.Fatalf("404 应保持空/不存在文案：%v", err2)
+	}
+}

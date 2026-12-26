@@ -339,7 +339,7 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 		return derr
 	}
 	if planned == 0 {
-		return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
+		return emptyRemoteDirError(ctx, svc, remoteDir)
 	}
 	// 批量且未开并发 ⇒ 一次性提示（stderr，不污染 `--json` 的 stdout）。
 	if jobs <= 1 && planned > 1 {
@@ -926,4 +926,14 @@ func prepareSingleDownload(cmd *cobra.Command, outputPath string) (offset, lengt
 		return 0, 0, false, derr
 	}
 	return resolveRangeFlags(cmd)
+}
+
+// emptyRemoteDirError 为「`-r` 没规划到任何文件」给出准确的错误：
+// 远端路径其实是**文件**时（`download -r vault:/a.bin out`），旧文案「远端目录为空或不存在」
+// 会误导用户以为路径写错；补一次 Stat 区分「文件」与「空/不存在」。
+func emptyRemoteDirError(ctx context.Context, svc *client.FileClient, remoteDir string) error {
+	if info, err := svc.Stat(ctx, remoteDir); err == nil && info != nil && !info.IsDir {
+		return fmt.Errorf("%s 是文件，不是目录：下载单文件请**去掉 -r**；下载目录请给目录路径", remoteDir)
+	}
+	return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
 }
