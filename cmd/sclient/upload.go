@@ -382,6 +382,11 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 	}
 	result, err := svc.ChunkedUpload(ctx, upPath, remotePath, chunkOpts...)
 	if err != nil {
+		// `--skip-existing` 命中「目标已存在」时由调用方按跳过处理 ⇒ 此处不打印失败行
+		// （否则用户在「跳过」之前先看到一句「分块上传失败」，误以为出错了）。
+		if isSkipHandledUploadError(opts, err) {
+			return err
+		}
 		fmt.Fprintf(ios.ErrOut, "分块上传失败: %s %v\n", filePath, err)
 		// 路径前缀由 `uploadOneFile` **统一加一层**（否则「单文件 + 并发汇总」会三重重复）。
 		return err
@@ -409,6 +414,10 @@ func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePa
 	defer cleanup()
 	result, err := svc.Upload(ctx, upPath, remotePath, client.WithMetaExtra(extra), client.WithFileMTime(srcMTime))
 	if err != nil {
+		// 同上：会按跳过处理时不打印失败行（否则用户先看到「上传失败」噪声）。
+		if isSkipHandledUploadError(opts, err) {
+			return err
+		}
 		fmt.Fprintf(ios.ErrOut, "上传失败: %s %v\n", filePath, err)
 		if result != nil {
 			fmt.Fprintf(ios.ErrOut, "服务端消息: %s\n", result.Message)
@@ -706,4 +715,10 @@ func reportSkippedUpload(ios cli.IOStreams, stats *TransferStats, filePath, remo
 		fmt.Fprintf(ios.Out, "  注意：本次的 meta/tags 未应用到远端（未上传）；"+
 			"如需更新请用 `sclient meta set` / `sclient tag set`\n")
 	}
+}
+
+// isSkipHandledUploadError 判断该错误是否会被 `--skip-existing` 当作「跳过」处理
+// （命中时不应先打印「上传失败」噪声）。
+func isSkipHandledUploadError(opts uploadOptions, err error) bool {
+	return opts.skipExisting && errors.Is(err, client.ErrAlreadyExists)
 }

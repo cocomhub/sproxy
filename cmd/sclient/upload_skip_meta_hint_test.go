@@ -45,6 +45,10 @@ func TestUploadOneFile_SkipExistingMetaNotAppliedHint(t *testing.T) {
 	if !strings.Contains(out, "跳过（目标已存在）") {
 		t.Fatalf("应有跳过行：%s", out)
 	}
+	// 命中跳过时**不应**先打印「上传失败」噪声（否则用户看到失败行，误以为出错）。
+	if strings.Contains(out, "上传失败") {
+		t.Fatalf("跳过时不应打印上传失败行：%s", out)
+	}
 	if !strings.Contains(out, "未应用到远端") {
 		t.Fatalf("给了 meta 时跳过应提示未落远端：%s", out)
 	}
