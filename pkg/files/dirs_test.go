@@ -72,6 +72,8 @@ type dirsEnv struct {
 	// contentIndex 为 true 时启用内容索引（WithContentIndex）——默认 false 零回归。
 	contentIndex        bool
 	disableRemoteSearch bool
+	// contentLocator 非 nil 时注入按内容反查能力（LocateByChecksumHTTP 用例）。
+	contentLocator VolumeContentLocator
 
 	// metrics 非 nil 时注入为领域计量能力（断言 RecordUpload/RecordDelete 调用）。
 	metrics *fakeMetrics
@@ -228,6 +230,9 @@ func (e *dirsEnv) newService() *Service {
 	}
 	if e.metrics != nil {
 		opts = append(opts, WithMetrics(e.metrics))
+	}
+	if e.contentLocator != nil {
+		opts = append(opts, WithVolumeContentLocator(e.contentLocator))
 	}
 	svc, err := New(rt, opts...)
 	if err != nil {

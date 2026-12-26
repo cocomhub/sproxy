@@ -553,6 +553,9 @@ func (s *Service) LocateByChecksumHTTP(w http.ResponseWriter, r *http.Request) {
 			"message": "本服务未装配按内容反查能力（不支持，非无命中）"}, http.StatusNotImplemented)
 		return
 	}
+	if paths == nil {
+		paths = []string{} // 无命中必须回空数组（[] ≠ 不支持；null 会被客户端当缺失字段）
+	}
 	s.sendJSON(w, map[string]any{"success": true, "paths": paths}, http.StatusOK)
 }
 

@@ -279,6 +279,8 @@ BuildAt: 2026-06-01T12:00:00Z
 
 - 按数组顺序逐个执行，单个失败不影响后续条目
 - 每个条目的校验逻辑与单文件 `POST /delete` 一致
+- 显式 `volume` 不存在或无权限 ⇒ 该条目**失败**（`success:false`，「卷不存在或无权访问」），
+  不会被幂等 `absent` 吞成成功（真实卷上缺失文件仍 `success:true, outcome:"absent"`）
 
 ### POST /api/batch/rename
 
