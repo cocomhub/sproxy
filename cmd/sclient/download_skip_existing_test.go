@@ -646,3 +646,32 @@ func TestSkipSingleDownload_WritesSidecarWithMeta(t *testing.T) {
 		t.Fatalf("跳过也应写侧车：%v", serr)
 	}
 }
+
+// TestRejectDirDownloadOutput 锁定单文件下载的**落点预检**：
+// 输出路径是已存在目录 ⇒ 下载前报错并指路（否则整文件下完才在 rename 时报 `file exists`）。
+func TestRejectDirDownloadOutput(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "outdir")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := rejectDirDownloadOutput(sub)
+	if err == nil || !strings.Contains(err.Error(), "download -r") {
+		t.Fatalf("目录输出应报错并指路 -r：%v", err)
+	}
+	// 普通文件 / 不存在路径 / 空串 都放行。
+	f := filepath.Join(dir, "a.bin")
+	if werr := os.WriteFile(f, []byte("x"), 0o644); werr != nil {
+		t.Fatal(werr)
+	}
+	if err := rejectDirDownloadOutput(f); err != nil {
+		t.Fatalf("文件输出应放行：%v", err)
+	}
+	if err := rejectDirDownloadOutput(filepath.Join(dir, "not-exist")); err != nil {
+		t.Fatalf("不存在路径应放行：%v", err)
+	}
+	if err := rejectDirDownloadOutput(""); err != nil {
+		t.Fatalf("空输出应放行：%v", err)
+	}
+}
