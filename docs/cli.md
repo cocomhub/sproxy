@@ -326,8 +326,9 @@ sclient download --offset 33554432 --length 4194304 big.bin chunk8.bin  # 精准
   报 `缺失分块 [8]` 后，用 `--offset 33554432 --length 4194304` 精准复现）。
 - `--skip-existing`：本地已存在且**大小与远端一致**时跳过（不重传、不覆盖）；大小不一致或远端大小未知 ⇒ 正常下载。
   单文件路径用一次远端 `Stat` 取大小（需要会多一次 HEAD 请求）；`-r` 从目录列举里拿到；
-  `--manifest`（清单无大小，逐条探测代价高）、`--decrypt`（判据是密文大小而落盘是明文）、
-  `--offset/--length`（整文件 vs 片段）**三组组合显式拒绝**。跳过时仍会写 `--with-meta` 侧车。
+  `--manifest` 用条目里的可选 `size`（缺 size ⇒ 报错，不做逐条 Stat）。
+  `--decrypt`（判据是密文大小而落盘是明文）、`--offset/--length`（整文件 vs 片段）**两组组合显式拒绝**。
+  跳过时仍会写 `--with-meta` 侧车。
 - `--chunked` 启用并发分块下载（走 `/download/chunk`）；超过 100 MiB 自动启用；显式 `--chunked=false` 关闭自动分块，走 `GET /download` 单流；
   **0 字节文件直接产出空文件**（`X-File-Size: 0` 合法，不请求分块）
 - **断点续传恒开启**（无 `--resume` flag）：弱网中断时**保留**已收内容与同目录 sidecar
@@ -1606,6 +1607,8 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 ```
 
 - `remote` 必填（纯路径 = **当前工作目录卷**内的相对路径；无 `cd` 时用默认卷 —— 跨卷请写 `<卷>:/<路径>`）；
+- `size` 可选（`sclient list --json` 的 `size` 可直接填）：带上后 `--skip-existing` 可用
+  （判据 = 本地大小与它一致）；**缺 size 的条目在 `--skip-existing` 下直接报错**（不做逐条 Stat）；
   同一 `remote` 出现两次 ⇒ **报错**（否则后者静默覆盖）；`remote`/`local` 含 `..` 段 ⇒ **解析期报错并给行号**
   （远端有服务端兜底，但**本地落点没有**，清单可能来自外部工具）；
 - 卷边界：**卷可直接写在清单里**（`"remote":"<卷>:/<路径>"`）——命令会在创建客户端前采用该卷

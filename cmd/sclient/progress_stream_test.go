@@ -63,7 +63,7 @@ func TestManifestDownload_JSONStdoutIsPure(t *testing.T) {
 	var out, errOut bytes.Buffer
 	ios := cli.IOStreams{Out: &out, ErrOut: &errOut}
 	f := &manifestFakeDownloader{}
-	if derr := runManifestDownload(cmd, ios, f, entries, manifest, 2, false, downloadDecryptor{}); derr != nil {
+	if derr := runManifestDownload(cmd, ios, f, entries, manifest, downloadOpts{jobs: 2}); derr != nil {
 		t.Fatalf("runManifestDownload: %v", derr)
 	}
 	// stdout 必须是**单个** JSON 文档（进度行不得混入）。
