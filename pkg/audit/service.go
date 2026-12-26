@@ -439,6 +439,21 @@ func (sc *Scope) MarkDone(ctx context.Context) error {
 	return nil
 }
 
+// Reopen 清除已提交作用域的进程内完成标记，允许同一作用域开始新一轮工作：
+// 后续 Save 会写入更大 Seq 的状态条目，ListScopes 据末条（状态）重新视为未完成；
+// 再次 MarkDone 会写新的提交条目。仅供确定性作用域（如卷扫描）在重建/重扫时复用，
+// 不改变既有「MarkDone 后直接写返回 ErrScopeClosed」契约。
+func (sc *Scope) Reopen() {
+	if sc == nil || sc.svc == nil {
+		return
+	}
+	sc.svc.mu.Lock()
+	if st := sc.svc.scopes[sc.id]; st != nil {
+		st.done = false
+	}
+	sc.svc.mu.Unlock()
+}
+
 // Close 结束作用域（不再接受写入）。
 func (sc *Scope) Close() error {
 	if sc == nil || sc.svc == nil {

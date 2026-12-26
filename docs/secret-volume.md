@@ -299,9 +299,10 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 - **失效与清理**：写操作调用 `invalidateIndexSnapshot` 时同时删除完整快照与 `.scan`（防止旧检查点
   在写后重启被误续扫）；命中完整快照（含顶层目录不存在）也清理残留 `.scan`。
 - **审计 WAL + 恢复包**：每次扫描/续扫用确定性审计作用域 `volscan.<owner>.<name>.<hash>`
-  （`pkg/audit` Scope.Save 记录 `phase/done/total`；成功且快照落盘后 MarkDone；中断则保留
-  未完成作用域）；启动恢复协调器（`pkg/recovery` legacy `user-volume-scan`）枚举未完成作用域
-  并在日志可见，实际续扫由用户卷后台恢复发现 `.scan` 自动接续。
+  （`pkg/audit` Scope.Save 记录 `phase/done/total`；仅实际写过扫描进度时 MarkDone，完整快照命中不追加
+  冗余 WAL；同进程重建/重扫经 `Scope.Reopen` 续写；中断则保留未完成作用域）；启动恢复协调器
+  （`pkg/recovery` legacy `user-volume-scan`）枚举未完成作用域并在日志可见，实际续扫由用户卷后台
+  恢复发现 `.scan` 自动接续。
 - **启动恢复非阻塞**：`restoreUserVolumesAsync` 同步阶段只读 store 并标记 `scanning`（API/UI
   显示「扫描中…」且暂不可用/不可删），后台按有界并发（`restoreMaxParallel=4`）按依赖分轮恢复；
   扫描完成才 `AddExternalVolume`（数据面 fail-closed）并转 `active`；失败转 `disabled+原因`。运行时状态键为

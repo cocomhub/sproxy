@@ -646,6 +646,93 @@ func TestLoadIndex_ScanCheckpointPathOnlyResumesWithoutFullSnapshot(t *testing.T
 	}
 }
 
+// TestLoadIndex_IgnoresBadScanCheckpoints 覆盖无效/不匹配 `.scan` 检查点的 fail-safe 回退：
+// 损坏文件 / Partial=false（误拷完整快照）/ 顶层容器集合不匹配 / dir_metas 含未知容器，
+// 均应回退全量扫描并最终清理检查点，索引结果与全量一致。
+func TestLoadIndex_IgnoresBadScanCheckpoints(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	// 参考全量索引条目数。
+	refOpts := resumeTestOpts("", nil)
+	refOpts.TempDir = t.TempDir()
+	refFS, err := NewFS(syncpkg.NewLocalFS(backing, nil), refOpts)
+	if err != nil {
+		t.Fatalf("参考全量 NewFS: %v", err)
+	}
+	wantEntries := len(refFS.index)
+	if wantEntries == 0 {
+		t.Fatal("参考索引为空")
+	}
+
+	// 工具 fs：用于写加密的坏检查点与拿容器清单。
+	writerOpts := resumeTestOpts("", nil)
+	writerOpts.TempDir = t.TempDir()
+	writer, err := NewFS(syncpkg.NewLocalFS(backing, nil), writerOpts)
+	if err != nil {
+		t.Fatalf("writer NewFS: %v", err)
+	}
+	cs := writer.snapshotContainers.Load()
+	if cs == nil || len(*cs) == 0 {
+		t.Fatal("writer 缺少容器清单")
+	}
+	containers := append([]string(nil), (*cs)...)
+	baseSnap := func() *indexSnapshot {
+		return &indexSnapshot{
+			Version: indexSnapshotVersion, Algorithm: writerOpts.Algorithm,
+			SecretFP: snapshotSecretFP(writerOpts.Secret), Containers: containers,
+			DirSegs: map[string]string{}, DirIDs: map[string]string{},
+			Partial: true,
+		}
+	}
+	cases := []struct {
+		name  string
+		write func(p string)
+	}{
+		{"corrupt_garbage", func(p string) { _ = os.WriteFile(p, []byte("not a snapshot"), 0o600) }},
+		{"partial_false", func(p string) {
+			s := baseSnap()
+			s.Partial = false
+			s.ScanPhase = scanCheckpointPhaseContainers
+			writer.writeSnapshotFile(p, s, true)
+		}},
+		{"root_mismatch", func(p string) {
+			s := baseSnap()
+			s.ScanPhase = scanCheckpointPhaseContainers
+			s.Containers = []string{"ghost-container-does-not-exist"}
+			writer.writeSnapshotFile(p, s, true)
+		}},
+		{"dir_metas_unknown_container", func(p string) {
+			s := baseSnap()
+			s.ScanPhase = scanCheckpointPhaseDirMetas
+			s.DirScans = []indexSnapshotDirScan{{Container: "ghost-container-does-not-exist"}}
+			writer.writeSnapshotFile(p, s, true)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snapPath := filepath.Join(t.TempDir(), "vol.idx")
+			tc.write(snapPath + ".scan")
+			opts := resumeTestOpts(snapPath, nil)
+			opts.TempDir = t.TempDir()
+			fs, nerr := NewFS(syncpkg.NewLocalFS(backing, nil), opts)
+			if nerr != nil {
+				t.Fatalf("坏检查点应回退全量扫描而非失败: %v", nerr)
+			}
+			t.Cleanup(func() {
+				if fs.snapshotRebuildStop != nil {
+					close(fs.snapshotRebuildStop)
+				}
+			})
+			if len(fs.index) != wantEntries {
+				t.Fatalf("回退后索引条目数=%d，期望 %d", len(fs.index), wantEntries)
+			}
+			if _, serr := os.Stat(snapPath + ".scan"); !errors.Is(serr, os.ErrNotExist) {
+				t.Fatalf("完成后应删除检查点（err=%v）", serr)
+			}
+		})
+	}
+}
+
 // ctxProbeFS 的 ListDir 仅在 ctx 取消时返回 ctx.Err；否则超时返回哨兵错误（证明 NewFS 未传 ctx）。
 type ctxProbeFS struct {
 	syncpkg.FS
