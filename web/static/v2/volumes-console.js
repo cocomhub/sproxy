@@ -89,14 +89,45 @@
   // scanPollTimer 是「列表存在服务端 scanning 卷（启动恢复中）」时的自动刷新定时器：
   // 启动时恢复后台扫描，完成后需自动变为可用（用户无需手工点刷新）。
   var scanPollTimer = null;
+  // 轮询退避：首次 3s，随后倍增封顶 30s（避免长扫描每 3s 无限请求）；不在 scanning 后重置。
+  var scanPollDelay = 3000;
+  var scanPollMaxDelay = 30000;
+  var scanPollWasScanning = false;
+  var scanPollVisibleHandler = null;
 
-  /** scheduleScanningPoll 根据服务端返回的用户卷列表安排下一次扫描状态刷新（3s）。 */
+  /** nextScanPollDelay 返回下一次轮询等待时长（倍增封顶 30s；纯函数供单测）。 */
+  function nextScanPollDelay(cur) {
+    return Math.min(cur * 2, scanPollMaxDelay);
+  }
+
+  /** scheduleScanningPoll 根据服务端返回的用户卷列表安排下一次扫描状态刷新（3s 起退避封顶 30s；页面隐藏时暂定，恢复可见立即刷新）。 */
   function scheduleScanningPoll(vols, reschedule) {
     if (typeof window === 'undefined') { return; }
     if (scanPollTimer) { clearTimeout(scanPollTimer); scanPollTimer = null; }
+    if (typeof document !== 'undefined' && document.removeEventListener && scanPollVisibleHandler) {
+      document.removeEventListener('visibilitychange', scanPollVisibleHandler);
+      scanPollVisibleHandler = null;
+    }
     var scanning = (vols || []).some(function (v) { return v && v.state === 'scanning'; });
-    if (!scanning) { return; }
-    scanPollTimer = setTimeout(function () { scanPollTimer = null; if (reschedule) { reschedule(); } }, 3000);
+    scanPollWasScanning = scanning;
+    if (!scanning) { scanPollDelay = 3000; return; }
+    var delay = scanPollDelay;
+    scanPollDelay = nextScanPollDelay(scanPollDelay);
+    scanPollTimer = setTimeout(function () {
+      scanPollTimer = null;
+      if (typeof reschedule !== 'function') { return; }
+      if (typeof document !== 'undefined' && document.hidden && document.addEventListener) {
+        scanPollVisibleHandler = function () {
+          if (typeof document !== 'undefined' && document.hidden) { return; }
+          if (document.removeEventListener) { document.removeEventListener('visibilitychange', scanPollVisibleHandler); }
+          scanPollVisibleHandler = null;
+          reschedule();
+        };
+        document.addEventListener('visibilitychange', scanPollVisibleHandler);
+        return;
+      }
+      reschedule();
+    }, delay);
   }
 
   /** mergePendingVolumes 把后台扫描中的卷并入列表（同名已在列表时不重复追加）。 */
@@ -488,6 +519,8 @@
         // 用户只看到「没有用户卷」，以为卷真的都没了）。
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-vl-user-empty').unknown(); }
         banner(errText(e, '用户卷读取'), 'warn', errTech(e));
+        // 之前列表有 scanning 卷时，瞬时读取失败后继续按退避重试（否则轮询静默停止）。
+        if (scanPollWasScanning) { scheduleScanningPoll([{ state: 'scanning' }], loadUser); }
       });
   }
 
@@ -1163,6 +1196,6 @@ function secretRefVolumes(volumes, name) {
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, openCreateSecret: createSecret, openCreateVolume: createUserVolume, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, mergePendingVolumes: mergePendingVolumes, scheduleScanningPoll: scheduleScanningPoll, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget, targetPreviewParts: targetPreviewParts, targetPreviewText: targetPreviewText, secretRefVolumes: secretRefVolumes };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, mergePendingVolumes: mergePendingVolumes, scheduleScanningPoll: scheduleScanningPoll, nextScanPollDelay: nextScanPollDelay, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget, targetPreviewParts: targetPreviewParts, targetPreviewText: targetPreviewText, secretRefVolumes: secretRefVolumes };
   }
 })();
