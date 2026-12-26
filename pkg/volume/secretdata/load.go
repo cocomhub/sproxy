@@ -17,7 +17,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -186,7 +188,7 @@ func (s *SecretdataFS) loadMetaFiles(ctx context.Context, inner []syncpkg.Entry,
 		wg.Add(1)
 		go func(f syncpkg.Entry) {
 			defer wg.Done()
-			if lerr := s.loadContainerFileMetaGated(ctx, container, dirPath, f); lerr != nil && strict {
+			if lerr := s.loadContainerFileMetaGated(ctx, container, dirPath, f, strict); lerr != nil && strict {
 				mu.Lock()
 				if firstErr == nil {
 					firstErr = lerr
@@ -202,15 +204,74 @@ func (s *SecretdataFS) loadMetaFiles(ctx context.Context, inner []syncpkg.Entry,
 	return nil
 }
 
-// loadContainerFileMetaGated 限制并发（scanMetaGate 限远程限流 + loadGate 限 scrypt 内存）。
-func (s *SecretdataFS) loadContainerFileMetaGated(ctx context.Context, container, dirPath string, f syncpkg.Entry) error {
+// defaultScanMetaAttempts / defaultScanMetaRetryBase 是续扫严格模式下单文件 meta
+// 读取瞬时失败的退避重试预算（含首次；5s/20s 封顶与列目录重试一致，避免远端限流抖动把整卷打 disabled）。
+const (
+	defaultScanMetaAttempts  = 3
+	defaultScanMetaRetryBase = 5 * time.Second
+)
+
+// metaRetryPolicy 返回单文件 meta 读取的重试次数与退避基数（仅 strict 续扫启用重试）。
+func (s *SecretdataFS) metaRetryPolicy(strict bool) (attempts int, base time.Duration) {
+	if !strict {
+		return 1, 0
+	}
+	attempts = s.opts.metaRetryAttempts
+	if attempts <= 0 {
+		attempts = defaultScanMetaAttempts
+	}
+	base = s.opts.metaRetryBase
+	if base <= 0 {
+		base = defaultScanMetaRetryBase
+	}
+	return attempts, base
+}
+
+// fileMetaRetryable 判定单文件 meta 错误是否值得退避重试（NotExist/取消/非严格不重试）。
+func fileMetaRetryable(ctx context.Context, strict bool, err error) bool {
+	return strict && ctx.Err() == nil &&
+		!errors.Is(err, fs.ErrNotExist) && !errors.Is(err, os.ErrNotExist)
+}
+
+// loadContainerFileMetaGated 限制并发（scanMetaGate 限远程限流 + loadGate 限 scrypt 内存）；
+// strict 模式下对非 NotExist 的瞬时失败做有限次退避重试（锁外退避，不持闸睡眠）。
+func (s *SecretdataFS) loadContainerFileMetaGated(ctx context.Context, container, dirPath string, f syncpkg.Entry, strict bool) error {
+	attempts, base := s.metaRetryPolicy(strict)
+	var lastErr error
+	for attempt := range attempts {
+		if attempt > 0 && !sleepctx.Wait(ctx, listInnerRetryDelay(attempt, base, defaultListInnerRetryCap)) {
+			return ctx.Err()
+		}
+		release := s.enterMetaGates()
+		lerr := s.loadContainerFileMeta(ctx, container, dirPath, f)
+		release()
+		if lerr == nil {
+			return nil
+		}
+		lastErr = lerr
+		if !fileMetaRetryable(ctx, strict, lerr) {
+			return lerr
+		}
+		if attempt+1 < attempts {
+			slog.Warn("secretdata: 加载文件 meta 失败，退避后重试（远端抖动/限流）",
+				"container", container, "meta", f.Name, "attempt", attempt+1, "attempts", attempts, "error", lerr)
+		}
+	}
+	return lastErr
+}
+
+// enterMetaGates 获取 scanMetaGate + loadGate，返回释放函数（锁外退避：每轮重试重新获取）。
+func (s *SecretdataFS) enterMetaGates() func() {
 	if s.scanMetaGate != nil {
 		s.scanMetaGate <- struct{}{}
-		defer func() { <-s.scanMetaGate }()
 	}
 	s.loadGate <- struct{}{}
-	defer func() { <-s.loadGate }()
-	return s.loadContainerFileMeta(ctx, container, dirPath, f)
+	return func() {
+		<-s.loadGate
+		if s.scanMetaGate != nil {
+			<-s.scanMetaGate
+		}
+	}
 }
 
 // loadContainerFileMeta 解密单个文件 meta 并登记索引（逻辑 rel = 容器逻辑路径 + basename，
