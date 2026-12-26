@@ -951,11 +951,14 @@ func runServerMain(cmd *cobra.Command, args []string) error {
 	reportPlaintextExposure(logger, cfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rt := &runServerRuntime{ctx: ctx, cfg: cfg, logger: logger, mux: http.NewServeMux()}
-	defer rt.runTeardown()
 	// 日志文件 sink 在进程退出前关闭（幂等；与装配失败的提前返回共用同一 Once）。
 	defer closeLoggerManager()
+	rt := &runServerRuntime{ctx: ctx, cfg: cfg, logger: logger, mux: http.NewServeMux()}
+	// 注意 defer 顺序（LIFO）：日志 sink 注册最早（最后关闭）；先 teardown 后 cancel 注册
+	// ⇒ 退出/装配失败时**先 cancel** 根 ctx（通知后台恢复/周期任务退出），再执行
+	// runTeardown（等待后台恢复收敛并关闭 Set/Handlers），最后关闭日志文件。
+	defer rt.runTeardown()
+	defer cancel()
 	if err := rt.assemble(); err != nil {
 		return err
 	}
@@ -1736,8 +1739,8 @@ func (rt *runServerRuntime) setupSync(h *server.Handlers) error {
 	rt.setupSyncConflictIndex(exec, h, logger)
 	setupMeshFSFactory(exec, cfg, h, logger)
 	rt.setupSyncVolumeBackends(exec, h, logger)
-	uvStore, restoreDone := rt.setupSyncUserStore(h, logger)
-	return rt.buildSyncManager(h, remotes, exec, uvStore, restoreDone, logger)
+	uvStore, restore := rt.setupSyncUserStore(h, logger)
+	return rt.buildSyncManager(h, remotes, exec, uvStore, restore, logger)
 }
 
 // buildSyncRemotes 把 cfg.SyncRemotes 转换为 syncmgr.RemoteConfig 列表。
@@ -1822,7 +1825,7 @@ func (rt *runServerRuntime) setupSyncVolumeBackends(exec *syncexec.Executor, h *
 //
 // 远程加密卷首次/中断恢复扫描可达数分钟，不得阻塞服务启动：同步阶段仅读 store + 标记
 // scanning，扫描在后台进行（失败标 disabled）；返回的 done 通道供同步任务恢复等待依赖。
-func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.Logger) (*uservolume.Store, <-chan struct{}) {
+func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.Logger) (*uservolume.Store, *userVolumeRestore) {
 	cfg := rt.cfg
 	var uvMasterKey []byte
 	if cfg.CredentialStore.Encrypt {
@@ -1837,7 +1840,7 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 	// 解析用户卷 extra.cache，其卷事实来源就是本 store 的按名索引（见
 	// pkg/server/volume_cache_wiring.go 的 volumeInfo）。
 	h.SetUserVolumeStore(uvStore)
-	done, rErr := restoreUserVolumesAsync(rt.ctx, h.AuditService, h.Volumes(), uvStore,
+	restore, rErr := restoreUserVolumesAsync(rt.ctx, h.AuditService, h.Volumes(), uvStore,
 		logger.With("component", "user_volumes"), restoreObserver{
 			scanning: h.UserVolumeRuntime.MarkScanning,
 			failed:   h.UserVolumeRuntime.MarkDisabled,
@@ -1848,16 +1851,25 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 	if rErr != nil {
 		logger.Warn("用户卷恢复扫描失败（用户卷功能降级为不可用）", "error", rErr)
 	}
-	return uvStore, done
+	if restore != nil {
+		// 退出/装配失败时先 cancel 根 ctx（defer 顺序），teardown 再等后台恢复收敛（上限 30s），
+		// 避免关闭 Set/Handlers 与在途扫描竞态。
+		rt.addCleanup(func() { waitUserVolumeRestoreDone(restore.done, logger) })
+	}
+	return uvStore, restore
 }
 
 // buildSyncManager 构造 SyncManager 并装配配额/告警/用户卷归属校验（析构闭包收进 rt.cleanups）。
 //
 // restoreGate 是用户卷后台恢复完成信号：已持久化的同步任务（中断重启的 syncing/retrying）
 // 等它关闭后再恢复执行，避免用户卷仍在扫描时任务拿不到卷而误判失败。
-func (rt *runServerRuntime) buildSyncManager(h *server.Handlers, remotes []syncmgr.RemoteConfig, exec *syncexec.Executor, uvStore *uservolume.Store, restoreGate <-chan struct{}, logger *slog.Logger) error {
+func (rt *runServerRuntime) buildSyncManager(h *server.Handlers, remotes []syncmgr.RemoteConfig, exec *syncexec.Executor, uvStore *uservolume.Store, restore *userVolumeRestore, logger *slog.Logger) error {
 	cfg := rt.cfg
-	syncMgr := syncmgr.NewManager(syncmgr.ManagerOptions{TenantRoot: h.SyncTenantResolver(), ListTenants: h.SyncTenantList(), Quota: nil, QuotaCat: int(capacity.CategoryUserFiles), Remotes: remotes, Executor: exec, Logger: logger.With("component", "sync"), RecoverAfter: restoreGate, Config: &syncmgr.Config{
+	var recoverGate func(owner, volume string) <-chan struct{}
+	if restore != nil {
+		recoverGate = restore.wait
+	}
+	syncMgr := syncmgr.NewManager(syncmgr.ManagerOptions{TenantRoot: h.SyncTenantResolver(), ListTenants: h.SyncTenantList(), Quota: nil, QuotaCat: int(capacity.CategoryUserFiles), Remotes: remotes, Executor: exec, Logger: logger.With("component", "sync"), RecoverGate: recoverGate, Config: &syncmgr.Config{
 		MaxConcurrent:  cfg.Sync.MaxConcurrent,
 		TaskTTL:        cfg.Sync.TaskTTL,
 		MaxRetries:     cfg.Sync.MaxRetries,

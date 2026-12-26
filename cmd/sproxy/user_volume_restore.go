@@ -24,6 +24,7 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -47,11 +48,50 @@ type restoreObserver struct {
 	scanning func(owner, name string)
 }
 
+// restoreMaxParallel 是启动后台恢复单个卷的最大并发数（限流：避免多卷同时扫描
+// 触发远端限流；同时避免一个慢卷阻塞其它健康卷恢复与同步任务）。
+const restoreMaxParallel = 4
+
+// restoreGate 是单卷恢复的完成门（channel 关闭 = 该卷恢复尝试结束，成功或失败）。
+type restoreGate struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (g *restoreGate) close() {
+	if g != nil {
+		g.once.Do(func() { close(g.ch) })
+	}
+}
+
+func restoreGateKey(owner, name string) string {
+	return owner + "\x00" + name
+}
+
+// userVolumeRestore 是后台用户卷恢复的句柄：done 在全部卷处理完后关闭；
+// gate(owner, name) 返回该卷单独的完成通道（非待恢复卷 ⇒ nil，不等待）。
+type userVolumeRestore struct {
+	done  <-chan struct{}
+	gates map[string]*restoreGate
+}
+
+// wait 返回某 (owner, 卷名) 的恢复完成通道（nil = 无需等待）。
+func (r *userVolumeRestore) wait(owner, name string) <-chan struct{} {
+	if r == nil || r.gates == nil {
+		return nil
+	}
+	if g := r.gates[restoreGateKey(owner, name)]; g != nil {
+		return g.ch
+	}
+	return nil
+}
+
 // restoreUserVolumesAsync 同步扫描 store 并标记待恢复卷为 scanning，随后**后台**执行恢复。
-// 返回的 done 通道在全部待恢复卷处理完（成功/失败/跳过）后关闭；store.ScanRestore 本身失败
-// 返回 error（同步失败，由调用方告警降级）。
+// 独立卷按有界并发恢复（restoreMaxParallel），嵌套封装卷按源卷就绪分轮；
+// 每卷完成（成功/失败）即关闭该卷的等待门，供 syncmgr 按卷唤醒持久化同步任务。
+// store.ScanRestore 本身失败返回 error（同步失败，由调用方告警降级）。
 func restoreUserVolumesAsync(ctx context.Context, auditSvc *audit.Service, set *registry.Set,
-	store *uservolume.Store, log *slog.Logger, obs ...restoreObserver) (<-chan struct{}, error) {
+	store *uservolume.Store, log *slog.Logger, obs ...restoreObserver) (*userVolumeRestore, error) {
 	if set == nil || store == nil {
 		return nil, nil
 	}
@@ -62,6 +102,7 @@ func restoreUserVolumesAsync(ctx context.Context, auditSvc *audit.Service, set *
 	warnOpenACLUserVolumes(uvs, log)
 	onFailed, onOK, onScanning := bindRestoreObserver(obs)
 	pending := make([]uservolume.Volume, 0, len(uvs))
+	gates := make(map[string]*restoreGate, len(uvs))
 	for _, uv := range uvs {
 		// 已在 config.yaml 声明的同名卷以配置为准（同步阶段直接标 ok，不进扫描队列）。
 		if _, exists := set.ByNameFor("", uv.Name); exists {
@@ -71,21 +112,57 @@ func restoreUserVolumesAsync(ctx context.Context, auditSvc *audit.Service, set *
 			continue
 		}
 		onScanning(uv.Owner, uv.Name)
+		gates[restoreGateKey(uv.Owner, uv.Name)] = &restoreGate{ch: make(chan struct{})}
 		pending = append(pending, uv)
 	}
 	if len(pending) == 0 {
 		return nil, nil
 	}
 	done := make(chan struct{})
+	res := &userVolumeRestore{done: done, gates: gates}
 	go func() {
 		defer close(done)
+		// 任何未走到 markOK/markFailed 的卷（如 ctx 取消跳过）也必须放行等待它的同步任务，
+		// 绝不让恢复门永久悬空。
+		defer func() {
+			for _, g := range gates {
+				g.close()
+			}
+		}()
 		started := time.Now()
+		closeGate := func(owner, name string) {
+			if g := gates[restoreGateKey(owner, name)]; g != nil {
+				g.close()
+			}
+		}
+		markFailed := func(owner, name, reason string) {
+			onFailed(owner, name, reason)
+			closeGate(owner, name)
+		}
+		markOK := func(owner, name string) {
+			onOK(owner, name)
+			closeGate(owner, name)
+		}
 		run := &restoreRun{auditSvc: auditSvc, set: set, store: store, log: log,
-			markFailed: onFailed, markOK: onOK}
+			markFailed: markFailed, markOK: markOK}
 		n := run.list(ctx, pending)
 		log.Info("用户卷后台恢复完成", "volumes", n, "pending", len(pending), "elapsed", time.Since(started).String())
 	}()
-	return done, nil
+	return res, nil
+}
+
+// waitUserVolumeRestoreDone 等待后台用户卷恢复退出（上限 30s；仅用于优雅关闭/装配失败 teardown）。
+func waitUserVolumeRestoreDone(done <-chan struct{}, log *slog.Logger) {
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		if log != nil {
+			log.Warn("等待用户卷后台恢复退出超时（继续关闭；扫描进度取决于 .scan 检查点）")
+		}
+	}
 }
 
 // restoreRun 是一次用户卷恢复的上下文与回调（拆出以控恢复循环认知复杂度）。
@@ -98,45 +175,70 @@ type restoreRun struct {
 	markOK     func(owner, name string)
 }
 
-// list 是该次恢复的循环主体。
+// list 按依赖分轮恢复用户卷：每轮把「非嵌套或源卷已就绪」的卷并发恢复（有界并发），
+// 未就绪源卷的嵌套卷留到下一轮；无进展轮逐卷兜底（源卷失败/缺失时单卷告警跳过，避免死循环）。
 func (r *restoreRun) list(ctx context.Context, uvs []uservolume.Volume) int {
 	restored := 0
-	pending := uvs
-	for {
-		var next []uservolume.Volume
-		progressed, n := r.round(ctx, pending, &next, restored)
-		restored = n
-		if len(next) == 0 {
+	pending := append([]uservolume.Volume(nil), uvs...)
+	for len(pending) > 0 {
+		if ctx.Err() != nil {
 			return restored
 		}
-		if !progressed {
-			// 无进展：剩余卷源卷不可恢复（被跳过/缺失）→ 逐个落位（单卷失败即告警跳过），
-			// 避免死循环（兼容旧行为，装配容忍单盘坏）。
-			return r.sequential(ctx, next, restored)
+		ready := make([]uservolume.Volume, 0, len(pending))
+		deferred := make([]uservolume.Volume, 0, len(pending))
+		for _, uv := range pending {
+			base, _, nested := splitNestedUVTarget(uv)
+			if nested && !setVolumeReadyFor(r.set, uv.Owner, base) {
+				deferred = append(deferred, uv) // 源卷未就绪 → 暂缓本轮（依赖后置）。
+				continue
+			}
+			ready = append(ready, uv)
 		}
-		pending = next
+		if len(ready) == 0 {
+			// 无进展：剩余卷源卷不可恢复 → 逐个落位（单卷失败即告警跳过），
+			// 避免死循环（兼容旧行为，装配容忍单盘坏）。
+			return r.sequential(ctx, deferred, restored)
+		}
+		restored += r.restoreWave(ctx, ready)
+		pending = deferred
 	}
+	return restored
 }
 
-// round 处理一轮依赖恢复：返回（是否有进展，累计成功数），未就绪源卷的卷拷入 next。
-func (r *restoreRun) round(ctx context.Context, pending []uservolume.Volume, next *[]uservolume.Volume, restored int) (bool, int) {
-	progressed := false
-	for _, uv := range pending {
+// restoreWave 并发恢复一轮已就绪卷（上限 restoreMaxParallel，取消时尽快收敛）。
+func (r *restoreRun) restoreWave(ctx context.Context, ready []uservolume.Volume) int {
+	if len(ready) == 1 {
 		if ctx.Err() != nil {
-			// 关闭/取消：未恢复卷保持 scanning 状态不可服务（进程即将退出，无影响）。
-			return progressed, restored
+			return 0
 		}
-		base, _, nested := splitNestedUVTarget(uv)
-		if nested && !setVolumeReadyFor(r.set, uv.Owner, base) {
-			*next = append(*next, uv) // 源卷未就绪 → 暂缓本轮（依赖后置）。
-			continue
+		if restoreOneUserVolume(ctx, r.auditSvc, r.set, r.store, r.log, ready[0], r.markFailed, r.markOK) {
+			return 1
 		}
-		if restoreOneUserVolume(ctx, r.auditSvc, r.set, r.store, r.log, uv, r.markFailed, r.markOK) {
-			restored++
-		}
-		progressed = true
+		return 0
 	}
-	return progressed, restored
+	sem := make(chan struct{}, restoreMaxParallel)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	n := 0
+	for _, uv := range ready {
+		sem <- struct{}{}
+		if ctx.Err() != nil {
+			<-sem
+			break
+		}
+		wg.Add(1)
+		go func(uv uservolume.Volume) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if restoreOneUserVolume(ctx, r.auditSvc, r.set, r.store, r.log, uv, r.markFailed, r.markOK) {
+				mu.Lock()
+				n++
+				mu.Unlock()
+			}
+		}(uv)
+	}
+	wg.Wait()
+	return n
 }
 
 // sequential 是无进展轮的兜底：逐卷尝试恢复（单卷失败跳过，不阻塞其它卷）。
