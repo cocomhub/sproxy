@@ -26,8 +26,10 @@ func TestEnsureDefaultSecretSnapshotPath(t *testing.T) {
 	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "vault", volume.TypeSecretdata, explicit, true); out["index_snapshot_path"] != "/x/y.snap" {
 		t.Fatalf("显式路径不得覆盖：%v", out)
 	}
-	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "vault", volume.TypeSecretdata, nil, false); out == nil || out["index_snapshot_path"] != want {
-		t.Fatalf("非本地（远端）target 也应注入默认快照/续扫路径：%v", out)
+	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "vault", volume.TypeSecretdata, nil, false); out == nil || out["scan_checkpoint_path"] != want+".scan" {
+		t.Fatalf("远端 target 仅应注入续扫检查点路径（不默认信任完整快照）：%v", out)
+	} else if _, hasSnap := out["index_snapshot_path"]; hasSnap {
+		t.Fatalf("远端 target 默认不得注入 index_snapshot_path：%v", out)
 	}
 	other := map[string]any{"target": "main/s"}
 	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "plain", "baidupcs", other, true); len(out) != 1 || out["target"] != "main/s" {

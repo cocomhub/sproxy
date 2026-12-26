@@ -170,6 +170,10 @@ type Options struct {
 	// 同路径 `.scan` 后缀文件保存**断点续扫检查点**（Partial 标记；仅用于继续未完成的
 	// 首次扫描，绝不作为可用索引直接服务）。
 	IndexSnapshotPath string
+	// ScanCheckpointPath 是独立的断点续扫检查点路径（空 ⇒ 由 IndexSnapshotPath+".scan" 派生）。
+	// 用于远端 target 默认场景：只启用续扫检查点而不保存/信任完整索引快照（避免多实例/
+	// 带外改写后陈旧快照被长期信任），扫描成功后删除检查点，下次重启重新全量扫描。
+	ScanCheckpointPath string
 
 	// ScanJournal 是长扫描进度日志（可选；由装配层从 ctx 注入审计 WAL 作用域实现）。
 	// nil = 不记录（仍可通过 `.scan` 检查点断点续扫）。

@@ -436,21 +436,25 @@ func (s *SecretdataFS) finalizeSnapshotFile(tmp, p string, gen uint64) bool {
 // 成本 O(1)（删一个文件）；下次启动全量重建，但因 meta blob 已在本机密文缓存
 // （Options.MetaCacheDir），重建只需本地读 + 解密 + 容器列举，不再触发网盘全量下载。
 func (s *SecretdataFS) invalidateIndexSnapshot() {
-	if s.opts.IndexSnapshotPath == "" {
+	if s.opts.IndexSnapshotPath == "" && s.partialScanPath() == "" {
 		return
 	}
 	s.snapshotGen.Add(1) // 代际自增 ⇒ 在途的慢路径写入提交前会放弃
-	if err := os.Remove(s.opts.IndexSnapshotPath); err == nil {
-		slog.Debug("secretdata: 索引快照已失效（写操作后需重建）")
+	if s.opts.IndexSnapshotPath != "" {
+		if err := os.Remove(s.opts.IndexSnapshotPath); err == nil {
+			slog.Debug("secretdata: 索引快照已失效（写操作后需重建）")
+		}
 	}
 	// **未完成的 `.scan` 检查点也必须失效**：它同样只反映「装配时刻」的索引。
 	// 若写操作后仍留旧检查点（例：上次扫描收口时写快照后崩溃、或删 .scan 失败），
 	// 下次启动会从旧进度续扫并跳过已变更容器/漏掉写后新文件（GC 复用不完整索引
 	// 还会误清孤儿）。与完整快照同生命周期，写路径统一清理。
 	s.removePartialScan()
-	// **调度一次 debounce 重建**（取代旧的永久闩锁）：让下次启动仍能命中快照。
-	// 快照实测仅 **256 KB**（P1 剥离 `Meta` 后），重建成本可忽略。
-	s.scheduleSnapshotRebuild()
+	if s.opts.IndexSnapshotPath != "" {
+		// **调度一次 debounce 重建**（取代旧的永久闩锁）：让下次启动仍能命中快照。
+		// 快照实测仅 **256 KB**（P1 剥离 `Meta` 后），重建成本可忽略。
+		s.scheduleSnapshotRebuild()
+	}
 }
 
 // snapshotRootMatches 校验快照容器树的**顶层目录集合**与本次卷根列举一致。

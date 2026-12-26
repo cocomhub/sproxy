@@ -271,8 +271,9 @@ func secretdataOptionsFromVolume(v volume.Volume, rep secretdata.IssueReporter) 
 		BlockletCacheBytes: vcExtraByteSize(v, "blocklet_cache_bytes"),
 		// span_cache_dir / span_cache_bytes 已废除：装配期映射为缓存池（见
 		// secret_cache_pool.go），此处不再解析（避免两套落点并存）。
-		IndexSnapshotPath: volume.ExtraStr(v.Extra, "index_snapshot_path"),
-		MetaCacheDir:      volume.ExtraStr(v.Extra, "meta_cache_dir"),
+		IndexSnapshotPath:  volume.ExtraStr(v.Extra, secretdata.ExtraIndexSnapshotPath),
+		ScanCheckpointPath: volume.ExtraStr(v.Extra, secretdata.ExtraScanCheckpointPath),
+		MetaCacheDir:       volume.ExtraStr(v.Extra, "meta_cache_dir"),
 		// meta_cache_bytes：L1b（**内存**缓存）字节上限（零值 ⇒ 默认 256 MiB；负值 ⇒ 关闭缓存）。
 		MetaCacheBytes: vcExtraByteSize(v, "meta_cache_bytes"),
 		// meta_cache_quota_bytes：L1a（**磁盘**精简缓存）配额（零值 ⇒ 默认 2 GiB；负值 ⇒ 不限制）。

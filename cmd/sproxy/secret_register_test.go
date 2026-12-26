@@ -219,8 +219,26 @@ func TestSetupSecretBackends_Secretdata(t *testing.T) {
 	}
 }
 
+// TestSecretdataOptionsFromVolume_ScanCheckpointPath 锁 checkpoint-only 运行时 extra
+// 正确映射到 Options.ScanCheckpointPath（远端默认续扫路径，不启用完整快照）。
+func TestSecretdataOptionsFromVolume_ScanCheckpointPath(t *testing.T) {
+	t.Parallel()
+	v := volume.Volume{Name: "vault", Extra: map[string]any{
+		secretdata.ExtraScanCheckpointPath: filepath.Join(t.TempDir(), "vault.scan"),
+	}}
+	opts, err := secretdataOptionsFromVolume(v, nil)
+	if err != nil {
+		t.Fatalf("secretdataOptionsFromVolume: %v", err)
+	}
+	if opts.IndexSnapshotPath != "" {
+		t.Fatalf("仅检查点模式不得启用完整快照 opts.IndexSnapshotPath=%q", opts.IndexSnapshotPath)
+	}
+	if want := v.Extra[secretdata.ExtraScanCheckpointPath].(string); opts.ScanCheckpointPath != want {
+		t.Fatalf("ScanCheckpointPath=%q，want %q", opts.ScanCheckpointPath, want)
+	}
+}
+
 // TestRegisterSecretVolumeBackends_Unconditional（Imp-1 装配门控回归）：生产装配路径
-// registerSecretVolumeBackendsWith(nil) + storeSecretDataSet() 在**与 sync 解耦**下打通：
 //   - registerSecretVolumeBackends 早于卷装配即注册 secrets/secretdata 生产类型
 //     （config 声明 type:secretdata/secrets 卷时 assembleVolumes 不会「未注册后端」panic）；
 //   - storeSecretDataSet 把装配卷集 Store 进 secretDataSet → 生产 "secretdata" 类型经
