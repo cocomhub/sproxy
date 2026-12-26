@@ -418,6 +418,96 @@ func TestLoadIndex_StrictMetaRetriesTransientFailure(t *testing.T) {
 	}
 }
 
+// phaseFailFS 在某个路径第二次 ListDirNames 时注入错误（模拟 Phase 1 远端限流），
+// 用于验证 Phase 0 容器清单检查点（`.scan` phase=containers）可在重启跳过 dirContainers。
+type phaseFailFS struct {
+	syncpkg.FS
+	mu      sync.Mutex
+	counts  map[string]int
+	calls   int
+	failErr error
+}
+
+func (f *phaseFailFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
+	f.mu.Lock()
+	f.calls++
+	if f.counts == nil {
+		f.counts = map[string]int{}
+	}
+	f.counts[p]++
+	failing := f.failErr != nil && p != "" && f.counts[p] == 2
+	f.mu.Unlock()
+	if failing {
+		return nil, f.failErr
+	}
+	if nl, ok := syncpkg.AssertNameLister(f.FS); ok {
+		return nl.ListDirNames(ctx, p)
+	}
+	return f.ListDir(ctx, p)
+}
+
+func (f *phaseFailFS) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// TestLoadIndex_ResumesContainersCheckpointSkipsTreeWalk 锁 Phase 0 检查点：
+// 容器树列举完成后立即落 `.scan`（phase=containers）；随后 Phase 1 中断重启，
+// 下次应直接复用容器清单跳过 dirContainers 递归列举（远端调用数明显少于全量）。
+func TestLoadIndex_ResumesContainersCheckpointSkipsTreeWalk(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	snapPath := filepath.Join(t.TempDir(), "vol.idx")
+	fault := &phaseFailFS{FS: syncpkg.NewLocalFS(backing, nil), failErr: errors.New("injected phase1 rate limit")}
+	faultOpts := resumeTestOpts(snapPath, nil)
+	faultOpts.TempDir = t.TempDir()
+	if _, ferr := NewFS(fault, faultOpts); ferr == nil {
+		t.Fatal("Phase 1 注入限流后 NewFS 应失败（fail-closed）")
+	} else if !errors.Is(ferr, fault.failErr) {
+		t.Fatalf("错误应包含注入的限流原因: %v", ferr)
+	}
+	if _, serr := os.Stat(snapPath + ".scan"); serr != nil {
+		t.Fatalf("Phase 0 完成必须已落容器清单检查点: %v", serr)
+	}
+
+	// 参考全量扫描（独立快照路径，不命中 Phase 0 检查点）。
+	refCount := &phaseFailFS{FS: syncpkg.NewLocalFS(backing, nil)}
+	refOpts := resumeTestOpts(filepath.Join(t.TempDir(), "ref.idx"), nil)
+	refOpts.TempDir = t.TempDir()
+	refFS, err := NewFS(refCount, refOpts)
+	if err != nil {
+		t.Fatalf("参考全量扫描失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if refFS.snapshotRebuildStop != nil {
+			close(refFS.snapshotRebuildStop)
+		}
+	})
+
+	resumeCount := &phaseFailFS{FS: syncpkg.NewLocalFS(backing, nil)}
+	resumeOpts := resumeTestOpts(snapPath, nil)
+	resumeOpts.TempDir = t.TempDir()
+	resumed, err := NewFS(resumeCount, resumeOpts)
+	if err != nil {
+		t.Fatalf("从容器清单检查点续扫失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if resumed.snapshotRebuildStop != nil {
+			close(resumed.snapshotRebuildStop)
+		}
+	})
+	if len(resumed.index) != len(refFS.index) {
+		t.Fatalf("续扫索引条目数=%d，期望 %d", len(resumed.index), len(refFS.index))
+	}
+	if resumeCount.callCount() >= refCount.callCount() {
+		t.Fatalf("Phase 0 检查点未跳过容器树列举（续扫 calls=%d，全量=%d）", resumeCount.callCount(), refCount.callCount())
+	}
+	if _, serr := os.Stat(snapPath + ".scan"); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("续扫完成后应删除 .scan 检查点（err=%v）", serr)
+	}
+}
+
 // ctxProbeFS 的 ListDir 仅在 ctx 取消时返回 ctx.Err；否则超时返回哨兵错误（证明 NewFS 未传 ctx）。
 type ctxProbeFS struct {
 	syncpkg.FS
