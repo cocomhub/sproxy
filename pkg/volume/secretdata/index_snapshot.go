@@ -75,9 +75,19 @@ type indexSnapshot struct {
 	ScanPhase string `json:"scan_phase,omitempty"`
 	// DoneContainers 是已完成文件 meta 扫描的容器列表（Partial 时有意义）。
 	DoneContainers []string `json:"done_containers,omitempty"`
+	// DirScans 是 Phase 1（目录 meta 扫描）已完成容器的扫描结果（仅 dir_metas 检查点有值）。
+	DirScans []indexSnapshotDirScan `json:"dir_scans,omitempty"`
 
 	// isGzip 标记本次载入的来源是否为压缩格式（不序列化）：旧格式命中后后台重写升级。
 	isGzip bool
+}
+
+// indexSnapshotDirScan 是 Phase 1 目录 meta 扫描结果的序列化形态（dirScan 对应）。
+type indexSnapshotDirScan struct {
+	Container string   `json:"container"`
+	DM        *dirMeta `json:"dm,omitempty"`
+	HasFiles  bool     `json:"has_files,omitempty"`
+	DirPhys   int64    `json:"dir_phys,omitempty"`
 }
 
 // indexSnapshotEntry 是单文件索引项的序列化形态（metaEntry 的字段一一对应）。
