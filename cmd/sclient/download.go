@@ -283,7 +283,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 		return runRecursiveDownload(cmd, ios, svc, filename, outputPath, jobs, dec)
 	}
 
-	offset, length, rangeMode, rerr := resolveRangeFlags(cmd)
+	offset, length, rangeMode, rerr := prepareSingleDownload(cmd, outputPath)
 	if rerr != nil {
 		return rerr
 	}
@@ -885,3 +885,31 @@ func setPartialStats(st *TransferStats) { partialStats.Store(st) }
 
 // takePartialStats 取走并清空（幂等：重复调用返回 nil）。
 func takePartialStats() *TransferStats { return partialStats.Swap(nil) }
+
+// rejectDirDownloadOutput 拒绝「下载输出路径是已存在目录」的用法（单文件/区间/分块/普通下载共用）。
+//
+// 为什么在下载前判：否则会先把整文件下到 `<dir>.part` 再在 rename 时失败，白白花带宽且
+// 错误文案（`rename … file exists`）无法看出该怎么改。
+func rejectDirDownloadOutput(outputPath string) error {
+	if outputPath == "" {
+		return nil
+	}
+	st, err := os.Stat(outputPath)
+	if err != nil || !st.IsDir() {
+		return nil
+	}
+	return fmt.Errorf("%s 是目录，不能作为单文件下载的输出路径；"+
+		"请给文件路径（如 %s），下载整个目录请用 `download -r`",
+		outputPath, filepath.Join(outputPath, "<文件名>"))
+}
+
+// prepareSingleDownload 是单文件下载的前置步骤：**落点预检** + 解析区间参数。
+//
+// 落点预检在下载之前：输出路径已有同名目录时，别等整文件下完才在 rename 时失败
+// （真机：`download vault:/a.bin ./outdir` 下满后报 `rename … .part /outdir: file exists`）。
+func prepareSingleDownload(cmd *cobra.Command, outputPath string) (offset, length int64, rangeMode bool, err error) {
+	if derr := rejectDirDownloadOutput(outputPath); derr != nil {
+		return 0, 0, false, derr
+	}
+	return resolveRangeFlags(cmd)
+}
