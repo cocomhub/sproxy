@@ -452,6 +452,12 @@ func (f *phaseFailFS) callCount() int {
 	return f.calls
 }
 
+func (f *phaseFailFS) countFor(p string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.counts[p]
+}
+
 // TestLoadIndex_ResumesContainersCheckpointSkipsTreeWalk 锁 Phase 0 检查点：
 // 容器树列举完成后立即落 `.scan`（phase=containers）；随后 Phase 1 中断重启，
 // 下次应直接复用容器清单跳过 dirContainers 递归列举（远端调用数明显少于全量）。
@@ -502,6 +508,97 @@ func TestLoadIndex_ResumesContainersCheckpointSkipsTreeWalk(t *testing.T) {
 	}
 	if resumeCount.callCount() >= refCount.callCount() {
 		t.Fatalf("Phase 0 检查点未跳过容器树列举（续扫 calls=%d，全量=%d）", resumeCount.callCount(), refCount.callCount())
+	}
+	if _, serr := os.Stat(snapPath + ".scan"); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("续扫完成后应删除 .scan 检查点（err=%v）", serr)
+	}
+}
+
+// TestLoadIndex_ResumesDirMetasCheckpointSkipsScannedContainers 锁 Phase 1 目录 meta 检查点：
+// 已完成容器（dirScans）重启后不再重复 ListDir/解密；结果索引与全量一致。
+func TestLoadIndex_ResumesDirMetasCheckpointSkipsScannedContainers(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	// 先做一次全量扫描拿到容器清单与 Phase 1 结果（用于构造检查点）。
+	seedOpts := resumeTestOpts("", nil)
+	seedOpts.TempDir = t.TempDir()
+	seedFS, err := NewFS(syncpkg.NewLocalFS(backing, nil), seedOpts)
+	if err != nil {
+		t.Fatalf("seed NewFS: %v", err)
+	}
+	cs := seedFS.snapshotContainers.Load()
+	if cs == nil || len(*cs) < 2 {
+		t.Fatalf("seed 容器清单过少: %v", cs)
+	}
+	containers := append([]string(nil), (*cs)...)
+	scans, err := scanAllContainerDirMetas(context.Background(), seedFS, containers)
+	if err != nil {
+		t.Fatalf("获取 seed dirScans: %v", err)
+	}
+	if len(scans) != len(containers) {
+		t.Fatalf("dirScans=%d，container=%d", len(scans), len(containers))
+	}
+	doneCount := len(containers) / 2
+	doneScans := scans[:doneCount]
+	doneNames := make([]string, 0, doneCount)
+	for _, sc := range doneScans {
+		doneNames = append(doneNames, sc.container)
+	}
+	if seedFS.snapshotRebuildStop != nil {
+		close(seedFS.snapshotRebuildStop)
+	}
+
+	// 参考全量调用数。
+	refCount := &phaseFailFS{FS: syncpkg.NewLocalFS(backing, nil)}
+	refOpts := resumeTestOpts(filepath.Join(t.TempDir(), "ref.idx"), nil)
+	refOpts.TempDir = t.TempDir()
+	refFS, err := NewFS(refCount, refOpts)
+	if err != nil {
+		t.Fatalf("参考全量扫描失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if refFS.snapshotRebuildStop != nil {
+			close(refFS.snapshotRebuildStop)
+		}
+	})
+	if len(refFS.index) == 0 {
+		t.Fatal("参考扫描索引为空")
+	}
+
+	// 写入 Phase 1 检查点（DirScans 已完成一半容器，DirSegs/Entries 为空）并构造恢复环境。
+	snapPath := filepath.Join(t.TempDir(), "vol.idx")
+	partial := &indexSnapshot{
+		Version: indexSnapshotVersion, Algorithm: seedOpts.Algorithm,
+		SecretFP: snapshotSecretFP(seedOpts.Secret), Containers: containers,
+		Dirs: []string{}, DirSegs: map[string]string{}, DirIDs: map[string]string{},
+		Partial: true, ScanPhase: scanCheckpointPhaseDirMetas, DoneContainers: doneNames,
+	}
+	for _, sc := range doneScans {
+		partial.DirScans = append(partial.DirScans, indexSnapshotDirScan{
+			Container: sc.container, DM: sc.dm, HasFiles: sc.hasFiles, DirPhys: sc.dirPhys,
+		})
+	}
+	seedFS.writeSnapshotFile(snapPath+".scan", partial, true)
+
+	resumeCount := &phaseFailFS{FS: syncpkg.NewLocalFS(backing, nil)}
+	resumeOpts := resumeTestOpts(snapPath, nil)
+	resumeOpts.TempDir = t.TempDir()
+	resumed, err := NewFS(resumeCount, resumeOpts)
+	if err != nil {
+		t.Fatalf("从目录 meta 检查点续扫失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if resumed.snapshotRebuildStop != nil {
+			close(resumed.snapshotRebuildStop)
+		}
+	})
+	if len(resumed.index) != len(refFS.index) {
+		t.Fatalf("续扫索引条目数=%d，期望 %d", len(resumed.index), len(refFS.index))
+	}
+	// 已完成容器只在 Phase 3（文件 meta 加载）列一次；若 Phase 1 未跳过会再加一次。
+	doneContainer := doneNames[0]
+	if got := resumeCount.countFor(doneContainer); got > 1 {
+		t.Fatalf("已完成容器 %q 被重复列举 %d 次（Phase 1 未跳过检查点）", doneContainer, got)
 	}
 	if _, serr := os.Stat(snapPath + ".scan"); !errors.Is(serr, os.ErrNotExist) {
 		t.Fatalf("续扫完成后应删除 .scan 检查点（err=%v）", serr)

@@ -12,8 +12,9 @@ package secretdata
 // 方案（复用既有索引快照 + 审计 WAL，不新造持久化/恢复框架）：
 //   - Phase 0（容器树列举）完成即写 `<IndexSnapshotPath>.scan`（Partial=true,
 //     ScanPhase=containers，仅含容器清单）⇒ 重启直接跳过 dirContainers 递归列举；
-//   - 目录阶段（容器树 + 目录 meta + 路径解析）完成后，把目录状态写到同一 `.scan`
-//     （Partial=true, Phase=file_metas）；
+//   - Phase 1（目录 meta 扫描）按批并发推进，周期写 Phase=dir_metas 检查点（DirScans +
+//     已完成容器列表）⇒ 重启跳过已完成容器的列目录/解密；
+//   - Phase 2（路径解析）完成后把目录状态写到同一 `.scan`（Partial=true, Phase=file_metas）；
 //   - 文件 meta 阶段**按容器顺序**推进（降低跨容器并发突发；单容器内仍由 loadGate 限并发），
 //     每 `scanCheckpointEvery` 个容器刷新一次 Partial 检查点；同时通过审计作用域
 //     （ScanJournal）记录 done/total 进度；
@@ -38,6 +39,9 @@ import (
 
 // scanCheckpointPhaseContainers 是容器树列举完成后的检查点阶段名（跳过 Phase 0 重启直接续扫）。
 const scanCheckpointPhaseContainers = "containers"
+
+// scanCheckpointPhaseDirMetas 是 Phase 1 目录 meta 扫描中的检查点阶段名（跳过已完成容器）。
+const scanCheckpointPhaseDirMetas = "dir_metas"
 
 // scanCheckpointPhaseFileMetas 是目录阶段完成后的检查点阶段名（文件 meta 扫描中）。
 const scanCheckpointPhaseFileMetas = "file_metas"
@@ -112,7 +116,7 @@ func (s *SecretdataFS) tryResumeContainers(ctx context.Context, root []syncpkg.E
 	}
 	p := s.partialScanPath()
 	snap, ok := s.readIndexSnapshotFile(p)
-	if !ok || !snap.Partial || snap.ScanPhase != scanCheckpointPhaseContainers {
+	if !ok || !snap.Partial || (snap.ScanPhase != scanCheckpointPhaseContainers && snap.ScanPhase != scanCheckpointPhaseDirMetas) {
 		return nil, false
 	}
 	if !s.resumeCheckpointUsable(ctx, snap, root, p) {
@@ -120,9 +124,126 @@ func (s *SecretdataFS) tryResumeContainers(ctx context.Context, root []syncpkg.E
 	}
 	containers := append([]string(nil), snap.Containers...)
 	sort.Strings(containers)
-	slog.Info("secretdata: 从容器清单检查点恢复（跳过容器树递归列举）", "path", p, "containers", len(containers))
-	s.scanJournalSave(ctx, scanCheckpointPhaseContainers, len(containers), len(containers))
+	slog.Info("secretdata: 从容器清单检查点恢复（跳过容器树递归列举）", "path", p, "containers", len(containers), "phase", snap.ScanPhase)
+	s.scanJournalSave(ctx, snap.ScanPhase, len(containers), len(containers))
 	return containers, true
+}
+
+// writeScanDirMetasCheckpoint 在 Phase 1 推进过程中落检查点（已完成的 dirScan + 容器清单）。
+func (s *SecretdataFS) writeScanDirMetasCheckpoint(containers []string, scans []dirScan, done []string) {
+	if !s.resumableScanEnabled() {
+		return
+	}
+	snap := s.buildIndexSnapshot(containers)
+	snap.Partial = true
+	snap.ScanPhase = scanCheckpointPhaseDirMetas
+	snap.DoneContainers = append([]string(nil), done...)
+	snap.DirScans = make([]indexSnapshotDirScan, 0, len(scans))
+	for _, sc := range scans {
+		snap.DirScans = append(snap.DirScans, indexSnapshotDirScan{
+			Container: sc.container, DM: sc.dm, HasFiles: sc.hasFiles, DirPhys: sc.dirPhys,
+		})
+	}
+	s.writeSnapshotFile(s.partialScanPath(), snap, true)
+}
+
+// tryResumeDirMetas 尝试从 Phase 1 检查点恢复已完成的目录 meta 扫描：
+// 校验通过返回 (已完成 scans、待扫描 containers, true)；无/失效返回 (nil,nil,false)。
+func (s *SecretdataFS) tryResumeDirMetas(ctx context.Context, root []syncpkg.Entry, containers []string) ([]dirScan, []string, bool) {
+	if !s.resumableScanEnabled() {
+		return nil, nil, false
+	}
+	p := s.partialScanPath()
+	snap, ok := s.readIndexSnapshotFile(p)
+	if !ok || !snap.Partial || snap.ScanPhase != scanCheckpointPhaseDirMetas {
+		return nil, nil, false
+	}
+	if !s.resumeCheckpointUsable(ctx, snap, root, p) {
+		return nil, nil, false
+	}
+	if !snapshotContainersMatch(snap, containers) {
+		slog.Info("secretdata: 目录 meta 检查点容器集合已变化（放弃续扫）", "path", p)
+		s.removePartialScan()
+		return nil, nil, false
+	}
+	scanBy := make(map[string]dirScan, len(snap.DirScans))
+	containersSet := make(map[string]struct{}, len(containers))
+	for _, c := range containers {
+		containersSet[c] = struct{}{}
+	}
+	for _, ds := range snap.DirScans {
+		if _, dup := scanBy[ds.Container]; dup {
+			slog.Info("secretdata: 目录 meta 检查点重复容器（放弃续扫）", "path", p, "container", ds.Container)
+			s.removePartialScan()
+			return nil, nil, false
+		}
+		if _, known := containersSet[ds.Container]; !known {
+			slog.Info("secretdata: 目录 meta 检查点含未知容器（放弃续扫）", "path", p, "container", ds.Container)
+			s.removePartialScan()
+			return nil, nil, false
+		}
+		scanBy[ds.Container] = dirScan{container: ds.Container, dm: ds.DM, hasFiles: ds.HasFiles, dirPhys: ds.DirPhys}
+	}
+	scans := make([]dirScan, 0, len(scanBy))
+	remaining := make([]string, 0, len(containers)-len(scanBy))
+	for _, c := range containers {
+		if sc, done := scanBy[c]; done {
+			scans = append(scans, sc)
+			continue
+		}
+		remaining = append(remaining, c)
+	}
+	return scans, remaining, true
+}
+
+// loadDirMetasPhase 执行 Phase 1：可续扫时优先恢复检查点，否则分批扫描并周期落检查点。
+func (s *SecretdataFS) loadDirMetasPhase(ctx context.Context, root []syncpkg.Entry, containers []string) ([]dirScan, error) {
+	if !s.resumableScanEnabled() {
+		return scanAllContainerDirMetas(ctx, s, containers)
+	}
+	scans, remaining, ok := s.tryResumeDirMetas(ctx, root, containers)
+	if ok {
+		slog.Info("secretdata: 从目录 meta 检查点续扫（跳过已完成容器）",
+			"done_containers", len(scans), "remaining", len(remaining), "containers", len(containers))
+		s.scanJournalSave(ctx, scanCheckpointPhaseDirMetas, len(scans), len(containers))
+	} else {
+		scans, remaining = nil, containers
+	}
+	return s.scanDirMetasResumable(ctx, containers, scans, remaining)
+}
+
+// scanDirMetasResumable 按批次（每批 ≤ maxContainerScanParallel）并发扫描剩余容器的目录
+// meta，并周期性写 Phase 1 检查点（按容器顺序合并，保持重扫结果确定）。
+func (s *SecretdataFS) scanDirMetasResumable(ctx context.Context, containers []string, scans []dirScan, remaining []string) ([]dirScan, error) {
+	every := s.scanCheckpointEvery()
+	done := make([]string, 0, len(scans))
+	for _, sc := range scans {
+		done = append(done, sc.container)
+	}
+	since := 0
+	for start := 0; start < len(remaining); {
+		n := min(maxContainerScanParallel, len(remaining)-start)
+		batchScans, err := scanAllContainerDirMetas(ctx, s, remaining[start:start+n])
+		if err != nil {
+			return nil, err
+		}
+		scans = append(scans, batchScans...)
+		for _, sc := range batchScans {
+			done = append(done, sc.container)
+		}
+		start += n
+		since += len(batchScans)
+		if since >= every {
+			s.writeScanDirMetasCheckpoint(containers, scans, done)
+			s.scanJournalSave(ctx, scanCheckpointPhaseDirMetas, len(done), len(containers))
+			since = 0
+		}
+	}
+	if since > 0 {
+		s.writeScanDirMetasCheckpoint(containers, scans, done)
+		s.scanJournalSave(ctx, scanCheckpointPhaseDirMetas, len(done), len(containers))
+	}
+	return scans, nil
 }
 
 // writePartialScanCheckpoint 把当前目录/索引状态写为 Partial 检查点（仅续扫用）。

@@ -199,7 +199,7 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 		return nil
 	}
 	s.resetIndex()
-	scans, serr := scanAllContainerDirMetas(ctx, s, containers)
+	scans, serr := s.loadDirMetasPhase(ctx, root, containers)
 	if serr != nil {
 		return serr
 	}
