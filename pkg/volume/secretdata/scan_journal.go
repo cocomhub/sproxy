@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
 	volumepkg "github.com/cocomhub/sproxy/pkg/volume"
@@ -45,7 +46,9 @@ func sanitizeScopeSeg(s string) string {
 
 // auditScanJournal 以审计 WAL 作用域实现 volume.ScanJournal。
 type auditScanJournal struct {
-	scope *audit.Scope
+	scope    *audit.Scope
+	reopened atomic.Bool
+	saved    atomic.Bool
 }
 
 // OpenAuditScanJournal 打开（或复用）某卷扫描的审计作用域；audit 服务为 nil 时返回 (nil,nil)。
@@ -68,9 +71,16 @@ func (j *auditScanJournal) Save(ctx context.Context, phase string, done, total i
 	if j == nil || j.scope == nil {
 		return nil
 	}
+	// 确定性作用域可能在上一次扫描中已 MarkDone（同进程重建/重扫）⇒ 首写前重开。
+	if j.reopened.CompareAndSwap(false, true) {
+		j.scope.Reopen()
+	}
 	err := j.scope.Save(ctx, "scan.state", map[string]any{"phase": phase, "done": done, "total": total})
 	if errors.Is(err, audit.ErrScopeClosed) {
 		return nil
+	}
+	if err == nil {
+		j.saved.Store(true)
 	}
 	return err
 }
@@ -78,6 +88,11 @@ func (j *auditScanJournal) Save(ctx context.Context, phase string, done, total i
 // MarkDone 写扫描完成提交记录。
 func (j *auditScanJournal) MarkDone(ctx context.Context) error {
 	if j == nil || j.scope == nil {
+		return nil
+	}
+	// 本次进程/本次扫描未写过任何进度（例如完整快照命中直接启动）⇒ 不往 WAL 追加
+	// 冗余 KindDone（否则每次启动每个卷都多一条提交记录）。
+	if !j.saved.Load() {
 		return nil
 	}
 	return j.scope.MarkDone(ctx)
