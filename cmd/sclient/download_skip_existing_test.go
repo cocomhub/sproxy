@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -597,5 +599,44 @@ func TestManifestSizeZeroIsKnown(t *testing.T) {
 		downloadOpts{jobs: 1, skipExisting: true})
 	if derr != nil || ok != 0 || stats.Skipped != 1 {
 		t.Fatalf("空文件应跳过：ok=%d skipped=%d err=%v", ok, stats.Skipped, derr)
+	}
+}
+
+// TestSkipSingleDownload_WritesSidecarWithMeta 锁定单文件跳过**仍写 meta 侧车**
+// （与 `-r` 的跳过分支一致：跨文件覆盖 `--with-meta`）。
+func TestSkipSingleDownload_WritesSidecarWithMeta(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	local := filepath.Join(dir, "a.bin")
+	if err := os.WriteFile(local, []byte("abcd"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files/stat":
+			w.Header().Set("X-File-Size", "4")
+			w.Header().Set("X-File-Checksum", "x")
+			w.WriteHeader(http.StatusOK)
+		case "/api/files/meta":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"extra":{"code":"TEST-1"},"size":4}`))
+		default:
+			http.Error(w, "unexpected: "+r.URL.Path, http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	svc := client.NewFileClient(ts.URL)
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.Flags().Bool("skip-existing", true, "")
+	cmd.Flags().Bool(flagWithMeta, true, "")
+	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
+	done, err := skipSingleDownload(cmd, ios, svc, "v/a.bin", local)
+	if err != nil || !done {
+		t.Fatalf("应跳过：done=%v err=%v", done, err)
+	}
+	if _, serr := os.Stat(sidecarPathFor(local)); serr != nil {
+		t.Fatalf("跳过也应写侧车：%v", serr)
 	}
 }

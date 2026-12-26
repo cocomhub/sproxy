@@ -844,6 +844,13 @@ func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	}
 	fmt.Fprintf(progressWriter(cmd, ios), "跳过（本地已存在且大小一致）: %s\n",
 		resolveDownloadLocal(remote, outputPath))
+	// 跳过 ≠ 什么都不做：`--with-meta` 时本地文件仍需要侧车（与 `-r` 的跳过分支一致）。
+	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
+		if merr := writeMetaSidecarForDownloadQuiet(cmd.Context(), svc, remote,
+			resolveDownloadLocal(remote, outputPath)); merr != nil {
+			return true, fmt.Errorf("meta 侧车: %w", merr)
+		}
+	}
 	// **`--json` 契约**：跳过的单文件也必须输出一个 stats 文档（此前 stdout 为 0 字节，
 	// 脚本拿不到任何东西）。跳过计入 `skipped`，与 `-r` 的统计口径一致。
 	st := NewTransferStats()
