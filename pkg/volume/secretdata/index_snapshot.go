@@ -433,6 +433,11 @@ func (s *SecretdataFS) invalidateIndexSnapshot() {
 	if err := os.Remove(s.opts.IndexSnapshotPath); err == nil {
 		slog.Debug("secretdata: 索引快照已失效（写操作后需重建）")
 	}
+	// **未完成的 `.scan` 检查点也必须失效**：它同样只反映「装配时刻」的索引。
+	// 若写操作后仍留旧检查点（例：上次扫描收口时写快照后崩溃、或删 .scan 失败），
+	// 下次启动会从旧进度续扫并跳过已变更容器/漏掉写后新文件（GC 复用不完整索引
+	// 还会误清孤儿）。与完整快照同生命周期，写路径统一清理。
+	s.removePartialScan()
 	// **调度一次 debounce 重建**（取代旧的永久闩锁）：让下次启动仍能命中快照。
 	// 快照实测仅 **256 KB**（P1 剥离 `Meta` 后），重建成本可忽略。
 	s.scheduleSnapshotRebuild()
@@ -492,6 +497,9 @@ func (s *SecretdataFS) tryLoadIndexSnapshotFast(ctx context.Context, root []sync
 	s.applyIndexSnapshot(snap)
 	slog.Info("secretdata: 索引快照命中（跳过全量 meta 扫描与容器列举）",
 		"entries", len(snap.Entries), "containers", len(snap.Containers))
+	// 快照命中：顺手清理可能残留的 `.scan`（上次收口写完整快照后崩溃窗口/删失败遗留），
+	// 避免后续写失效完整快照后误续扫旧检查点。
+	s.removePartialScan()
 	// 旧格式（未压缩）命中后后台重写为 gzip 格式：下次启动解密量降一个数量级。
 	// 记录容器列表（异步重建快照要用；快照命中场景下它是权威来源）。
 	s.setSnapshotContainers(snap.Containers)

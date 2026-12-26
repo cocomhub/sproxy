@@ -239,6 +239,136 @@ func readAllClose(rc interface {
 	return buf.Bytes(), cerr
 }
 
+// TestInvalidateIndexSnapshot_RemovesPartialScanCheckpoint 锁写路径失效：
+// 快照失效必须连同 `.scan` 检查点一起清理（否则写后重启可能从旧检查点续扫，
+// 漏掉写操作改变的文件/目录）。
+func TestInvalidateIndexSnapshot_RemovesPartialScanCheckpoint(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	snapPath := filepath.Join(t.TempDir(), "vol.idx")
+	opts := resumeTestOpts(snapPath, nil)
+	opts.TempDir = t.TempDir()
+	fs, err := NewFS(syncpkg.NewLocalFS(backing, nil), opts)
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	t.Cleanup(func() {
+		if fs.snapshotRebuildStop != nil {
+			close(fs.snapshotRebuildStop)
+		}
+	})
+	scanPath := snapPath + ".scan"
+	if werr := os.WriteFile(scanPath, []byte("stale checkpoint"), 0o600); werr != nil {
+		t.Fatalf("写 .scan: %v", werr)
+	}
+	fs.invalidateIndexSnapshot()
+	if _, serr := os.Stat(scanPath); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("写路径失效后必须删除 .scan 检查点（err=%v）", serr)
+	}
+}
+
+// TestSnapshotFastPath_CleansLeftoverPartialScan 锁完整快照命中时清理残留 `.scan`：
+// 收口窗口崩溃会留下完整快照+旧检查点；命中快照后必须清除旧检查点，
+// 避免后续写失效完整快照后误用它续扫。
+func TestSnapshotFastPath_CleansLeftoverPartialScan(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	snapPath := filepath.Join(t.TempDir(), "vol.idx")
+	opts := resumeTestOpts(snapPath, nil)
+	opts.TempDir = t.TempDir()
+	fs1, err := NewFS(syncpkg.NewLocalFS(backing, nil), opts)
+	if err != nil {
+		t.Fatalf("首次 NewFS: %v", err)
+	}
+	if fs1.snapshotRebuildStop != nil {
+		close(fs1.snapshotRebuildStop)
+	}
+	scanPath := snapPath + ".scan"
+	if werr := os.WriteFile(scanPath, []byte("leftover checkpoint"), 0o600); werr != nil {
+		t.Fatalf("写残留 .scan: %v", werr)
+	}
+	opts2 := resumeTestOpts(snapPath, nil)
+	opts2.TempDir = t.TempDir()
+	fs2, err := NewFS(syncpkg.NewLocalFS(backing, nil), opts2)
+	if err != nil {
+		t.Fatalf("快照命中 NewFS: %v", err)
+	}
+	t.Cleanup(func() {
+		if fs2.snapshotRebuildStop != nil {
+			close(fs2.snapshotRebuildStop)
+		}
+	})
+	if _, serr := os.Stat(scanPath); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("完整快照命中后应清理残留 .scan（err=%v）", serr)
+	}
+}
+
+// TestResumeScan_StaleCheckpointSampleFallsBackToFullScan 锁续扫前的抽样 Stat 校验：
+// `.scan` 已完成的条目在底层被删除（例如停机期间带外改写）时，抽样必须发现失效并
+// 丢弃检查点回退全量扫描，不得把已删文件从旧快照复活进索引。
+func TestResumeScan_StaleCheckpointSampleFallsBackToFullScan(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	snapPath := filepath.Join(t.TempDir(), "vol.idx")
+	opts := resumeTestOpts(snapPath, nil)
+	opts.TempDir = t.TempDir()
+	fs1, err := NewFS(syncpkg.NewLocalFS(backing, nil), opts)
+	if err != nil {
+		t.Fatalf("首次 NewFS: %v", err)
+	}
+	cs := fs1.snapshotContainers.Load()
+	if cs == nil || len(*cs) == 0 {
+		t.Fatal("首次扫描后应有 snapshotContainers")
+	}
+	full := fs1.buildIndexSnapshot(append([]string(nil), (*cs)...))
+	const targetRel = "d1/a.txt"
+	targetIdx := -1
+	for i := range full.Entries {
+		if full.Entries[i].Rel == targetRel {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		t.Fatalf("快照中缺少目标条目 %q", targetRel)
+	}
+	partial := *full
+	partial.Partial = true
+	partial.ScanPhase = scanCheckpointPhaseFileMetas
+	partial.DoneContainers = append([]string(nil), full.Containers...)
+	fs1.writeSnapshotFile(fs1.partialScanPath(), &partial, true)
+	// 模拟停机期间底层 meta 被删除：检查点里该条目已失效。
+	target := full.Entries[targetIdx]
+	metaPath := filepath.Join(backing, filepath.FromSlash(target.DirSeg), target.MetaName)
+	if rerr := os.Remove(metaPath); rerr != nil {
+		t.Fatalf("删除底层 meta %s: %v", metaPath, rerr)
+	}
+	// 删完整快照，使下次启动必须走 `.scan` 路径（否则会先命中完整快照再因抽样失败回退）。
+	if rerr := os.Remove(snapPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		t.Fatalf("删除完整快照: %v", rerr)
+	}
+	if fs1.snapshotRebuildStop != nil {
+		close(fs1.snapshotRebuildStop)
+	}
+	opts2 := resumeTestOpts(snapPath, nil)
+	opts2.TempDir = t.TempDir()
+	resumed, err := NewFS(syncpkg.NewLocalFS(backing, nil), opts2)
+	if err != nil {
+		t.Fatalf("失效检查点回退全量扫描 NewFS: %v", err)
+	}
+	t.Cleanup(func() {
+		if resumed.snapshotRebuildStop != nil {
+			close(resumed.snapshotRebuildStop)
+		}
+	})
+	if _, stale := resumed.index[targetRel]; stale {
+		t.Fatalf("抽样失败后不得复活性旧条目 %q", targetRel)
+	}
+	if _, serr := os.Stat(snapPath + ".scan"); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("回退全量扫描完成应删除旧 .scan（err=%v）", serr)
+	}
+}
+
 // ctxProbeFS 的 ListDir 仅在 ctx 取消时返回 ctx.Err；否则超时返回哨兵错误（证明 NewFS 未传 ctx）。
 type ctxProbeFS struct {
 	syncpkg.FS

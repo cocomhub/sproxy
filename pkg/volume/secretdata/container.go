@@ -168,6 +168,7 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	root, err := s.inner.ListDir(ctx, "")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, os.ErrNotExist) {
+			s.removePartialScan()
 			s.scanJournalDone(ctx)
 			return nil // 首次使用：根不存在 → 空卷
 		}
@@ -195,6 +196,7 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	sort.Strings(containers)
 	if allowSnapshot && s.tryLoadIndexSnapshot(ctx, containers) {
 		s.sampleVerifySnapshot(ctx)
+		s.removePartialScan()
 		s.scanJournalDone(ctx)
 		return nil
 	}

@@ -160,6 +160,25 @@ func (s *SecretdataFS) loadFileMetasResumable(ctx context.Context, res []dirRes,
 	return nil
 }
 
+// resumeCheckpointUsable 校验 `.scan` 检查点是否仍可用于续扫：顶层容器目录集合一致 +
+// 已完成条目抽样 Stat 有效（停机期间底层被带外改写/删除即失效）。失败时删除检查点并返回 false。
+func (s *SecretdataFS) resumeCheckpointUsable(ctx context.Context, snap *indexSnapshot, root []syncpkg.Entry, p string) bool {
+	if !snapshotRootMatches(snap, root) {
+		slog.Info("secretdata: 扫描检查点顶层目录已变化（放弃续扫，回退全量扫描）", "path", p)
+		s.removePartialScan()
+		return false
+	}
+	// 续扫同样必须做抽样 Stat 验证：检查点自上次进程退出到本次启动之间，远端可能被
+	// 其它实例/客户端带外改写/删除；只校验顶层目录名发现不了容器内旧条目失效。
+	// 验证失败 ⇒ 丢弃检查点回退全量扫描（与完整快照路径同一安全语义）。
+	if verr := s.verifySnapshotSample(ctx, snap); verr != nil {
+		slog.Warn("secretdata: 扫描检查点抽样校验失败（丢弃检查点，回退全量扫描）", "path", p, "error", verr)
+		s.removePartialScan()
+		return false
+	}
+	return true
+}
+
 // tryResumeScan 尝试从 `.scan` 检查点续扫：校验通过则应用已完成状态、跳过已完成容器、
 // 只扫描剩余容器并在成功后收口。返回 (true, err) 表示已接管本次 loadIndex（err 非 nil
 // 即续扫失败，保留检查点等待下次重试）；(false, nil) 表示无有效检查点，走上游全量扫描。
@@ -172,9 +191,7 @@ func (s *SecretdataFS) tryResumeScan(ctx context.Context, root []syncpkg.Entry) 
 	if !ok || !snap.Partial || snap.ScanPhase != scanCheckpointPhaseFileMetas {
 		return false, nil
 	}
-	if !snapshotRootMatches(snap, root) {
-		slog.Info("secretdata: 扫描检查点顶层目录已变化（放弃续扫，回退全量扫描）", "path", p)
-		s.removePartialScan()
+	if !s.resumeCheckpointUsable(ctx, snap, root, p) {
 		return false, nil
 	}
 	s.applyIndexSnapshot(snap)

@@ -772,9 +772,9 @@ func TestListUserVolumes_ReportsDisabledState(t *testing.T) {
 	}
 	h := &Handlers{userVolumes: store}
 	h.wireUserVolumeSvc()
-	h.MarkUserVolumeDisabled("broken", "封装卷装配失败：同一源路径被多个封装卷声明")
-	h.MarkUserVolumeDisabled("healthy", "先前失败") // 之后清除 ⇒ 应为 active
-	h.ClearUserVolumeDisabled("healthy")
+	h.MarkUserVolumeDisabled(owner, "broken", "封装卷装配失败：同一源路径被多个封装卷声明")
+	h.MarkUserVolumeDisabled(owner, "healthy", "先前失败") // 之后清除 ⇒ 应为 active
+	h.ClearUserVolumeDisabled(owner, "healthy")
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/volumes/user", nil)

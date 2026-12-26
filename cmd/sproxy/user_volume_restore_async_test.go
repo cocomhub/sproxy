@@ -47,13 +47,13 @@ func TestRestoreUserVolumesAsync_ReturnsImmediatelyAndMarksScanning(t *testing.T
 	start := time.Now()
 	done, err := restoreUserVolumesAsync(context.Background(), nil, set, store, discardLoggerMain(),
 		restoreObserver{
-			scanning: func(name string) {
-				if name == "slow" {
+			scanning: func(owner, name string) {
+				if owner == "alice" && name == "slow" {
 					scanningSeen.Store(true)
 				}
 			},
-			ok: func(name string) {
-				if name == "slow" {
+			ok: func(owner, name string) {
+				if owner == "alice" && name == "slow" {
 					okSeen.Store(true)
 				}
 			},
