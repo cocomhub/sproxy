@@ -227,8 +227,14 @@ func resolveRangeFlags(cmd *cobra.Command) (offset, length int64, enabled bool, 
 func runRangeDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename string, offset, length int64, outputPath string) error {
 	ctx := cmd.Context()
 	if outputPath == "" {
+		// `--json` 下 stdout 只能有一个 JSON 文档 ⇒ 与「纯字节到 stdout」互斥，显式拒绝。
+		if useJSONOutput(cmd) {
+			return fmt.Errorf("--json 不能与「无 output 的区间下载」同用（stdout 既要写纯字节又要输出 JSON）；" +
+				"请加 output 指定本地文件")
+		}
 		return svc.DownloadRange(ctx, filename, offset, length, ios.Out)
 	}
+	start := time.Now()
 	tmp := outputPath + ".tmp"
 	out, err := os.Create(tmp)
 	if err != nil {
@@ -247,7 +253,15 @@ func runRangeDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileCli
 		_ = os.Remove(tmp)
 		return fmt.Errorf("重命名文件失败: %w", rerr)
 	}
-	fmt.Fprintf(ios.Out, "已下载区间 [%d, %d) 到: %s\n", offset, offset+length, outputPath)
+	if useJSONOutput(cmd) {
+		// `--json` 契约：stdout 必须有一个机器可解析文档（此前打印一行中文，破坏 JSON）。
+		st := NewTransferStats()
+		st.AddFileDetail(outputPath, filename, fileSizeOr(outputPath), time.Since(start), "")
+		st.Finalize()
+		buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(st)
+		return nil
+	}
+	fmt.Fprintf(progressWriter(cmd, ios), "已下载区间 [%d, %d) 到: %s\n", offset, offset+length, outputPath)
 	return nil
 }
 
