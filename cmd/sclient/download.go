@@ -291,23 +291,25 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 		return runRangeDownload(cmd, ios, svc, filename, offset, length, outputPath)
 	}
 
+	// **本地落点统一解析**（`--output` 省略 ⇒ 远端相对路径）：下游（跳过判据、分块/普通下载、
+	// 解密、统计 `files[].path`、侧车、提示行）**全部**用它——此前各自拿原始 outputPath（空串），
+	// 导致打印空落点、侧车写到 `./.spxmeta.json`、`--decrypt` 打不开 ""、stats.path 为空。
+	localPath := resolveDownloadLocal(filename, outputPath)
+
 	// `--skip-existing`（单文件）：已完整 ⇒ 打印一行并返回（判据与 `-r` 同源）。
-	if done, serr := skipSingleDownload(cmd, ios, svc, filename, outputPath); serr != nil || done {
+	if done, serr := skipSingleDownload(cmd, ios, svc, filename, localPath); serr != nil || done {
 		return serr
 	}
 
 	// **唯一的路径前缀层**（与 upload 同构）：`sclient: <remote>: 下载失败 (状态码: 404): …`
 	if resolveChunkedMode(cmd, svc, filename) {
-		if derr := runChunkedDownload(cmd, ios, svc, filename, outputPath, dec); derr != nil {
+		if derr := runChunkedDownload(cmd, ios, svc, filename, localPath, dec); derr != nil {
 			return fmt.Errorf("%s: %w", filename, derr)
 		}
-	} else if derr := runPlainDownload(cmd, ios, svc, filename, outputPath, dec); derr != nil {
+	} else if derr := runPlainDownload(cmd, ios, svc, filename, localPath, dec); derr != nil {
 		return fmt.Errorf("%s: %w", filename, derr)
 	}
 
-	// **本地落点要解析出来**：`--output` 省略时 client 落到 `filename`（远端相对路径），
-	// 旧代码用原始 outputPath（空串）打印成「文件已下载到: 」并把侧车写到 `./.spxmeta.json`。
-	localPath := resolveDownloadLocal(filename, outputPath)
 	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", localPath)
 	// --with-meta：把服务端 meta 落成本地侧车（与 upload --meta-sidecar 对称）。
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
