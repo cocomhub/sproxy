@@ -12,6 +12,36 @@ SPDX-License-Identifier: Apache-2.0
 > `Fixed` 修复 / `Security` 安全。0.1.0–0.11.0 的版本 tag 按提交时间线回溯建立，
 > 每个版本对应的提交范围见文末链接。
 
+## [0.33.0](https://github.com/cocomhub/sproxy/compare/v0.32.0...v0.33.0) (2026-12-26)
+
+
+### Added
+
+* **cli:** `--skip-existing` 跳过时提示「meta/tags 未应用到远端」 ([#2567](https://github.com/cocomhub/sproxy/issues/2567)) ([d7c0f4b](https://github.com/cocomhub/sproxy/commit/d7c0f4b32a0f164fe898da896b28ae1a94843f41))
+* **cli:** 清单条目支持可选 `size` ⇒ `--manifest` 也能 `--skip-existing` ([#2559](https://github.com/cocomhub/sproxy/issues/2559)) ([06471bd](https://github.com/cocomhub/sproxy/commit/06471bd316bd50f591904180e9bbcbe46f07a0ad))
+* **server:** 用户卷启动异步恢复与扫描断点续扫 ([#2560](https://github.com/cocomhub/sproxy/issues/2560)) ([33f25c3](https://github.com/cocomhub/sproxy/commit/33f25c3b2e29635aca40c960771944b3a1d27d99))
+* **server:** 用户卷支持后台异步创建与扫描中提示 ([#2557](https://github.com/cocomhub/sproxy/issues/2557)) ([e73a355](https://github.com/cocomhub/sproxy/commit/e73a355104c82ac3490223af2606f74873916d56))
+* **web:** 文件页 URL 指定卷与 preview 深链 ([#2554](https://github.com/cocomhub/sproxy/issues/2554)) ([55874c9](https://github.com/cocomhub/sproxy/commit/55874c9ffb8aa079c27e02ad92f2acf068dde91e))
+* **web:** 预览头部增加复制链接按钮 ([#2556](https://github.com/cocomhub/sproxy/issues/2556)) ([1de655f](https://github.com/cocomhub/sproxy/commit/1de655f9a7324d3d16a03bf25ee468928598d363))
+* **web:** 预览打开/关闭同步 URL 的 preview 参数 ([#2555](https://github.com/cocomhub/sproxy/issues/2555)) ([a432ca1](https://github.com/cocomhub/sproxy/commit/a432ca13e0d95653486d9f85a8fae8f750a3e71b))
+
+
+### Fixed
+
+* **cli:** `--skip-existing` 命中时不再先打印「上传失败」噪声 ([#2569](https://github.com/cocomhub/sproxy/issues/2569)) ([e0d1ca4](https://github.com/cocomhub/sproxy/commit/e0d1ca4abae035db9bd5c71f9a1139a5e32339ce))
+* **cli:** 单文件 `--skip-existing --with-meta` 跳过时不写侧车 ([#2563](https://github.com/cocomhub/sproxy/issues/2563)) ([39c9d56](https://github.com/cocomhub/sproxy/commit/39c9d56e3c3532ab05665f4d6bd5f00d82d66844))
+* **cli:** 清单 `--skip-existing` 的 size 预检提前到建目录之前 ([#2566](https://github.com/cocomhub/sproxy/issues/2566)) ([d95d61b](https://github.com/cocomhub/sproxy/commit/d95d61b99d27e637159a1d823d7465ea7cc7bc1c))
+* **cli:** 清单 `size: 0` 被当成「缺省」（空文件永远不被跳过） ([#2561](https://github.com/cocomhub/sproxy/issues/2561)) ([e3faf45](https://github.com/cocomhub/sproxy/commit/e3faf4543b0ca93d27f3a6489d9b54eef75dd064))
+* **files:** locate 空数组、批量删除错卷失败与搜索索引过期快照 ([#2564](https://github.com/cocomhub/sproxy/issues/2564)) ([7a2b03a](https://github.com/cocomhub/sproxy/commit/7a2b03a5475ba8c09135cbabc8afd84401f346e7))
+* **filesmeta:** delete 模式忽略值不再被 TrimExtra 丢键 ([#2558](https://github.com/cocomhub/sproxy/issues/2558)) ([732b3a8](https://github.com/cocomhub/sproxy/commit/732b3a8702ade3ad46d6fb8f7231d24f8229c368))
+* **secretdata:** 扫描断点续扫增加容器树阶段检查点 ([#2568](https://github.com/cocomhub/sproxy/issues/2568)) ([9070d44](https://github.com/cocomhub/sproxy/commit/9070d44f003ff03953df2917d69a99974d73e707))
+* **secretdata:** 续扫增加 Phase 1 目录 meta 检查点 ([#2570](https://github.com/cocomhub/sproxy/issues/2570)) ([adbb781](https://github.com/cocomhub/sproxy/commit/adbb781aeae9242359df0d8a6f3c44372cf504dc))
+* **secretdata:** 远端卷默认仅启用续扫检查点不再信任完整快照 ([#2571](https://github.com/cocomhub/sproxy/issues/2571)) ([f1bb4a3](https://github.com/cocomhub/sproxy/commit/f1bb4a348352680db26204a2459394b82b477e37))
+* **server:** 修复用户卷扫描检查点残留与运行时状态跨 owner 泄漏 ([#2562](https://github.com/cocomhub/sproxy/issues/2562)) ([cfdc9e8](https://github.com/cocomhub/sproxy/commit/cfdc9e877e64166ef78e7edaf79f27ca3bf6be9c))
+* **server:** 用户卷启动恢复并发/按卷门控 + 续扫 meta 瞬时重试 ([#2565](https://github.com/cocomhub/sproxy/issues/2565)) ([c9a3088](https://github.com/cocomhub/sproxy/commit/c9a30886170950b8da59bc5c6bc6d797e550046d))
+* **web,upload,download:** 上传取消全路径生效与下载交互反馈 ([#2551](https://github.com/cocomhub/sproxy/issues/2551)) ([7b7b841](https://github.com/cocomhub/sproxy/commit/7b7b84110522d235c70c8569ef8d819222c828aa))
+* **web,upload,preview:** 上传全链路阶段与分块自愈 + 文本预览 Range 限读 ([#2553](https://github.com/cocomhub/sproxy/issues/2553)) ([e8ea0bc](https://github.com/cocomhub/sproxy/commit/e8ea0bc4c8b61d99bf09f8c4b768280b3026dec6))
+
 ## [0.32.0](https://github.com/cocomhub/sproxy/compare/v0.31.0...v0.32.0) (2026-12-20)
 
 
