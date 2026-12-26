@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -602,6 +603,46 @@ func TestLoadIndex_ResumesDirMetasCheckpointSkipsScannedContainers(t *testing.T)
 	}
 	if _, serr := os.Stat(snapPath + ".scan"); !errors.Is(serr, os.ErrNotExist) {
 		t.Fatalf("续扫完成后应删除 .scan 检查点（err=%v）", serr)
+	}
+}
+
+// TestLoadIndex_ScanCheckpointPathOnlyResumesWithoutFullSnapshot 锁远端默认边界：
+// 仅配置 ScanCheckpointPath（不配置 IndexSnapshotPath）时，中断可续扫、成功后删除 .scan，
+// 但不写完整索引快照（避免远端带外改写后的陈旧快照被跨重启信任）。
+func TestLoadIndex_ScanCheckpointPathOnlyResumesWithoutFullSnapshot(t *testing.T) {
+	t.Parallel()
+	backing := seedResumeBacking(t)
+	checkpointPath := filepath.Join(t.TempDir(), "vol.scan")
+	fault := &phaseFailFS{FS: syncpkg.NewLocalFS(backing, nil), failErr: errors.New("injected limit")}
+	faultOpts := resumeTestOpts("", nil)
+	faultOpts.TempDir = t.TempDir()
+	faultOpts.ScanCheckpointPath = checkpointPath
+	if _, ferr := NewFS(fault, faultOpts); ferr == nil {
+		t.Fatal("注入限流后 NewFS 应失败")
+	}
+	if _, serr := os.Stat(checkpointPath); serr != nil {
+		t.Fatalf("中断后应保留检查点 %s: %v", checkpointPath, serr)
+	}
+	resumeOpts := resumeTestOpts("", nil)
+	resumeOpts.TempDir = t.TempDir()
+	resumeOpts.ScanCheckpointPath = checkpointPath
+	resumed, err := NewFS(syncpkg.NewLocalFS(backing, nil), resumeOpts)
+	if err != nil {
+		t.Fatalf("从检查点续扫失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if resumed.snapshotRebuildStop != nil {
+			close(resumed.snapshotRebuildStop)
+		}
+	})
+	if len(resumed.index) < 4 {
+		t.Fatalf("续扫索引条目数=%d，期望 >=4", len(resumed.index))
+	}
+	if _, serr := os.Stat(checkpointPath); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("续扫完成后应删除检查点（err=%v）", serr)
+	}
+	if _, serr := os.Stat(strings.TrimSuffix(checkpointPath, ".scan")); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("仅检查点模式不得写完整快照（err=%v）", serr)
 	}
 }
 

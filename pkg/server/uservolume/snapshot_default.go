@@ -18,25 +18,35 @@ func TargetOfExtra(extra map[string]any) string {
 	return s
 }
 
-// EnsureDefaultSecretSnapshotPath 给用户 secretdata 卷补默认索引快照路径（已配置 ⇒ 原样）。
+// EnsureDefaultSecretSnapshotPath 给用户 secretdata 卷补默认加速/续扫路径（已配置 ⇒ 原样）。
 //
-// 2026-12-27 变更（断点续扫 + 启动恢复异步）：**远端 target 也默认注入**——同路径 `.scan`
-// 检查点让长扫描中断后可续扫，完整快照让重启免全量重扫。安全边界：快照/检查点均在本地
-// `<storage>/<owner>/meta/cache/secret-index/` 且加密落盘（卷密钥派生 key），载入时仍校验
-// 顶层容器集合 + 抽样 Stat（远端带外改写可被采样发现，必要时手动 refresh）。返回 extra
-// （nil 时新建 map），调用方需把返回值放回运行期卷描述（**不写回 store**：绝对路径与节点绑定）。
-// localTarget 参数保留兼容（本地 target 后端工厂会自行清空快照路径——微秒级读取无收益）。
-func EnsureDefaultSecretSnapshotPath(storageRoot, owner, name, typ string, extra map[string]any, _ bool) map[string]any {
+// 安全边界（2026-12-27 再校正）：
+//   - **远端 target**（未显式配置 index_snapshot_path）：只注入运行时 `scan_checkpoint_path`
+//     （本地加密 `.scan` 检查点）⇒ 中断/重启可续扫，但**不持久/信任完整索引快照**（远端可能
+//     被其它实例/客户端带外改写，旧快照会长期陈旧）；扫描成功即删除检查点。
+//   - **本地 target** 或用户显式配置 `index_snapshot_path`：保留完整快照加速（显式配置即用户
+//     接受该一致性边界）。
+//
+// 返回 extra（nil 时新建 map），只用于运行期卷描述、**不写回 store**（绝对路径与节点绑定）。
+func EnsureDefaultSecretSnapshotPath(storageRoot, owner, name, typ string, extra map[string]any, localTarget bool) map[string]any {
 	if typ != volume.TypeSecretdata {
 		return extra
 	}
-	if v, ok := extra["index_snapshot_path"].(string); ok && v != "" {
+	if v, ok := extra[secretdata.ExtraIndexSnapshotPath].(string); ok && v != "" {
+		return extra
+	}
+	if v, ok := extra[secretdata.ExtraScanCheckpointPath].(string); ok && v != "" {
 		return extra
 	}
 	if extra == nil {
 		extra = make(map[string]any, 1)
 	}
-	extra["index_snapshot_path"] = secretdata.DefaultIndexSnapshotPath(storageRoot, owner, name)
+	defaultSnap := secretdata.DefaultIndexSnapshotPath(storageRoot, owner, name)
+	if localTarget {
+		extra[secretdata.ExtraIndexSnapshotPath] = defaultSnap
+		return extra
+	}
+	extra[secretdata.ExtraScanCheckpointPath] = defaultSnap + ".scan"
 	return extra
 }
 
@@ -50,7 +60,10 @@ func RemoveDefaultSecretSnapshot(storageRoot, owner, name, typ string, extra map
 	if typ != volume.TypeSecretdata {
 		return nil
 	}
-	if v, ok := extra["index_snapshot_path"].(string); ok && v != "" {
+	if v, ok := extra[secretdata.ExtraIndexSnapshotPath].(string); ok && v != "" {
+		return nil
+	}
+	if v, ok := extra[secretdata.ExtraScanCheckpointPath].(string); ok && v != "" {
 		return nil
 	}
 	p := secretdata.DefaultIndexSnapshotPath(storageRoot, owner, name)

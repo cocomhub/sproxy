@@ -51,18 +51,21 @@ const scanCheckpointPhaseFileMetas = "file_metas"
 // 后重扫容器多（每个容器最多数十个文件 meta 远端读取）。
 const defaultScanCheckpointEvery = 16
 
-// partialScanPath 返回断点续扫检查点路径（IndexSnapshotPath 为空 ⇒ 不启用续扫）。
+// partialScanPath 返回断点续扫检查点路径（ScanCheckpointPath 优先；否则 IndexSnapshotPath+".scan"）。
 func (s *SecretdataFS) partialScanPath() string {
+	if s.opts.ScanCheckpointPath != "" {
+		return s.opts.ScanCheckpointPath
+	}
 	if s.opts.IndexSnapshotPath == "" {
 		return ""
 	}
 	return s.opts.IndexSnapshotPath + ".scan"
 }
 
-// resumableScanEnabled 报告本卷是否启用断点续扫（需要索引快照路径且允许快照；
+// resumableScanEnabled 报告本卷是否启用断点续扫（需要检查点路径且允许快照；
 // normalize_names 等要求全量重扫的模式自动禁用）。
 func (s *SecretdataFS) resumableScanEnabled() bool {
-	return !s.opts.scanResumeDisabled && s.opts.IndexSnapshotPath != "" && s.snapshotAllowed()
+	return !s.opts.scanResumeDisabled && s.partialScanPath() != "" && s.snapshotAllowed()
 }
 
 // scanCheckpointEvery 返回检查点容器间隔（测试可注更小值）。

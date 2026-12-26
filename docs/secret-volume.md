@@ -283,7 +283,8 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
   加载新增 `scanMetaGate`，并发不超过 `min(loadGate, maxContainerScanParallel=4)`（保留
   `loadGate` 的 scrypt 内存预算约束）。
 - **断点续扫（`.scan` 检查点）**：启用索引快照路径时（用户 secretdata 卷已**默认注入**
-  `index_snapshot_path`，含远程 target；本地 target 后端会清空），**Phase 0 容器树列举完成后即写
+  `index_snapshot_path` 或专用 `scan_checkpoint_path`；远端 target 默认仅注入检查点路径、不持久
+  完整快照；本地 target 后端会清空快照路径），**Phase 0 容器树列举完成后即写
   容器清单检查点（`phase=containers`）**，重启直接复用清单跳过 dirContainers 递归列举；
   **Phase 1 目录 meta 扫描按批推进并周期写 `phase=dir_metas` 检查点（`DirScans` + 已完成
   容器）**，重启跳过已完成容器；Phase 2 路径解析完成后改写为 `phase=file_metas` Partial
@@ -774,18 +775,20 @@ blockMD5s；s3/webdav/本地按需；未知后端安全忽略，零回归）。`
   `TestStorage_PutFromStagedPath_RandomBlobStillRefreshesMD5` 钉住）。
 
 **secretdata 装配期索引快照（启动快速装载）**：`SecretdataFS` 把装配期索引加密落盘
-（`extra.index_snapshot_path`，经 `volume_state` 装配时注入；`volume_state.disable` 不注入 ⇒ 零回归；
-2026-12-27 起**用户 secretdata 卷含远程 target 也默认注入**——同时承载 `.scan` 断点续扫检查点，
-载入仍校验顶层容器集合 + 抽样 Stat，远端带外改写可被发现并回退全量扫描）。
+（`extra.index_snapshot_path`，经 `volume_state` 装配时注入；`volume_state.disable` 不注入 ⇒ 零回归）。
+2026-12-27 安全边界校正：**远端 target 默认不再持久/信任完整索引快照**（仅注入运行时
+`scan_checkpoint_path` 用于中断续扫，成功即删；避免多实例/客户端带外改写后旧快照长期陈旧），
+仅**本地 target 或显式配置 `index_snapshot_path`** 时启用完整索引快照加速。完整快照/检查点载入
+仍校验顶层容器集合 + 抽样 Stat。
 
 - `NewFS` 启动先读快照直接装内存索引（免递归列容器 + 逐 meta 解密，对 baidupcs 是「35min 未完成
   → 秒级」的差异）；**快照损坏 / 版本不匹配 / 与物理不一致 ⇒ 回退全量重建**（fail-closed，不静默空视图）。
 - 写路径在 commit 时更新内存索引并异步落快照；**本进程发生任何写操作后置位抑制标记**，禁止异步回写
   陈旧快照（对齐 `pkg/files` 的 `index_save_interval` 取舍）。
 - **不改磁盘格式**：快照是**辅助索引**，任何时刻可删；物理布局 / meta / 块命名零变化，已落盘卷零迁移。
-- **用户卷删除即回收默认快照**：`uservolume.Store.Delete` 在删除元数据后删除隐式注入的
-  `index_snapshot_path` 及其 `.scan` 未完成扫描检查点（显式配置由 helper 跳过；best-effort，
-  失败不影响删除）。否则同名重建可能命中指向已删除内容的旧索引/旧扫描进度。
+- **用户卷删除即回收默认快照/检查点**：`uservolume.Store.Delete` 在删除元数据后删除隐式默认的
+  `index_snapshot_path` 与 `scan_checkpoint_path`（含 `.scan` 未完成扫描检查点；显式配置由 helper 跳过；
+  best-effort，失败不影响删除）。否则同名重建可能命中指向已删除内容的旧索引/旧扫描进度。
 
 **本地临时目录与孤儿清理（`pkg/tempclean`，2026-12-04 修正判定口径）**：默认临时根是
 `<Temp>/sproxy-secretdata/<pid>-<rand>`（**进程级**，启动建一次），单任务工作目录是其中的
