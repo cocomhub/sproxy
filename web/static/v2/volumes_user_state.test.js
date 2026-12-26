@@ -80,8 +80,14 @@ test('后台创建 UI：走 async=true + 扫描中提示 + 轮询唯一实现', 
   assert.match(src, /v\.state === 'scanning'[\s\S]{0,120}del\.disabled = true/, '扫描中必须禁用删除按钮');
 });
 
-test('启动恢复扫描态：服务端 state=scanning 时自动轮询刷新', () => {
+test('启动恢复扫描态：服务端 state=scanning 时自动轮询刷新（3s→30s 退避封顶 + 隐藏暂停）', () => {
   assert.match(src, /function scheduleScanningPoll\(vols, reschedule\)/);
   assert.match(src, /scheduleScanningPoll\(serverVols, loadUser\)/);
   assert.match(src, /var scanning = \(vols \|\| \[\]\)\.some\(function \(v\) \{ return v && v\.state === 'scanning'; \}\)/);
+  assert.match(src, /document\.hidden/);
+  assert.match(src, /scanPollVisibleHandler/);
+  const m = require('./volumes-console.js');
+  assert.equal(m.nextScanPollDelay(3000), 6000);
+  assert.equal(m.nextScanPollDelay(15000), 30000);
+  assert.equal(m.nextScanPollDelay(30000), 30000);
 });
