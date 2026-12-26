@@ -212,6 +212,24 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.CheckUserVolumeSlotFree(w, owner, req) {
 		return
 	}
+	if createAsyncRequested(r) {
+		// 异步建卷：静态/无副作用校验先同步拦（即时 4xx），其余（含昂贵扫描）后台执行。
+		if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
+			if err := validateNewEnclosure(secrets.WithOwner(r.Context(), owner), s.set(), tv, req.Capacity); err != nil {
+				sendJSON(w, map[string]string{"error": err.Error()}, enclosureErrStatus(err))
+				return
+			}
+		} else if !registry.IsUserCreatableBackendType(v.Type) {
+			sendJSON(w, map[string]string{"error": "type 未注册或 extra 非法: 不支持的类型 " + v.Type}, http.StatusBadRequest)
+			return
+		}
+		s.startCreateAsync(w, r, owner, req, v, acl)
+		return
+	}
+	if s.createJobRunning(owner, req.Name) {
+		sendJSON(w, map[string]string{"error": "该卷正在后台创建中，请稍后重试（或用 async=true 查询状态）"}, http.StatusConflict)
+		return
+	}
 	// **owner 贯穿**（2026-10-15）：后端构造在请求内发生 ⇒ 把请求 owner 注入 ctx，使
 	// `extra.secret_url: secrets://default-secrets/<name>` 能解析到**本 owner 的**默认桶
 	// （per-owner 默认 secrets 卷的「谁创建 = 谁的桶」语义闭环）。
@@ -586,6 +604,10 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	name := q.Get("name")
 	if name == "" {
 		sendJSON(w, map[string]string{"error": "name 必填"}, http.StatusBadRequest)
+		return
+	}
+	if s.createJobRunning(owner, name) {
+		sendJSON(w, map[string]string{"error": "该卷正在后台创建中，暂不可删除，请等待创建完成"}, http.StatusConflict)
 		return
 	}
 	// 存在性 + owner 校验（跨 owner 404 防枚举）。

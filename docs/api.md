@@ -2847,6 +2847,26 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - 生效上限在**创建期即落盘**（计数快照 + 卷元数据），重启 restore 后保持一致
 - 认证：SproxySig / api_keys（owner 从请求派生）；**用户维度命名空间**：同 owner 重名 → 409，与全局配置卷同名 → 409（保留名），不同 owner 可各自创建同名用户卷且互不可见（路径/列表/读写按 `(owner, volume)` 隔离）
 - 响应：`{"success": true}`
+- **异步形态（`?async=true`，2026-12-26）**：远程加密卷（secretdata）首次注册/无快照时需扫描全部容器与 meta，可达数分钟。`POST /api/volumes/user?async=true` 立即返回 **202** 并启动后台作业（同 `(owner, name)` 单飞；重复请求复用同一任务）；**扫描成功后卷才落盘并进入卷集**（扫描期间 `GET /api/volumes/user` 不列出该卷，读面不会看到不完整视图）；失败不创建卷。
+  - 202 响应体：`{success:true, name, running, message, status_code?, error?, started_at?, ended_at?}`；`running=true` 时前端应轮询状态端点。
+  - 后台创建进行中：同名的同步创建（无 `async=true`）以及 `DELETE /api/volumes/user` 均返回 **409**（防重复扫描/删除后突然出现）。
+  - 默认不传 `async=true` 保持原同步语义（200 + 立即完成，零回归）。
+
+### GET /api/volumes/user/status
+
+查询本 owner 的异步用户卷创建任务状态（与 `POST /api/volumes/user?async=true` 配对）。
+
+- query：`name=<卷名>`（必填；缺/非法卷名 → 400）。
+- owner 从认证派生：查询其它 owner 的同名任务只会得到「无任务」，不泄露任务存在性。
+- 响应（HTTP 200）：
+
+```json
+{"success": true, "name": "my-enc", "running": true, "message": "正在后台创建用户卷（扫描中）: my-enc"}
+```
+
+- `running=false` 且失败：带 `error`（失败原因）与 `status_code`（同步路径本会返回的 HTTP 状态码，如 400）；此卷未创建，可重新发起 `POST /api/volumes/user?async=true` 重试。
+- `running=false` 且成功：`message` 为创建成功文案（`status_code=200`）；卷已可在 `GET /api/volumes/user` 查到。
+- 无任务时：若 store 已有该卷则 `message` 提示已存在；否则提示未找到任务。
 
 ### GET /api/volumes/user
 
@@ -2876,7 +2896,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 ### Web UI
 
 卷面板（`/ui/v2/` → 卷 tab）内置「我的用户卷」区：创建表单（卷名 / 类型下拉 / 容量 / extra JSON）
-+ 列表（卷名/类型/容量 + 删除按钮）。创建/删除即调上述 API，删除前确认，409 时提示先取消同步任务。
++ 列表（卷名/类型/容量 + 删除按钮）。创建走异步入口（`POST /api/volumes/user?async=true`）：
+扫描期间在列表显示「扫描中…」临时行并轮询 `GET /api/volumes/user/status`，完成后自动刷新为正式行；
+失败在列表区横幅提示原因。删除前确认；被活跃同步任务引用时 409 提示先取消任务。
 类型下拉经 `GET /api/backends` 动态填充（未来任何新 backend 自动出现，无需改前端）。
 
 ## 文件同步（sync /api/sync/tasks）

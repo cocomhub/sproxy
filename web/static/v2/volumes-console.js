@@ -83,6 +83,22 @@
     });
   }
 
+  // pendingCreates 是**本页**正在进行后台创建的卷（服务端扫描完成前不入库，故不会出现在
+  // GET /api/volumes/user）：列表里用 `state=scanning` 临时行显示，轮询到完成后移除并刷新。
+  var pendingCreates = [];
+
+  /** mergePendingVolumes 把后台扫描中的卷并入列表（同名已在列表时不重复追加）。 */
+  function mergePendingVolumes(vols, pending) {
+    var out = (vols || []).slice();
+    var seen = {};
+    out.forEach(function (v) { if (v && v.name) { seen[v.name] = true; } });
+    (pending || []).forEach(function (p) {
+      if (!p || !p.name || seen[p.name]) { return; }
+      out.push({ name: p.name, type: p.type || '', capacity: Number(p.capacity) || 0, usage: 0, state: 'scanning', reason: '' });
+    });
+    return out;
+  }
+
   /** appendUsageCell 渲染「已用」单元格（用量 + 比例条）；未知由调用方单独处理。 */
   function appendUsageCell(tr, v) {
     var usage = document.createElement('td');
@@ -103,7 +119,8 @@
   // 未登记的取值**原样返回**（新增分档立刻可见，不吞）。
   var VOLUME_STATE_LABELS = {
     'healthy': '健康', 'degraded': '降级', 'unknown': '未知',
-    'active': '可用', 'disabled': '不可用'
+    'active': '可用', 'disabled': '不可用',
+    'scanning': '扫描中…'
   };
 
   function stateLabel(state) {
@@ -205,6 +222,19 @@
         td.setAttribute('data-label', i === 0 ? '名称' : '类型');
         if (i === 0) {
           td.className = 'mono';
+          // 扫描中：服务端扫描完成前卷不进入数据面（防不完整视图），这里给临时行提示。
+          if (v.state === 'scanning') {
+            var pillS = document.createElement('span');
+            pillS.className = 'pill pill-warn';
+            pillS.textContent = T('扫描中…');
+            pillS.style.marginLeft = '6px';
+            td.appendChild(pillS);
+            var noteS = document.createElement('div');
+            noteS.className = 'muted';
+            noteS.style.fontSize = '11px';
+            noteS.textContent = T('正在扫描卷目录（完成后自动出现）');
+            td.appendChild(noteS);
+          }
           // 装配失败的卷（`state=disabled`）：徽标 + 建议放名称格；原文放 title。
           // 只列记录会让用户以为卷可用（2026-12-05 生产实测：vault 与 baidu 争 mydisk:s）。
           if (v.state === 'disabled') {
@@ -243,6 +273,9 @@
         // 与其让用户点出一个错误，不如禁用按钮并说明原因（删除仍可用 —— 那是修复路径）。
         detU.disabled = true;
         detU.title = '该卷未装配（不可用），暂无详情；可删除后重新创建';
+      } else if (v.state === 'scanning') {
+        detU.disabled = true;
+        detU.title = '卷正在扫描中，完成后可用';
       } else {
         detU.addEventListener('click', function () { openDetail(v.name); });
       }
@@ -250,7 +283,12 @@
       var del = document.createElement('button');
       del.type = 'button'; del.className = 'btn btn-ghost btn-sm'; del.textContent = '删除';
       del.setAttribute('aria-label', '删除 ' + v.name);
-      del.addEventListener('click', function () { deleteUserVolume(v.name); });
+      if (v.state === 'scanning') {
+        del.disabled = true;
+        del.title = '卷正在扫描中，暂不可删除';
+      } else {
+        del.addEventListener('click', function () { deleteUserVolume(v.name); });
+      }
       act.appendChild(del);
       tr.appendChild(act);
       tbody.appendChild(tr);
@@ -429,7 +467,7 @@
     return api.json('GET', '/api/volumes/user')
       .then(function (body) {
              if (tok.stale()) { return; }
-             renderUserVolumes(normalizeUserVolumes(body)); })
+             renderUserVolumes(mergePendingVolumes(normalizeUserVolumes(body), pendingCreates)); })
       .catch(function (e) {
         renderUserVolumes([]);
         // 失败 ≠ 没有：隐藏空态并就地报错（此前静默 `renderUserVolumes([])` ⇒
@@ -1031,18 +1069,54 @@ function secretRefVolumes(volumes, name) {
       okBtn.disabled = true;
       var label = okBtn.textContent;
       okBtn.textContent = '创建中…';
-      api.json('POST', '/api/volumes/user', {
-        body: new TextEncoder().encode(JSON.stringify({
-          name: name, type: type, capacity: cap, extra: extra
-        })),
-        contentType: 'application/json'
-      }).then(function () {
+      var finishCreated = function () {
         close();
         if (window.v2toast) { window.v2toast('ok', '已创建卷 ' + name); }
         // 同上：让文件页立即刷新卷下拉（新建卷后马上上传是这个流程的必经一步）。
         document.dispatchEvent(new CustomEvent('v2:volumes'));
         load(); loadUser();
         if (typeof o.onCreated === 'function') { o.onCreated({ name: name, type: type }); }
+      };
+      api.json('POST', '/api/volumes/user?async=true', {
+        body: new TextEncoder().encode(JSON.stringify({
+          name: name, type: type, capacity: cap, extra: extra
+        })),
+        contentType: 'application/json'
+      }).then(function (res) {
+        if (res && res.running) {
+          // 后台扫描中（卷尚未进入数据面）：关框 + 列表加临时「扫描中」行 + 轮询状态。
+          close();
+          pendingCreates.push({ name: name, type: type, capacity: cap });
+          if (window.v2toast) {
+            window.v2toast('ok', TPV('已开始后台创建卷 {{name}}（正在扫描，完成后自动刷新）', { name: name }));
+          }
+          loadUser();
+          var R = (typeof window !== 'undefined') ? window.v2refresh : null;
+          if (!R || !R.pollVolumeCreate) { return; }
+          return R.pollVolumeCreate(name).then(function (st) {
+            pendingCreates = pendingCreates.filter(function (p) { return p.name !== name; });
+            if (st && st.error) {
+              banner(errText({ message: st.error }, '创建卷'), 'warn', st.error);
+              loadUser();
+              return;
+            }
+            document.dispatchEvent(new CustomEvent('v2:volumes'));
+            load(); loadUser();
+            if (typeof o.onCreated === 'function') { o.onCreated({ name: name, type: type }); }
+          }).catch(function (e) {
+            pendingCreates = pendingCreates.filter(function (p) { return p.name !== name; });
+            banner(errText(e, '创建卷'), 'warn', errTech(e));
+            loadUser();
+          });
+        }
+        if (res && res.error) {
+          okBtn.disabled = false;
+          okBtn.textContent = label;
+          showErr(errText({ message: res.error }, '创建卷'));
+          return;
+        }
+        // 兼容同步响应（旧服务端 / 测试 mock）：立即完成。
+        finishCreated();
       }).catch(function (e) {
         okBtn.disabled = false;
         okBtn.textContent = label;
@@ -1075,6 +1149,6 @@ function secretRefVolumes(volumes, name) {
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, openCreateSecret: createSecret, openCreateVolume: createUserVolume, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget, targetPreviewParts: targetPreviewParts, targetPreviewText: targetPreviewText, secretRefVolumes: secretRefVolumes };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, mergePendingVolumes: mergePendingVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget, targetPreviewParts: targetPreviewParts, targetPreviewText: targetPreviewText, secretRefVolumes: secretRefVolumes };
   }
 })();

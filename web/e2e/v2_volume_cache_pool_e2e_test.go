@@ -43,10 +43,10 @@ func TestV2_CreateVolumeCachePoolWritesNestedExtra(t *testing.T) {
 		t.Fatalf("Route cache pools: %v", err)
 	}
 	var gotBody map[string]any
-	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user", "**/api/ui/prefs", "**/api/secrets*", "**/api/quota*"} {
+	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user*", "**/api/ui/prefs", "**/api/secrets*", "**/api/quota*"} {
 		routePath := pat
 		if err := page.Route(routePath, func(route playwright.Route) {
-			if routePath == "**/api/volumes/user" && route.Request().Method() == "POST" {
+			if routePath == "**/api/volumes/user*" && route.Request().Method() == "POST" {
 				raw, _ := route.Request().PostData()
 				_ = json.Unmarshal([]byte(raw), &gotBody)
 				_ = route.Fulfill(playwright.RouteFulfillOptions{

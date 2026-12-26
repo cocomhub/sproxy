@@ -56,3 +56,26 @@ test('卷列表读取失败必须提供「重试」（网络抖动后不必切�
   // banner 包装必须把 opts.retry 透传给 v2banner（否则按钮不会出现）。
   assert.match(src, /retry: opts\.retry/, 'banner 包装必须透传 retry');
 });
+
+test('mergePendingVolumes：后台扫描中的卷以 scanning 临时行显示（不重复、不丢已有列表）', () => {
+  const m = require('./volumes-console.js');
+  const merged = m.mergePendingVolumes(
+    [{ name: 'v1', type: 'secretdata', capacity: 0, usage: 0, state: 'active' }],
+    [{ name: 'v1', type: 'secretdata' }, { name: 'v2', type: 'secretdata', capacity: 1024 }]
+  );
+  assert.equal(merged.length, 2, '同名不得重复追加');
+  assert.equal(merged[0].state, 'active', '已有卷状态不得被临时行覆盖');
+  assert.equal(merged[1].name, 'v2');
+  assert.equal(merged[1].state, 'scanning');
+  assert.equal(merged[1].capacity, 1024);
+  assert.equal(m.stateLabel('scanning'), '扫描中…');
+});
+
+test('后台创建 UI：走 async=true + 扫描中提示 + 轮询唯一实现', () => {
+  assert.match(src, /api\.json\('POST', '\/api\/volumes\/user\?async=true'/, '建卷必须走后端异步入口');
+  assert.match(src, /v\.state === 'scanning'/, '扫描中行必须有专用渲染');
+  assert.match(src, /正在扫描卷目录（完成后自动出现）/, '必须明确提示扫描中（避免以为卷丢失）');
+  assert.match(src, /R\.pollVolumeCreate\(name\)/, '必须复用 v2refresh 的轮询（不得自写状态轮询）');
+  // 扫描中禁止详情/删除（服务端也未落盘，删除会 404）。
+  assert.match(src, /v\.state === 'scanning'[\s\S]{0,120}del\.disabled = true/, '扫描中必须禁用删除按钮');
+});
