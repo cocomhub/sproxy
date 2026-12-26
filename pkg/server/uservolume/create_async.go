@@ -227,7 +227,7 @@ func (s *Service) startCreateAsync(w http.ResponseWriter, r *http.Request, owner
 		defer cancel()
 		rec := newCaptureResponseWriter()
 		reqForJob := reqCopy.Clone(runCtx)
-		volCtx := secrets.WithOwner(runCtx, owner)
+		volCtx := s.wrapScanJournal(secrets.WithOwner(runCtx, owner), owner, v.Type, req.Name)
 		if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
 			s.CreateNestedUserVolume(rec, reqForJob, volCtx, owner, req, v, acl, tv)
 		} else {

@@ -168,6 +168,7 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	root, err := s.inner.ListDir(ctx, "")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, os.ErrNotExist) {
+			s.scanJournalDone(ctx)
 			return nil // 首次使用：根不存在 → 空卷
 		}
 		return fmt.Errorf("secretdata: 扫描卷根失败（非首次使用故障，拒绝空视图挂载）: %w", err)
@@ -183,15 +184,18 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	// 容器树）与 `tryLoadIndexSnapshot`（先列举再套快照）**都**会跳过扫描 ⇒ 必须一并短路，
 	// 否则审计/导出仍拿到空 dupGroups（实测：导出 files=0）。
 	allowSnapshot := s.snapshotAllowed()
-	if s.trySnapshotFastPath(ctx, root, allowSnapshot) {
-		return nil
+	if handled, herr := s.trySnapshotBeforeWalk(ctx, root, allowSnapshot); handled {
+		return herr
 	}
 	containers, cerr := s.dirContainers(ctx, root)
 	if cerr != nil {
 		return fmt.Errorf("secretdata: 扫描容器树失败（拒绝空视图挂载）: %w", cerr)
 	}
+	// 确定性容器顺序：检查点续扫/测试均依赖可复现的扫描次序。
+	sort.Strings(containers)
 	if allowSnapshot && s.tryLoadIndexSnapshot(ctx, containers) {
 		s.sampleVerifySnapshot(ctx)
+		s.scanJournalDone(ctx)
 		return nil
 	}
 	s.resetIndex()
@@ -221,12 +225,24 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	if verr := s.validateNestedContainers(res, decryptedDirs); verr != nil {
 		return verr
 	}
-	if lerr := loadAllFileMetas(ctx, s, res); lerr != nil {
+	if lerr := s.loadFileMetasPhase(ctx, res, containers); lerr != nil {
 		return lerr
 	}
-	s.setSnapshotContainers(containers) // 供写后异步重建复用（全量扫描只做一次）
-	s.writeIndexSnapshot(s.buildIndexSnapshot(containers))
+	s.finalizeScan(ctx, containers)
 	return nil
+}
+
+// trySnapshotBeforeWalk 在容器树列举前尝试两条快路径：完整快照命中（直接服务）或
+// `.scan` 检查点续扫（接续未完成扫描）。返回 handled=true 表示已接管。
+func (s *SecretdataFS) trySnapshotBeforeWalk(ctx context.Context, root []syncpkg.Entry, allowSnapshot bool) (bool, error) {
+	if s.trySnapshotFastPath(ctx, root, allowSnapshot) {
+		s.scanJournalDone(ctx)
+		return true, nil
+	}
+	if resumed, rerr := s.tryResumeScan(ctx, root); resumed {
+		return true, rerr
+	}
+	return false, nil
 }
 
 // maxContainerDepth 是容器树递归深度上限（防御异常/恶意深树导致栈/IO 爆炸；正常逻辑树远小于此）。
@@ -239,8 +255,9 @@ const maxContainerDepth = 64
 // 校验布局——**旧扁平布局不支持、无兼容**（fail-closed 拒绝挂载）。
 // maxContainerWalkParallel 限制容器树列举的外部调用并发（外部卷限流保护：并发过高会
 // 触发网盘限流 31034）。容器数随文件数增长（272 部视频 ≈ 272 个容器），串行列举在外部卷
-// 上是启动成本主项之一（每容器一次 `ls` CLI，1-2s）。
-const maxContainerWalkParallel = 8
+// 上是启动成本主项之一（每容器一次 `ls` CLI，1-2s）。2026-12-27 从 8 降至 4：深/大目录
+// 扫描时降低瞬时并发；中断可续扫（.scan 检查点），无需用高并发换启动时间。
+const maxContainerWalkParallel = 4
 
 func (s *SecretdataFS) dirContainers(ctx context.Context, root []syncpkg.Entry) ([]string, error) {
 	var (

@@ -324,7 +324,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		noncePool:         sproxysig.NewNoncePool(),
 		totpNoncePool:     newTotpNoncePool(nil),
 		tracer:            opts.Tracer,
-		auditSvc:          auditSvc,
+		AuditService:      auditSvc,
 		auditJournal:      auditJournal,
 		notifyCenter:      notify.NewFromConfig(cfg.Notify, log),
 		notifySvc:         &notify.Service{},
@@ -395,6 +395,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	legacies := append(cloudLegacies(h), ledgerLegacies(h)...)
 	legacies = append(legacies, uploadLegacies(h, uploadSink)...)
 	legacies = append(legacies, cachePools.CacheRecoverLegacies(cachePools.VerifyViewsSnapshot())...)
+	legacies = append(legacies, userVolumeScanLegacy(h, log)...)
 	// **周期补传**（2026-12-04 用户裁定）：启动补传只跑一轮，远端瞬时写失败后若长期不重启，
 	// `awaiting_upload` 条目会一直滞留（本地占空间、远端缺数据）。周期任务与启动恢复
 	// **共用** `cacheRecoverManagers`，无第二套构造。

@@ -10,14 +10,23 @@ package main
 // （U3 管理 API 创建），重启后需经 store.ScanRestore 恢复进 Set.external——否则同步任务
 // 工厂查 Set.External(volume) 会 miss 已持久化的用户卷。
 //
-// 单卷恢复失败（后端构造错误/凭据失效）→ 该卷跳过 + 告警，其余卷继续恢复（仿 baidupcs
-// 装配容忍单盘坏）；不整体失败。
+// **启动非阻塞（2026-12-27）**：远程加密卷（secretdata over 网盘）重启恢复可能因首次/中断
+// 扫描耗时数分钟，若同步恢复会阻塞整个服务启动。现改为：
+//  1. 同步阶段：读 store 列出待恢复卷 → 观察者标记 `scanning`（API/UI 提示扫描中）；
+//  2. 后台 goroutine：按依赖分轮恢复（construction 可能做长扫描；可被 ctx 取消；扫描进度
+//     写审计 WAL 作用域、`.scan` 检查点支持重启续扫）；
+//  3. 单卷失败跳过 + 告警并标 disabled；其余卷继续恢复；全部结束后关闭 done 通道。
+//
+// 数据面此时尚未注册该卷（写/读请求 fail-closed 被拒），扫描完成后才 AddExternalVolume
+// 对外可用；同步任务恢复通过 syncmgr 的 `RecoverAfter` 等 done 通道，避免卷未就绪时误跑。
 
 import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"time"
 
+	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
@@ -25,70 +34,122 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/capacity"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 	"github.com/cocomhub/sproxy/pkg/volume/secrets"
 )
 
-// restoreUserVolumes 扫描全部 owner 的用户卷并恢复进 set（运行时外部卷注册）。单卷失败
-// 跳过 + 告警；store 扫描本身失败 → 返回错误（装配 fail-closed）。
-//
-// **依赖排序（阶段 2 迁移后仍需要）**：嵌套封装卷（enclosure）的装配需要其源卷已登记进卷集
-// （`enclosure.SourceFS` 取源特权视图）。原实现依赖 ScanRestore 的 (owner,name) 序，源卷名序在
-// 封装卷之后时装配早失败。故按依赖分轮：每轮只恢复「源卷已就绪」的卷，无进展轮对剩余卷逐卷
-// 落旧行为（单卷跳过 + 告警，避免死循环）。
 // restoreObserver 是可选的「装配状态」观察者（nil 字段安全）：装配层用它把每个用户卷的
-// 成功/失败原因同步给 API（`GET /api/volumes/user` 的 state/reason），避免「记录存在但不可用」
-// 只在启动日志里出现（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
+// 成功/失败/扫描中状态同步给 API（`GET /api/volumes/user` 的 state/reason），避免「记录
+// 存在但不可用」只在启动日志里出现（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
 type restoreObserver struct {
-	failed func(name, reason string)
-	ok     func(name string)
+	failed   func(name, reason string)
+	ok       func(name string)
+	scanning func(name string)
 }
 
-func restoreUserVolumes(set *registry.Set, store *uservolume.Store, log *slog.Logger, obs ...restoreObserver) error {
+// restoreUserVolumesAsync 同步扫描 store 并标记待恢复卷为 scanning，随后**后台**执行恢复。
+// 返回的 done 通道在全部待恢复卷处理完（成功/失败/跳过）后关闭；store.ScanRestore 本身失败
+// 返回 error（同步失败，由调用方告警降级）。
+func restoreUserVolumesAsync(ctx context.Context, auditSvc *audit.Service, set *registry.Set,
+	store *uservolume.Store, log *slog.Logger, obs ...restoreObserver) (<-chan struct{}, error) {
 	if set == nil || store == nil {
-		return nil // 防御：未装配卷集合/用户卷 store 时不恢复
+		return nil, nil
 	}
 	uvs, err := store.ScanRestore()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// 存量卷 ACL 可观测性（2026-10-15 代码审核 A 轮发现）：S1 的「用户卷强制 owner-only ACL」
-	// 只在**创建/恢复时注入**；**旧 store 文件无 acl 字段** ⇒ 读回零值 ACL（Mode=="" =
-	// 默认开放）⇒ 该卷对**任意 owner** 可枚举/可写，而此前**无任何提示**（静默 ✗）。
 	warnOpenACLUserVolumes(uvs, log)
-	onFailed, onOK := bindRestoreObserver(obs)
+	onFailed, onOK, onScanning := bindRestoreObserver(obs)
+	pending := make([]uservolume.Volume, 0, len(uvs))
+	for _, uv := range uvs {
+		// 已在 config.yaml 声明的同名卷以配置为准（同步阶段直接标 ok，不进扫描队列）。
+		if _, exists := set.ByNameFor("", uv.Name); exists {
+			log.Info("用户卷已在配置中定义 ⇒ 跳过持久化记录的恢复（以配置为准，不重复注册）",
+				"volume", uv.Name, "owner", uv.Owner)
+			onOK(uv.Name)
+			continue
+		}
+		onScanning(uv.Name)
+		pending = append(pending, uv)
+	}
+	if len(pending) == 0 {
+		return nil, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		started := time.Now()
+		run := &restoreRun{auditSvc: auditSvc, set: set, store: store, log: log,
+			markFailed: onFailed, markOK: onOK}
+		n := run.list(ctx, pending)
+		log.Info("用户卷后台恢复完成", "volumes", n, "pending", len(pending), "elapsed", time.Since(started).String())
+	}()
+	return done, nil
+}
+
+// restoreRun 是一次用户卷恢复的上下文与回调（拆出以控恢复循环认知复杂度）。
+type restoreRun struct {
+	auditSvc   *audit.Service
+	set        *registry.Set
+	store      *uservolume.Store
+	log        *slog.Logger
+	markFailed func(name, reason string)
+	markOK     func(name string)
+}
+
+// list 是该次恢复的循环主体。
+func (r *restoreRun) list(ctx context.Context, uvs []uservolume.Volume) int {
+	restored := 0
 	pending := uvs
 	for {
 		var next []uservolume.Volume
-		progress := restoreReadyRound(set, store, log, pending, &next, onFailed, onOK)
+		progressed, n := r.round(ctx, pending, &next, restored)
+		restored = n
 		if len(next) == 0 {
-			return nil
+			return restored
 		}
-		if !progress {
+		if !progressed {
 			// 无进展：剩余卷源卷不可恢复（被跳过/缺失）→ 逐个落位（单卷失败即告警跳过），
 			// 避免死循环（兼容旧行为，装配容忍单盘坏）。
-			for _, uv := range next {
-				restoreOneUserVolume(set, store, log, uv, onFailed, onOK)
-			}
-			return nil
+			return r.sequential(ctx, next, restored)
 		}
 		pending = next
 	}
 }
 
-// restoreReadyRound 处理一轮依赖恢复：把「源卷已就绪」的卷恢复进 set，源卷未就绪（嵌套依赖）
-// 的卷放入 next 待下轮。返回本轮是否有进展（任一卷被处理）。
-func restoreReadyRound(set *registry.Set, store *uservolume.Store, log *slog.Logger, pending []uservolume.Volume, next *[]uservolume.Volume, markFailed func(name, reason string), markOK func(name string)) bool {
-	progress := false
+// round 处理一轮依赖恢复：返回（是否有进展，累计成功数），未就绪源卷的卷拷入 next。
+func (r *restoreRun) round(ctx context.Context, pending []uservolume.Volume, next *[]uservolume.Volume, restored int) (bool, int) {
+	progressed := false
 	for _, uv := range pending {
+		if ctx.Err() != nil {
+			// 关闭/取消：未恢复卷保持 scanning 状态不可服务（进程即将退出，无影响）。
+			return progressed, restored
+		}
 		base, _, nested := splitNestedUVTarget(uv)
-		if nested && !setVolumeReadyFor(set, uv.Owner, base) {
+		if nested && !setVolumeReadyFor(r.set, uv.Owner, base) {
 			*next = append(*next, uv) // 源卷未就绪 → 暂缓本轮（依赖后置）。
 			continue
 		}
-		restoreOneUserVolume(set, store, log, uv, markFailed, markOK)
-		progress = true
+		if restoreOneUserVolume(ctx, r.auditSvc, r.set, r.store, r.log, uv, r.markFailed, r.markOK) {
+			restored++
+		}
+		progressed = true
 	}
-	return progress
+	return progressed, restored
+}
+
+// sequential 是无进展轮的兜底：逐卷尝试恢复（单卷失败跳过，不阻塞其它卷）。
+func (r *restoreRun) sequential(ctx context.Context, list []uservolume.Volume, restored int) int {
+	for _, uv := range list {
+		if ctx.Err() != nil {
+			return restored
+		}
+		if restoreOneUserVolume(ctx, r.auditSvc, r.set, r.store, r.log, uv, r.markFailed, r.markOK) {
+			restored++
+		}
+	}
+	return restored
 }
 
 // warnOpenACLUserVolumes 汇总告警「ACL 未收紧（默认开放）」的存量用户卷。
@@ -127,7 +188,9 @@ func setVolumeReadyFor(set *registry.Set, owner, base string) bool {
 	return ok
 }
 
-func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.Logger, uv uservolume.Volume, markFailed func(name, reason string), markOK func(name string)) bool {
+func restoreOneUserVolume(ctx context.Context, auditSvc *audit.Service, set *registry.Set,
+	store *uservolume.Store, log *slog.Logger, uv uservolume.Volume,
+	markFailed func(name, reason string), markOK func(name string)) bool {
 	// 存量记录显式拒绝（决策④，2026-10-15）：`type: enclosure` 自 f97e9346a 起不是可写卷类型，
 	// 且**历史实现也从不持久化该 type**（翻译层只在内存改写 Type，store 恒存用户面原形态
 	// `wrapper 类型 + extra.target`；建卷 API 对该 type 在落盘前即失败）。故正常 store 不会出现
@@ -135,6 +198,7 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 	if uv.Type == enclosure.TypeEnclosure {
 		log.Warn("用户卷恢复拒绝：type=enclosure 是内部装配机制，不是可持久化卷类型"+
 			"（请把该记录改写为 wrapper 类型 + extra.source）", "volume", uv.Name, "owner", uv.Owner)
+		markFailed(uv.Name, "type=enclosure 是内部装配机制，不是可持久化卷类型")
 		return false
 	}
 	// **幂等**（2026-12-04 真实数据）：同名卷若已由 config.yaml 注册，则持久化记录只作历史，
@@ -156,17 +220,15 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 	v := uservolume.VolumeFrom(uv)
 	// **owner 必须随 ctx 传入恢复路径**（2026-12-14 部署实测）：用户卷的
 	// `secret_url: secrets://default-secrets/<名>` 指向 per-owner 默认 secrets 桶
-	// （`<storage_root>/<owner>/meta/secrets/`），解析需要 ctx 中的 owner。创建路径
-	// （`POST /api/volumes/user`）已注入 `secrets.WithOwner`，但恢复路径用裸
-	// `context.Background()` ⇒ 这类卷**重启后永远装配失败**（state=disabled，重启前
-	// 明明可用），错误文案甚至反向建议“改用带身份的建卷请求”。卷记录自带 owner，
+	// （`<storage_root>/<owner>/meta/secrets/`），解析需要 ctx 中的 owner。卷记录自带 owner，
 	// 恢复时它就是唯一正确的身份，直接注入。
-	ctx := secrets.WithOwner(context.Background(), uv.Owner)
+	volCtx := secrets.WithOwner(ctx, uv.Owner)
+	volCtx = withRestoreScanJournal(volCtx, auditSvc, uv, log)
 	tv, nested := serverenclosure.TranslateNestedVolume(v)
 	if nested {
 		// 封装卷的容量计量经**继承池**（父链聚合到源卷池）+ 持久化计数器（AttachEnclosureVolume
 		// 内包 CapacityFS），与本进程内建卷路径同源 ⇒ 重启前后额度口径一致。
-		if err := serverenclosure.AttachEnclosureVolume(ctx, set, log, store.Root(), tv); err != nil {
+		if err := serverenclosure.AttachEnclosureVolume(volCtx, set, log, store.Root(), tv); err != nil {
 			log.Warn("用户卷恢复跳过（封装卷装配失败）", "volume", uv.Name, "owner", uv.Owner, "error", err)
 			markFailed(uv.Name, "封装卷装配失败："+err.Error())
 			return false
@@ -175,7 +237,7 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 		markOK(uv.Name)
 		return true
 	}
-	be, bErr := registry.NewBackend(ctx, v)
+	be, bErr := registry.NewBackend(volCtx, v)
 	if bErr != nil {
 		log.Warn("用户卷恢复跳过（后端构造失败）", "volume", uv.Name, "owner", uv.Owner, "error", bErr)
 		markFailed(uv.Name, "后端构造失败："+bErr.Error())
@@ -209,6 +271,25 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 	return true
 }
 
+// withRestoreScanJournal 为 secretdata 卷恢复挂上审计 WAL 扫描进度作用域（失败仅告警）。
+func withRestoreScanJournal(ctx context.Context, auditSvc *audit.Service, uv uservolume.Volume, log *slog.Logger) context.Context {
+	if auditSvc == nil || uv.Type != volume.TypeSecretdata {
+		return ctx
+	}
+	j, err := secretdata.OpenAuditScanJournal(ctx, auditSvc, uv.Owner, uv.Name)
+	if err != nil {
+		if log != nil {
+			log.Warn("用户卷扫描审计作用域打开失败（仅告警，扫描继续）",
+				"volume", uv.Name, "owner", uv.Owner, "error", err)
+		}
+		return ctx
+	}
+	if j == nil {
+		return ctx
+	}
+	return volume.WithScanJournal(ctx, j)
+}
+
 // splitNestedUVTarget 从 UserVolume.Extra 解析嵌套封装 target（`<卷>/<子目录>`）的**源卷段**
 // （依赖排序只需源卷名）。非嵌套 / 无 target → ok=false。
 func splitNestedUVTarget(uv uservolume.Volume) (base, subdir string, ok bool) {
@@ -217,21 +298,25 @@ func splitNestedUVTarget(uv uservolume.Volume) (base, subdir string, ok bool) {
 }
 
 // bindRestoreObserver 把（可选的）观察者解包成 nil-safe 回调（拆出来以控制认知复杂度）。
-func bindRestoreObserver(obs []restoreObserver) (failed func(name, reason string), ok func(name string)) {
-	var rawFailed func(name, reason string)
-	var rawOK func(name string)
+func bindRestoreObserver(obs []restoreObserver) (failed func(name, reason string), ok func(name string), scanning func(name string)) {
+	var raw restoreObserver
 	if len(obs) > 0 {
-		rawFailed, rawOK = obs[0].failed, obs[0].ok
+		raw = obs[0]
 	}
 	failed = func(name, reason string) {
-		if rawFailed != nil {
-			rawFailed(name, reason)
+		if raw.failed != nil {
+			raw.failed(name, reason)
 		}
 	}
 	ok = func(name string) {
-		if rawOK != nil {
-			rawOK(name)
+		if raw.ok != nil {
+			raw.ok(name)
 		}
 	}
-	return failed, ok
+	scanning = func(name string) {
+		if raw.scanning != nil {
+			raw.scanning(name)
+		}
+	}
+	return failed, ok, scanning
 }

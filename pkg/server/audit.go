@@ -85,7 +85,7 @@ func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 	if evt.Action == "upload" {
 		audit.EnrichUploadTrace(ctx, &evt.UploadTraceFields, evt.TS)
 	}
-	if h.auditSvc != nil {
+	if h.AuditService != nil {
 		if evt.Volume == "" && auditVolumeFrom(ctx) == "" {
 			evt.Volume = h.auditVolumeFallback(evt)
 		}
@@ -105,7 +105,7 @@ func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 			TS:      evt.TS,
 		}
 		evt.ApplyToEntry(&entry)
-		_ = h.auditSvc.Emit(ctx, entry)
+		_ = h.AuditService.Emit(ctx, entry)
 	}
 	// 通知中心 dispatch：按规则路由到渠道（异步，绝不阻塞审计/业务）；nil = 未启用零回归。
 	if h.notifyCenter != nil {

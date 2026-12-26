@@ -116,11 +116,11 @@ func TestTrashPurgeEndpoint(t *testing.T) {
 	}
 
 	// ② 审计留痕（R35-b 场景证据）：读 handler 的审计内存索引。
-	if h.auditSvc == nil {
+	if h.AuditService == nil {
 		t.Fatal("测试夹具未装配审计服务")
 	}
 	found := false
-	for _, e := range h.auditSvc.Recent(audit.EntryFilter{Action: "trash_purge"}) {
+	for _, e := range h.AuditService.Recent(audit.EntryFilter{Action: "trash_purge"}) {
 		if e.Action == "trash_purge" {
 			found = true
 			break

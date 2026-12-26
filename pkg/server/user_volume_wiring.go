@@ -45,6 +45,8 @@ func (h *Handlers) wireUserVolumeSvc() {
 				Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
 			})
 		})
+	h.userVolumeSvc.SetVolumeStateProvider(h.UserVolumeRuntime.State)
+	h.userVolumeSvc.SetAuditService(h.AuditService)
 }
 
 // SetUserVolumeStore 注入用户卷 store（装配层 new 后调用；nil 清除，路由返回 400）。

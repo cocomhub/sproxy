@@ -91,8 +91,8 @@ func (s *uploadResumeSink) Snapshot() map[audit.ScopeID]uploadcore.ScopeState {
 // 守卫（缺一即**不注册**，避免启动恢复出现无意义失败项）：审计服务、sink 都必须装配
 // —— 无审计就没有 WAL 作用域可扫描（`uploadcore` 此时用空 WAL，本就没有跨进程续传）。
 func uploadLegacies(h *Handlers, sink *uploadResumeSink) []recovery.Legacy {
-	if h == nil || h.auditSvc == nil || sink == nil {
+	if h == nil || h.AuditService == nil || sink == nil {
 		return nil
 	}
-	return []recovery.Legacy{uploadcore.NewLegacyRecovery(h.auditSvc, sink)}
+	return []recovery.Legacy{uploadcore.NewLegacyRecovery(h.AuditService, sink)}
 }

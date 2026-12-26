@@ -148,7 +148,20 @@ func logicalDirName(dirPath string) string {
 
 // loadContainerFileMetas 并行解密容器内全部文件 meta 并登记索引（Imp-2：容器内文件并行）。
 // 经 s.loadGate 限并发（Imp-C：单次 scrypt 派生内存随 KDF 档位，无界并行会内存爆炸）。
+// 单文件 meta 失败沿用既有行为：跳过并告警（不中断整体挂载）。断点续扫用 strict 变体。
 func (s *SecretdataFS) loadContainerFileMetas(ctx context.Context, container, dirPath string) error {
+	return s.loadContainerFileMetasMode(ctx, container, dirPath, false)
+}
+
+// loadContainerFileMetasStrict 是断点续扫使用的严格模式：单个文件 meta 读取/解密失败
+// 立即返回错误（中止本次扫描、保留检查点，下次续扫重试），而不是静默跳过该文件造成
+// 不完整视图（远端限流/抖动下大量文件被静默漏索引的高风险路径）。
+func (s *SecretdataFS) loadContainerFileMetasStrict(ctx context.Context, container, dirPath string) error {
+	return s.loadContainerFileMetasMode(ctx, container, dirPath, true)
+}
+
+// loadContainerFileMetasMode 是容器文件 meta 加载的统一实现（strict 控制单文件失败语义）。
+func (s *SecretdataFS) loadContainerFileMetasMode(ctx context.Context, container, dirPath string, strict bool) error {
 	inner, err := s.listInner(ctx, container)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, os.ErrNotExist) {
@@ -158,7 +171,14 @@ func (s *SecretdataFS) loadContainerFileMetas(ctx context.Context, container, di
 		// /BaseVersion 回退）。此处在 Phase 3（文件 meta 登记），同样拒绝不完整视图。
 		return fmt.Errorf("secretdata: 列容器 %q 失败（拒绝不完整视图挂载）: %w", container, err)
 	}
+	return s.loadMetaFiles(ctx, inner, container, dirPath, strict)
+}
+
+// loadMetaFiles 并发加载单容器内全部文件 meta（并发受 loadGate/scanMetaGate 限制）。
+func (s *SecretdataFS) loadMetaFiles(ctx context.Context, inner []syncpkg.Entry, container, dirPath string, strict bool) error {
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
 	for _, f := range inner {
 		if f.IsDir || shardseal.ClassifyName(f.Name) != shardseal.KindFileMeta {
 			continue
@@ -166,20 +186,39 @@ func (s *SecretdataFS) loadContainerFileMetas(ctx context.Context, container, di
 		wg.Add(1)
 		go func(f syncpkg.Entry) {
 			defer wg.Done()
-			s.loadGate <- struct{}{} // 派生并发上界（scrypt 内存）
-			defer func() { <-s.loadGate }()
-			s.loadContainerFileMeta(ctx, container, dirPath, f)
+			if lerr := s.loadContainerFileMetaGated(ctx, container, dirPath, f); lerr != nil && strict {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = lerr
+				}
+				mu.Unlock()
+			}
 		}(f)
 	}
 	wg.Wait()
+	if strict && firstErr != nil {
+		return fmt.Errorf("secretdata: 加载容器 %q 文件 meta 失败（保留检查点等待续扫）: %w", container, firstErr)
+	}
 	return nil
+}
+
+// loadContainerFileMetaGated 限制并发（scanMetaGate 限远程限流 + loadGate 限 scrypt 内存）。
+func (s *SecretdataFS) loadContainerFileMetaGated(ctx context.Context, container, dirPath string, f syncpkg.Entry) error {
+	if s.scanMetaGate != nil {
+		s.scanMetaGate <- struct{}{}
+		defer func() { <-s.scanMetaGate }()
+	}
+	s.loadGate <- struct{}{}
+	defer func() { <-s.loadGate }()
+	return s.loadContainerFileMeta(ctx, container, dirPath, f)
 }
 
 // loadContainerFileMeta 解密单个文件 meta 并登记索引（逻辑 rel = 容器逻辑路径 + basename，
 // 容器逻辑路径由 parent 链解析，loadIndex Phase 3 传入）。墓碑（Deleted=true）跳过不重建；
 // usage 累计、volVersion 取 max、去重引用重新登记池。逻辑层 mtime 恒取 meta 内原始值
 // （mm.Original.MTime），不受 blob mtime 打散影响。持 s.mu 只做登记，解密在锁外（可并行）。
-func (s *SecretdataFS) loadContainerFileMeta(ctx context.Context, container, dirPath string, f syncpkg.Entry) {
+// 返回值：读取/解密失败时返回错误（strict 续扫模式据此中止）；墓碑/落选条目返回 nil。
+func (s *SecretdataFS) loadContainerFileMeta(ctx context.Context, container, dirPath string, f syncpkg.Entry) error {
 	blobKey := path.Join(container, f.Name)
 	// 优先精简缓存（无 padding，体积 ~1/300）；未命中读权威 blob 并回填。
 	mm, metaBlobLen, merr := s.readFileMetaFast(ctx, blobKey)
@@ -188,7 +227,7 @@ func (s *SecretdataFS) loadContainerFileMeta(ctx context.Context, container, dir
 		s.dropBlobCache(blobKey)
 		slog.Warn("secretdata: 挂载解密文件 meta 失败（本文件暂不可见，磁盘 blob 保留，GC 将重确认）",
 			"container", container, "meta", f.Name, "error", merr)
-		return
+		return merr
 	}
 	if mm.Deleted {
 		// 多进程共享卷 + GC 场景下磁盘既有墓碑（旧格式/外部写入）跳过重建索引；本实例
@@ -199,7 +238,7 @@ func (s *SecretdataFS) loadContainerFileMeta(ctx context.Context, container, dir
 			s.volVersion = mm.BaseVersion
 		}
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	rel := path.Join(dirPath, mm.Original.Name)
 	mt := dirMetaMTime(mm.Original.MTime)
@@ -221,10 +260,11 @@ func (s *SecretdataFS) loadContainerFileMeta(ctx context.Context, container, dir
 		// 记录 (rel, 容器, 保留名, 落选名, 版本)，供 `cleanup-superseded-meta` 幂等收敛。
 		s.recordSupersededMetaLocked(rel, container, prev, f.Name, mm)
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	s.registerLoadedEntryLocked(rel, container, f.Name, mm, dataDir, mt, metaBlobLen, prev)
 	s.mu.Unlock()
+	return nil
 }
 
 // registerLoadedEntryLocked 登记已通过校验/冲突解决的加载条目并推进 usage/volVersion。

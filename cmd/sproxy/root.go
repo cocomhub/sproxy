@@ -1736,8 +1736,8 @@ func (rt *runServerRuntime) setupSync(h *server.Handlers) error {
 	rt.setupSyncConflictIndex(exec, h, logger)
 	setupMeshFSFactory(exec, cfg, h, logger)
 	rt.setupSyncVolumeBackends(exec, h, logger)
-	uvStore := rt.setupSyncUserStore(h, logger)
-	return rt.buildSyncManager(h, remotes, exec, uvStore, logger)
+	uvStore, restoreDone := rt.setupSyncUserStore(h, logger)
+	return rt.buildSyncManager(h, remotes, exec, uvStore, restoreDone, logger)
 }
 
 // buildSyncRemotes 把 cfg.SyncRemotes 转换为 syncmgr.RemoteConfig 列表。
@@ -1818,8 +1818,11 @@ func (rt *runServerRuntime) setupSyncVolumeBackends(exec *syncexec.Executor, h *
 	}
 }
 
-// setupSyncUserStore 装配用户卷 store 并恢复重启前的用户卷（单卷失败跳过 + 告警）。
-func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.Logger) *uservolume.Store {
+// setupSyncUserStore 装配用户卷 store 并**后台**恢复重启前的用户卷（单卷失败跳过 + 告警）。
+//
+// 远程加密卷首次/中断恢复扫描可达数分钟，不得阻塞服务启动：同步阶段仅读 store + 标记
+// scanning，扫描在后台进行（失败标 disabled）；返回的 done 通道供同步任务恢复等待依赖。
+func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.Logger) (*uservolume.Store, <-chan struct{}) {
 	cfg := rt.cfg
 	var uvMasterKey []byte
 	if cfg.CredentialStore.Encrypt {
@@ -1834,17 +1837,28 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 	// 解析用户卷 extra.cache，其卷事实来源就是本 store 的按名索引（见
 	// pkg/server/volume_cache_wiring.go 的 volumeInfo）。
 	h.SetUserVolumeStore(uvStore)
-	if rErr := restoreUserVolumes(h.Volumes(), uvStore, logger.With("component", "user_volumes"),
-		restoreObserver{failed: h.MarkUserVolumeDisabled, ok: h.ClearUserVolumeDisabled}); rErr != nil {
+	done, rErr := restoreUserVolumesAsync(rt.ctx, h.AuditService, h.Volumes(), uvStore,
+		logger.With("component", "user_volumes"), restoreObserver{
+			scanning: h.UserVolumeRuntime.MarkScanning,
+			failed:   h.UserVolumeRuntime.MarkDisabled,
+			ok: func(name string) {
+				h.UserVolumeRuntime.ClearDisabled(name)
+				h.UserVolumeRuntime.ClearScanning(name)
+			},
+		})
+	if rErr != nil {
 		logger.Warn("用户卷恢复扫描失败（用户卷功能降级为不可用）", "error", rErr)
 	}
-	return uvStore
+	return uvStore, done
 }
 
 // buildSyncManager 构造 SyncManager 并装配配额/告警/用户卷归属校验（析构闭包收进 rt.cleanups）。
-func (rt *runServerRuntime) buildSyncManager(h *server.Handlers, remotes []syncmgr.RemoteConfig, exec *syncexec.Executor, uvStore *uservolume.Store, logger *slog.Logger) error {
+//
+// restoreGate 是用户卷后台恢复完成信号：已持久化的同步任务（中断重启的 syncing/retrying）
+// 等它关闭后再恢复执行，避免用户卷仍在扫描时任务拿不到卷而误判失败。
+func (rt *runServerRuntime) buildSyncManager(h *server.Handlers, remotes []syncmgr.RemoteConfig, exec *syncexec.Executor, uvStore *uservolume.Store, restoreGate <-chan struct{}, logger *slog.Logger) error {
 	cfg := rt.cfg
-	syncMgr := syncmgr.NewManager(syncmgr.ManagerOptions{TenantRoot: h.SyncTenantResolver(), ListTenants: h.SyncTenantList(), Quota: nil, QuotaCat: int(capacity.CategoryUserFiles), Remotes: remotes, Executor: exec, Logger: logger.With("component", "sync"), Config: &syncmgr.Config{
+	syncMgr := syncmgr.NewManager(syncmgr.ManagerOptions{TenantRoot: h.SyncTenantResolver(), ListTenants: h.SyncTenantList(), Quota: nil, QuotaCat: int(capacity.CategoryUserFiles), Remotes: remotes, Executor: exec, Logger: logger.With("component", "sync"), RecoverAfter: restoreGate, Config: &syncmgr.Config{
 		MaxConcurrent:  cfg.Sync.MaxConcurrent,
 		TaskTTL:        cfg.Sync.TaskTTL,
 		MaxRetries:     cfg.Sync.MaxRetries,

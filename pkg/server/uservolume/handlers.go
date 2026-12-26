@@ -233,7 +233,7 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	// **owner 贯穿**（2026-10-15）：后端构造在请求内发生 ⇒ 把请求 owner 注入 ctx，使
 	// `extra.secret_url: secrets://default-secrets/<name>` 能解析到**本 owner 的**默认桶
 	// （per-owner 默认 secrets 卷的「谁创建 = 谁的桶」语义闭环）。
-	volCtx := secrets.WithOwner(r.Context(), owner)
+	volCtx := s.wrapScanJournal(secrets.WithOwner(r.Context(), owner), owner, v.Type, req.Name)
 
 	if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
 		s.CreateNestedUserVolume(w, r, volCtx, owner, req, v, acl, tv)
@@ -529,11 +529,8 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]View, 0, len(vols))
 	for _, v := range vols {
-		view := View{Volume: v, State: "active"}
-		if reason, disabled := s.disabledReason(v.Name); disabled {
-			view.State = "disabled"
-			view.Reason = reason
-		}
+		view := View{Volume: v}
+		view.State, view.Reason = s.volumeStateOf(v.Name)
 		views = append(views, view)
 	}
 	sendJSON(w, ListResponse{Volumes: views}, http.StatusOK)
@@ -618,6 +615,10 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if v == nil {
 		sendJSON(w, map[string]string{"error": "卷不存在"}, http.StatusNotFound)
+		return
+	}
+	if st, _ := s.volumeStateOf(name); st == "scanning" {
+		sendJSON(w, map[string]string{"error": "卷正在扫描目录中，暂不可删除"}, http.StatusConflict)
 		return
 	}
 	// 运行中引用检查（活跃同步任务引用该卷 → 409）。

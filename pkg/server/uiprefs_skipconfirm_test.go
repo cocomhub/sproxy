@@ -72,7 +72,7 @@ func TestUIPrefs_DeleteSkipConfirm(t *testing.T) {
 	}
 	// 审计 detail 记录实际改动字段。
 	found := false
-	for _, e := range h.auditSvc.Recent(audit.EntryFilter{Action: "ui_prefs_update"}) {
+	for _, e := range h.AuditService.Recent(audit.EntryFilter{Action: "ui_prefs_update"}) {
 		if strings.Contains(e.Detail, "delete.skip_confirm=true") {
 			found = true
 		}

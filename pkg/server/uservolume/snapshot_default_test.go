@@ -4,6 +4,7 @@
 package uservolume_test
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -25,11 +26,35 @@ func TestEnsureDefaultSecretSnapshotPath(t *testing.T) {
 	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "vault", volume.TypeSecretdata, explicit, true); out["index_snapshot_path"] != "/x/y.snap" {
 		t.Fatalf("显式路径不得覆盖：%v", out)
 	}
-	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "vault", volume.TypeSecretdata, nil, false); out != nil {
-		t.Fatalf("非本地 target 不得注入：%v", out)
+	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "vault", volume.TypeSecretdata, nil, false); out == nil || out["index_snapshot_path"] != want {
+		t.Fatalf("非本地（远端）target 也应注入默认快照/续扫路径：%v", out)
 	}
 	other := map[string]any{"target": "main/s"}
 	if out := uservolume.EnsureDefaultSecretSnapshotPath(root, "alice", "plain", "baidupcs", other, true); len(out) != 1 || out["target"] != "main/s" {
 		t.Fatalf("非 secretdata 不得注入：%v", out)
+	}
+}
+
+// TestRemoveDefaultSecretSnapshot_CleansScanCheckpoint 锁删除用户卷时同时回收默认快照
+// 与未完成扫描的 `.scan` 检查点（同名重建不得继承旧进度）。
+func TestRemoveDefaultSecretSnapshot_CleansScanCheckpoint(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	p := filepath.Join(root, "alice", "meta", "cache", "secret-index", "vault.snap")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, f := range []string{p, p + ".scan"} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+	if err := uservolume.RemoveDefaultSecretSnapshot(root, "alice", "vault", volume.TypeSecretdata, nil, false); err != nil {
+		t.Fatalf("RemoveDefaultSecretSnapshot: %v", err)
+	}
+	for _, f := range []string{p, p + ".scan"} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("应删除 %s（err=%v）", f, err)
+		}
 	}
 }

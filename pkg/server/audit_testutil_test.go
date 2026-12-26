@@ -54,7 +54,7 @@ func attachTestAudit(t *testing.T, h *Handlers) *audit.FileJournal {
 	if serr != nil {
 		t.Fatalf("audit.New: %v", serr)
 	}
-	h.auditSvc = svc
+	h.AuditService = svc
 	h.auditJournal = j
 	return j
 }

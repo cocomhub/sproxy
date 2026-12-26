@@ -78,12 +78,12 @@ func (h *Handlers) readAuditEvents(ctx context.Context, f audit.EntryFilter, lim
 	if h.auditJournal != nil {
 		return h.readAuditFromJournal(ctx, f, limit, newestFirst)
 	}
-	if h.auditSvc != nil {
+	if h.AuditService != nil {
 		lf := f
 		if newestFirst {
 			lf.Limit = limit
 		}
-		es := h.auditSvc.Recent(lf) // 索引最新在前
+		es := h.AuditService.Recent(lf) // 索引最新在前
 		if !newestFirst {
 			slices.Reverse(es)
 		}
@@ -134,7 +134,7 @@ func (h *Handlers) readAuditCold(ctx context.Context, f audit.EntryFilter, limit
 	if coldFS == nil {
 		return nil, nil
 	}
-	return readAuditColdFrom(ctx, coldFS, f, auditColdRead{limit: limit, hotLen: hotLen, newestFirst: newestFirst, cache: h.auditSvc.ColdMetaCache()}, h.auditWarn)
+	return readAuditColdFrom(ctx, coldFS, f, auditColdRead{limit: limit, hotLen: hotLen, newestFirst: newestFirst, cache: h.AuditService.ColdMetaCache()}, h.auditWarn)
 }
 
 // auditColdRead 收敛冷段读取参数（S107：避免继续加函数参数）。
@@ -223,7 +223,7 @@ func (h *Handlers) auditWarn(msg string, err error) {
 // 设计要点：
 //   - 双注册：主 mux 走 authMiddleware；localMux（隧道内层）—— 审计是浏览器隧道模式下的
 //     用户面操作，隧道内层必须可达（鉴权/可见性收敛见设计 §2.5/§5.7，属 M1-11/M1-15）。
-//   - 未启用审计（auditSvc/auditJournal 皆 nil）时返回 200 + 空 events + total 0（不 404）。
+//   - 未启用审计（AuditService/auditJournal 皆 nil）时返回 200 + 空 events + total 0（不 404）。
 //
 // query 参数：limit（默认 100，>500 clamp）、action/actor/mesh、since（RFC3339，非法 ⇒ 400）。
 func (h *Handlers) auditHandler(w http.ResponseWriter, r *http.Request) {

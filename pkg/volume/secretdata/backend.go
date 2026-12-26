@@ -218,7 +218,7 @@ func NewBackend(ctx context.Context, v volume.Volume, inner syncpkg.FS, opts Opt
 	if inner == nil {
 		return nil, fmt.Errorf("secretdata backend: 卷 %q 底层 FS 未注入", v.Name)
 	}
-	fs, err := NewFS(inner, opts)
+	fs, err := NewFS(inner, opts, ctx)
 	if err != nil {
 		return nil, fmt.Errorf("secretdata backend: 卷 %q FS 构造失败: %w", v.Name, err)
 	}
@@ -236,7 +236,7 @@ func NewBackendMultiplicas(ctx context.Context, v volume.Volume, primary syncpkg
 	if primary == nil {
 		return nil, fmt.Errorf("secretdata backend: 卷 %q 主底层 FS 未注入", v.Name)
 	}
-	fs, err := NewFSMultiplicas(primary, replicas, opts)
+	fs, err := NewFSMultiplicas(primary, replicas, opts, ctx)
 	if err != nil {
 		return nil, fmt.Errorf("secretdata backend: 卷 %q 多 target FS 构造失败: %w", v.Name, err)
 	}

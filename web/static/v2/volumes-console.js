@@ -86,6 +86,18 @@
   // pendingCreates 是**本页**正在进行后台创建的卷（服务端扫描完成前不入库，故不会出现在
   // GET /api/volumes/user）：列表里用 `state=scanning` 临时行显示，轮询到完成后移除并刷新。
   var pendingCreates = [];
+  // scanPollTimer 是「列表存在服务端 scanning 卷（启动恢复中）」时的自动刷新定时器：
+  // 启动时恢复后台扫描，完成后需自动变为可用（用户无需手工点刷新）。
+  var scanPollTimer = null;
+
+  /** scheduleScanningPoll 根据服务端返回的用户卷列表安排下一次扫描状态刷新（3s）。 */
+  function scheduleScanningPoll(vols, reschedule) {
+    if (typeof window === 'undefined') { return; }
+    if (scanPollTimer) { clearTimeout(scanPollTimer); scanPollTimer = null; }
+    var scanning = (vols || []).some(function (v) { return v && v.state === 'scanning'; });
+    if (!scanning) { return; }
+    scanPollTimer = setTimeout(function () { scanPollTimer = null; if (reschedule) { reschedule(); } }, 3000);
+  }
 
   /** mergePendingVolumes 把后台扫描中的卷并入列表（同名已在列表时不重复追加）。 */
   function mergePendingVolumes(vols, pending) {
@@ -232,7 +244,7 @@
             var noteS = document.createElement('div');
             noteS.className = 'muted';
             noteS.style.fontSize = '11px';
-            noteS.textContent = T('正在扫描卷目录（完成后自动出现）');
+            noteS.textContent = T('正在扫描卷目录（完成后自动可用）');
             td.appendChild(noteS);
           }
           // 装配失败的卷（`state=disabled`）：徽标 + 建议放名称格；原文放 title。
@@ -467,7 +479,9 @@
     return api.json('GET', '/api/volumes/user')
       .then(function (body) {
              if (tok.stale()) { return; }
-             renderUserVolumes(mergePendingVolumes(normalizeUserVolumes(body), pendingCreates)); })
+             var serverVols = normalizeUserVolumes(body);
+             scheduleScanningPoll(serverVols, loadUser);
+             renderUserVolumes(mergePendingVolumes(serverVols, pendingCreates)); })
       .catch(function (e) {
         renderUserVolumes([]);
         // 失败 ≠ 没有：隐藏空态并就地报错（此前静默 `renderUserVolumes([])` ⇒
@@ -1149,6 +1163,6 @@ function secretRefVolumes(volumes, name) {
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, openCreateSecret: createSecret, openCreateVolume: createUserVolume, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, mergePendingVolumes: mergePendingVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget, targetPreviewParts: targetPreviewParts, targetPreviewText: targetPreviewText, secretRefVolumes: secretRefVolumes };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, mergePendingVolumes: mergePendingVolumes, scheduleScanningPoll: scheduleScanningPoll, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra, resolvePresetTarget: resolvePresetTarget, targetPreviewParts: targetPreviewParts, targetPreviewText: targetPreviewText, secretRefVolumes: secretRefVolumes };
   }
 })();

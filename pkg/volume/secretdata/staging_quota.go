@@ -359,7 +359,7 @@ var nameListerUnsupported sync.Once
 // 任一不满足 ⇒ false（调用方回退全量扫描，安全语义不变）。
 func (s *SecretdataFS) tryLoadIndexSnapshot(ctx context.Context, containers []string) bool {
 	snap, ok := s.loadIndexSnapshot()
-	if !ok {
+	if !ok || snap.Partial {
 		return false
 	}
 	if !snapshotContainersMatch(snap, containers) {

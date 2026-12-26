@@ -33,6 +33,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
+	volumepkg "github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
@@ -165,7 +166,19 @@ type Options struct {
 	// 装配层按 `<storage_root>/meta/secretdata-index/<volume>.idx` 设置：快照命中时
 	// 跳过全部文件 meta blob 的下载+解密（外部卷实测 20-30 分钟 → 秒级），仅在容器
 	// 集合/抽样校验/密钥指纹/算法档位任一不符时回退全量扫描。
+	//
+	// 同路径 `.scan` 后缀文件保存**断点续扫检查点**（Partial 标记；仅用于继续未完成的
+	// 首次扫描，绝不作为可用索引直接服务）。
 	IndexSnapshotPath string
+
+	// ScanJournal 是长扫描进度日志（可选；由装配层从 ctx 注入审计 WAL 作用域实现）。
+	// nil = 不记录（仍可通过 `.scan` 检查点断点续扫）。
+	ScanJournal volumepkg.ScanJournal
+	// scanCheckpointEvery 是断点续扫检查点的容器间隔（0 ⇒ defaultScanCheckpointEvery）。
+	// 仅测试/装配注入更小值以便确定性验证。
+	scanCheckpointEvery int
+	// scanResumeDisabled 显式关闭断点续扫（仅测试用于对比零回归路径）。
+	scanResumeDisabled bool
 
 	// NormalizeNames 是容器名规范化动作（""=不动 / "audit"=只审计 / "apply"=执行迁移）。
 	// 背景：容器名原为随机 ⇒ 同一逻辑目录可能产生多个容器（重复容器，装配期映射冲突）。
@@ -567,6 +580,9 @@ type SecretdataFS struct {
 	// KDF 档位**真实 scrypt 内存**（high 128MiB、standard 16MiB、low 4MiB）自适应，使
 	// 并发×单次派生内存 ≤ maxLoadMemBudget（512MiB），无界并行不炸内存、低档不被拖慢。
 	loadGate chan struct{}
+	// scanMetaGate 限制装配期「容器内文件 meta 并发读取」上界（≤ maxContainerScanParallel）：
+	// 远程卷大量文件时避免瞬时并发过高触发网盘限流（31034）；nil（测试直构）⇒ 不限。
+	scanMetaGate chan struct{}
 
 	// volVersion 是卷级乐观锁基版本（loadIndex 初始化为现存 meta.BaseVersion 最大值，
 	// 每次写/删 +1）。等版本写路径并发安全；跨进程 CAS 用 WriteFileIfVersion。
@@ -633,7 +649,13 @@ func prepareTempDir(opts *Options) (owned bool, err error) {
 }
 
 // NewFS 构造 secretdata FS。inner：底层卷 FS（secretdata 根视图）；opts：参数。
-func NewFS(inner syncpkg.FS, opts Options) (*SecretdataFS, error) {
+// ctxs 可选：传入后 loadIndex 的扫描受该 ctx 取消/超时控制（不传 ⇒ context.Background，
+// 保持既有调用兼容）；后端构造路径（NewBackend）必须传入请求/任务 ctx。
+func NewFS(inner syncpkg.FS, opts Options, ctxs ...context.Context) (*SecretdataFS, error) {
+	scanCtx := context.Background()
+	if len(ctxs) > 0 && ctxs[0] != nil {
+		scanCtx = ctxs[0]
+	}
 	if opts.Secret == nil {
 		return nil, fmt.Errorf("secretdata: 密钥未提供（Options.Secret 必填）")
 	}
@@ -677,6 +699,7 @@ func NewFS(inner syncpkg.FS, opts Options) (*SecretdataFS, error) {
 		dirIDs: map[string]string{}, dirParents: map[string]string{},
 		dirMTime: map[string]int64{}, keyCache: newDeriveCache(64),
 		loadGate:     make(chan struct{}, maxParallelLoads(&alg)),
+		scanMetaGate: make(chan struct{}, min(maxParallelLoads(&alg), maxContainerScanParallel)),
 		dedupPool:    map[string]*dedupBlob{},
 		blockCache:   newBlockletCache(opts.BlockletCacheBytes.Bytes()),
 		metaCache:    newMetaEntryCache(metaCacheBudget(opts.MetaCacheBytes.Bytes())),
@@ -689,7 +712,7 @@ func NewFS(inner syncpkg.FS, opts Options) (*SecretdataFS, error) {
 	fs.basePolicy = opts.Policy
 	// 窗口级缓存下载器（可选；装配层注入池 + 卷名才启用，缺失即直连远端）。
 	attachStageDownloader(fs, opts)
-	if err := fs.loadIndex(context.Background()); err != nil {
+	if err := fs.loadIndex(scanCtx); err != nil {
 		return nil, err
 	}
 	// 快照异步重建的停止信号（**总是**创建：写操作后需要它；Close 负责 close）
