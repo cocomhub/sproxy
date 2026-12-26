@@ -531,8 +531,10 @@ func TestRunManifestDownload_SkipExistingNeedsSize(t *testing.T) {
 	t.Parallel()
 	f := &manifestFakeDownloader{}
 	sz4 := int64(4)
+	dir := t.TempDir()
+	local := filepath.Join(dir, "nested", "a.bin")
 	entries := []downloadManifestEntry{
-		{Remote: "v/a.bin", Size: &sz4},
+		{Remote: "v/a.bin", Local: local, Size: &sz4},
 		{Remote: "v/b.bin"}, // 缺 size
 	}
 	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
@@ -543,6 +545,10 @@ func TestRunManifestDownload_SkipExistingNeedsSize(t *testing.T) {
 	}
 	if len(f.got) != 0 {
 		t.Fatalf("应在任何下载前失败：%d", len(f.got))
+	}
+	// **预检在建目录之前**：失败时不得留下 `nested/` 空目录（副作用）。
+	if _, serr := os.Stat(filepath.Join(dir, "nested")); !os.IsNotExist(serr) {
+		t.Fatalf("预检失败不应创建本地目录（serr=%v）", serr)
 	}
 }
 

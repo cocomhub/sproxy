@@ -170,25 +170,21 @@ func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]l
 // runManifestDownload 按清单并发下载（复用递归下载的并发/汇总实现）。
 func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader, entries []downloadManifestEntry,
 	manifestPath string, opts downloadOpts) error {
-	curVol, _ := volumectx.From(cmd.Context())
-	items, terr := manifestTargets(entries, curVol)
-	if terr != nil {
-		return terr
-	}
+	// **预检必须在建目录之前**：`manifestTargets` 会 `MkdirAll(local dir)`（副作用）⇒
+	// 先校验再落地，失败时不留空目录。
 	// `--skip-existing` 的判据是远端大小 ⇒ 清单条目**必须带 size**（缺则拒绝并指路，
 	// 不做逐条 Stat：清单可能上百条，那正是当初拒绝该组合的理由）。
 	if opts.skipExisting {
-		missing := 0
-		for _, e := range entries {
-			if e.Size == nil {
-				missing++
-			}
-		}
-		if missing > 0 {
+		if missing := countMissingManifestSize(entries); missing > 0 {
 			return fmt.Errorf("--skip-existing 需要清单每条带 `size`（%d/%d 条缺失）；"+
 				"请从 `sclient list --json` 补上 size 字段，或改用 `download -r --skip-existing`",
 				missing, len(entries))
 		}
+	}
+	curVol, _ := volumectx.From(cmd.Context())
+	items, terr := manifestTargets(entries, curVol)
+	if terr != nil {
+		return terr
 	}
 	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items, opts)
 	if derr != nil {
@@ -250,4 +246,15 @@ func validateManifestEntry(e downloadManifestEntry) error {
 		return fmt.Errorf("size 不能为负数（%d）", *e.Size)
 	}
 	return nil
+}
+
+// countMissingManifestSize 统计缺 `size` 的条目数（`nil` = 缺省；0 是合法的空文件大小）。
+func countMissingManifestSize(entries []downloadManifestEntry) int {
+	n := 0
+	for _, e := range entries {
+		if e.Size == nil {
+			n++
+		}
+	}
+	return n
 }
