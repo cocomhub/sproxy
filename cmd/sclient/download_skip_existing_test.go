@@ -528,8 +528,9 @@ func TestLoadDownloadManifest_RejectsDotDot(t *testing.T) {
 func TestRunManifestDownload_SkipExistingNeedsSize(t *testing.T) {
 	t.Parallel()
 	f := &manifestFakeDownloader{}
+	sz4 := int64(4)
 	entries := []downloadManifestEntry{
-		{Remote: "v/a.bin", Size: 4},
+		{Remote: "v/a.bin", Size: &sz4},
 		{Remote: "v/b.bin"}, // 缺 size
 	}
 	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
@@ -540,5 +541,61 @@ func TestRunManifestDownload_SkipExistingNeedsSize(t *testing.T) {
 	}
 	if len(f.got) != 0 {
 		t.Fatalf("应在任何下载前失败：%d", len(f.got))
+	}
+}
+
+// TestManifestSizeZeroIsKnown 锁定清单 `size: 0` 是**合法已知值**（空文件），不是「缺省」：
+// `int64` + `omitempty` 会把 0 当缺省 ⇒ 空文件永远不被跳过，且 `--skip-existing` 误报「缺 size」。
+func TestManifestSizeZeroIsKnown(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "m.jsonl")
+	if err := os.WriteFile(path, []byte(`{"remote":"v/empty.bin","local":"`+
+		filepath.ToSlash(filepath.Join(dir, "empty.bin"))+`","size":0}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := loadDownloadManifest(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Size == nil || *entries[0].Size != 0 {
+		t.Fatalf("size:0 应解析为已知 0：%+v", entries)
+	}
+	items, err := manifestTargets(entries, "")
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if len(items) != 1 || items[0].size != 0 {
+		t.Fatalf("size 应保留 0（不是 -1 未知）：%+v", items)
+	}
+	// 缺 size ⇒ 保持 -1 未知。
+	path2 := filepath.Join(dir, "m2.jsonl")
+	if werr := os.WriteFile(path2, []byte(`{"remote":"v/x.bin","local":"`+
+		filepath.ToSlash(filepath.Join(dir, "x.bin"))+`"}`+"\n"), 0o644); werr != nil {
+		t.Fatal(werr)
+	}
+	e2, err := loadDownloadManifest(path2)
+	if err != nil {
+		t.Fatalf("load2: %v", err)
+	}
+	items2, err := manifestTargets(e2, "")
+	if err != nil {
+		t.Fatalf("targets2: %v", err)
+	}
+	if len(items2) != 1 || items2[0].size != -1 {
+		t.Fatalf("缺 size 应为 -1：%+v", items2)
+	}
+	// size:0 + 本地空文件 ⇒ `--skip-existing` 可跳过（不再报「缺 size」）。
+	f := &manifestFakeDownloader{}
+	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
+	emptyLocal := filepath.Join(dir, "empty.bin")
+	if werr := os.WriteFile(emptyLocal, nil, 0o644); werr != nil {
+		t.Fatal(werr)
+	}
+	ok, stats, derr := downloadTargetsConcurrently(context.Background(), ios, f,
+		[]localTarget{{remote: "v/empty.bin", local: emptyLocal, size: *entries[0].Size}},
+		downloadOpts{jobs: 1, skipExisting: true})
+	if derr != nil || ok != 0 || stats.Skipped != 1 {
+		t.Fatalf("空文件应跳过：ok=%d skipped=%d err=%v", ok, stats.Skipped, derr)
 	}
 }
