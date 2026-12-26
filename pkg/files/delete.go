@@ -78,6 +78,10 @@ func (s *Service) Delete(w http.ResponseWriter, r *http.Request) {
 // 成功）与 `SkipFileLock`（不因并发上传把整批变成 409），本函数只做文案映射与结果聚合。
 func (s *Service) processBatchDeleteItem(ctx context.Context, owner string, f BatchDeleteFile, soft bool) BatchOperationResult {
 	result := BatchOperationResult{Filename: f.Filename}
+	if !s.batchDeleteVolumeValid(owner, f.Volume) {
+		result.Message = "卷不存在或无权访问"
+		return result
+	}
 	res, err := s.DeleteFile(ctx, DeleteFileInput{
 		Owner:            owner,
 		RemotePath:       f.Filename,
@@ -99,6 +103,18 @@ func (s *Service) processBatchDeleteItem(ctx context.Context, owner string, f Ba
 	}
 	result.Message = "删除成功"
 	return result
+}
+
+// batchDeleteVolumeValid 校验显式卷存在且在 owner 视图内（单卷/未装配卷集时跳过）。
+// 为什么：AllowMissing 会把显式错卷的「定位未命中」读成「文件不存在（幂等删除）」并回
+// success/absent —— 批量接口声称删成功而文件其实仍在别处；显式错卷必须逐条失败（与单条
+// 404 同口径），而**真实存在卷上的缺失文件**仍保持幂等 absent 语义。
+func (s *Service) batchDeleteVolumeValid(owner, vol string) bool {
+	if vol == "" || s.rt.volSet() == nil {
+		return true
+	}
+	v, ok := s.volByName(owner, vol)
+	return ok && v.Authorize(owner)
 }
 
 // batchDeleteMessage 把删除域错误映射为**批量族的历史文案**（仅三项与单条族不同；其余一致）。
