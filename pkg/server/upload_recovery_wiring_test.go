@@ -59,7 +59,7 @@ func TestUploadLegacies_NilAuditSkips(t *testing.T) {
 	if got := uploadLegacies(nil, sink); len(got) != 0 {
 		t.Fatalf("Handlers 为 nil 时不应注册，got %d", len(got))
 	}
-	if got := uploadLegacies(&Handlers{auditSvc: wiringAudit(t)}, nil); len(got) != 0 {
+	if got := uploadLegacies(&Handlers{AuditService: wiringAudit(t)}, nil); len(got) != 0 {
 		t.Fatalf("sink 为 nil 时不应注册（否则恢复期 panic），got %d", len(got))
 	}
 }
@@ -82,7 +82,7 @@ func TestUploadLegacies_EndToEndRegistersUnfinishedUpload(t *testing.T) {
 	}
 
 	sink := newUploadResumeSink(wiringLogger())
-	legs := uploadLegacies(&Handlers{auditSvc: svc}, sink)
+	legs := uploadLegacies(&Handlers{AuditService: svc}, sink)
 	if len(legs) != 1 {
 		t.Fatalf("装配了审计应注册 1 条 legacy，got %d", len(legs))
 	}

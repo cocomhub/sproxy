@@ -15,10 +15,12 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/jobreg"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
 // Service 是用户卷 HTTP 面的装配态。
@@ -29,6 +31,8 @@ type Service struct {
 	syncMgr        *syncmgr.Manager
 	volumeUsage    func(v volume.Volume, owner string) (int64, bool)
 	disabledReason func(name string) (string, bool)
+	volumeState    func(name string) (state, reason string)
+	AuditService   *audit.Service
 	forgetSettings func(ctx context.Context, owner, name string)
 	logger         *slog.Logger
 	recordAudit    func(ctx context.Context, evt Record)
@@ -70,6 +74,55 @@ func (s *Service) SetDeps(userVolumes *Store, caches CacheService,
 	s.syncMgr, s.volumeUsage = syncMgr, volumeUsage
 	s.disabledReason, s.forgetSettings = disabledReason, forgetSettings
 	s.logger, s.recordAudit = logger, recordAudit
+}
+
+// SetVolumeStateProvider 注入运行时卷状态查询（active/scanning/disabled；nil = 回落旧逻辑）。
+func (s *Service) SetVolumeStateProvider(fn func(name string) (state, reason string)) {
+	if s != nil {
+		s.volumeState = fn
+	}
+}
+
+// SetAuditService 注入审计服务（用户卷密码卷扫描的 WAL 进度作用域用；nil = 不记录）。
+func (s *Service) SetAuditService(svc *audit.Service) {
+	if s != nil {
+		s.AuditService = svc
+	}
+}
+
+// volumeStateOf 返回卷的运行时状态（扫描中/装配失败/可用）。
+func (s *Service) volumeStateOf(name string) (state, reason string) {
+	if s != nil && s.volumeState != nil {
+		if st, r := s.volumeState(name); st != "" {
+			return st, r
+		}
+	}
+	if s != nil && s.disabledReason != nil {
+		if reason, ok := s.disabledReason(name); ok {
+			return "disabled", reason
+		}
+	}
+	return "active", ""
+}
+
+// wrapScanJournal 为 secretdata 卷创建请求挂上审计 WAL 扫描进度作用域（失败仅告警，
+// 不阻断建卷/扫描：断点续扫本身仍由 `.scan` 检查点保障）。
+func (s *Service) wrapScanJournal(ctx context.Context, owner, typ, name string) context.Context {
+	if typ != volume.TypeSecretdata || s.AuditService == nil {
+		return ctx
+	}
+	j, err := secretdata.OpenAuditScanJournal(ctx, s.AuditService, owner, name)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("用户卷扫描审计作用域打开失败（仅告警，不影响扫描）",
+				"volume", name, "owner", owner, "error", err)
+		}
+		return ctx
+	}
+	if j == nil {
+		return ctx
+	}
+	return volume.WithScanJournal(ctx, j)
 }
 
 // --- nil 安全访问器（判据 16 + 36：判返回值而非函数本身）---

@@ -274,6 +274,34 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 （仍覆盖分钟级抖动）；长时间宕机仍 fail-closed。`Options.listRetryBase` / `listRetryAttempts`
 仍可覆盖；封顶是常量（不做配置，避免又一个可漂移参数）。
 
+#### 3.7.1b 扫描断点续扫与限流（2026-12-27）
+
+远程加密卷首次注册/无快照重启需扫描容器树 + 目录 meta + 全部文件 meta（可达数分钟），
+深目录 + 大量文件会触发网盘限流（31034）。现补齐：
+
+- **并发限制**：容器树递归列举并发 `maxContainerWalkParallel` 8 → **4**；容器内文件 meta
+  加载新增 `scanMetaGate`，并发不超过 `min(loadGate, maxContainerScanParallel=4)`（保留
+  `loadGate` 的 scrypt 内存预算约束）。
+- **断点续扫（`.scan` 检查点）**：启用索引快照路径时（用户 secretdata 卷已**默认注入**
+  `index_snapshot_path`，含远程 target；本地 target 后端会清空），目录阶段完成后先写
+  `<snap>.scan`（`Partial=true, phase=file_metas`，与完整快照同加密/校验）；文件 meta 阶段
+  **按容器顺序**推进（确定性排序），每 16 容器（测试可注）刷新一次 Partial 检查点。中断/重启
+  时 `loadIndex` 优先尝试完整快照 → 再造 `Partial` 检查点续扫（应用已完成后条目、跳过已完成/
+  目录阶段），成功后写完整快照并删除 `.scan`。
+- **安全语义**：`Partial` 检查点**绝不作为可用索引直接服务**（完整快照路径显式拒绝）；续扫仍
+  校验顶层容器集合/版本/密钥指纹/算法档位；续扫模式下单个文件 meta 读取失败改为**中止并保留
+  检查点**（下次重试），不再静默跳过造成不完整视图。
+- **审计 WAL + 恢复包**：每次扫描/续扫用确定性审计作用域 `volscan.<owner>.<name>.<hash>`
+  （`pkg/audit` Scope.Save 记录 `phase/done/total`；成功且快照落盘后 MarkDone；中断则保留
+  未完成作用域）；启动恢复协调器（`pkg/recovery` legacy `user-volume-scan`）枚举未完成作用域
+  并在日志可见，实际续扫由用户卷后台恢复发现 `.scan` 自动接续。
+- **启动恢复非阻塞**：`restoreUserVolumesAsync` 同步阶段只读 store 并标记 `scanning`（API/UI
+  显示「扫描中…」且暂不可用/不可删），后台 goroutine 按依赖分轮恢复；扫描完成才
+  `AddExternalVolume`（数据面 fail-closed）并转 `active`；失败转 `disabled+原因`。已持久化的
+  同步任务恢复通过 `syncmgr.ManagerOptions.RecoverAfter` 等 `done` 通道，避免卷未就绪时误跑。
+  注：此异步路径适用于**持久化用户卷**（动态创建后重启恢复）；配置 `volumes[]` 声明的
+  系统卷仍按装配期同步 fail-closed 装配（可能被其它配置卷/依赖链引用，保持启动一致性）。
+
 #### 3.6.7 来源地址的读取优先级（2026-12-06 真机）
 
 按 `meta.source_url` 自动修复时，来源地址按下列优先级读取（只读不猜，全空 ⇒ `ErrMetaSourceMissing`）：
@@ -737,7 +765,9 @@ blockMD5s；s3/webdav/本地按需；未知后端安全忽略，零回归）。`
   `TestStorage_PutFromStagedPath_RandomBlobStillRefreshesMD5` 钉住）。
 
 **secretdata 装配期索引快照（启动快速装载）**：`SecretdataFS` 把装配期索引加密落盘
-（`extra.index_snapshot_path`，经 `volume_state` 装配时注入；`volume_state.disable` 不注入 ⇒ 零回归）。
+（`extra.index_snapshot_path`，经 `volume_state` 装配时注入；`volume_state.disable` 不注入 ⇒ 零回归；
+2026-12-27 起**用户 secretdata 卷含远程 target 也默认注入**——同时承载 `.scan` 断点续扫检查点，
+载入仍校验顶层容器集合 + 抽样 Stat，远端带外改写可被发现并回退全量扫描）。
 
 - `NewFS` 启动先读快照直接装内存索引（免递归列容器 + 逐 meta 解密，对 baidupcs 是「35min 未完成
   → 秒级」的差异）；**快照损坏 / 版本不匹配 / 与物理不一致 ⇒ 回退全量重建**（fail-closed，不静默空视图）。
@@ -745,8 +775,8 @@ blockMD5s；s3/webdav/本地按需；未知后端安全忽略，零回归）。`
   陈旧快照（对齐 `pkg/files` 的 `index_save_interval` 取舍）。
 - **不改磁盘格式**：快照是**辅助索引**，任何时刻可删；物理布局 / meta / 块命名零变化，已落盘卷零迁移。
 - **用户卷删除即回收默认快照**：`uservolume.Store.Delete` 在删除元数据后删除隐式注入的
-  `index_snapshot_path`（显式配置由 helper 跳过；best-effort，失败不影响删除）。否则同名重建可能命中
-  指向已删除内容的旧索引。
+  `index_snapshot_path` 及其 `.scan` 未完成扫描检查点（显式配置由 helper 跳过；best-effort，
+  失败不影响删除）。否则同名重建可能命中指向已删除内容的旧索引/旧扫描进度。
 
 **本地临时目录与孤儿清理（`pkg/tempclean`，2026-12-04 修正判定口径）**：默认临时根是
 `<Temp>/sproxy-secretdata/<pid>-<rand>`（**进程级**，启动建一次），单任务工作目录是其中的

@@ -56,7 +56,7 @@ func TestAIPrivacyEndpoint_Purge(t *testing.T) {
 	if aerr != nil {
 		t.Fatalf("audit.New: %v", aerr)
 	}
-	h.auditSvc = svc
+	h.AuditService = svc
 	h.aiPrivacy = NewAIPrivacy(true, rt, slog.Default())
 	_ = h.aiPrivacy.StoreAI(rt, "vectors", "anonymous", "a.txt", []byte("v1"))
 	req := httptest.NewRequest(http.MethodPost, "/api/ai/privacy/purge", nil)

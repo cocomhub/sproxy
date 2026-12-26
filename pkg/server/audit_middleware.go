@@ -35,7 +35,7 @@ const (
 // auditMiddleware 对变更型请求记录传输层审计事件（GET/HEAD/OPTIONS 跳过：只读不产生变更）。
 func (h *Handlers) auditMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.auditSvc == nil || !isMutatingMethod(r.Method) {
+		if h.AuditService == nil || !isMutatingMethod(r.Method) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -43,7 +43,7 @@ func (h *Handlers) auditMiddleware(next http.Handler) http.Handler {
 		start := time.Now()
 		next.ServeHTTP(rec, r)
 		// 审计写入绝不阻断业务：Emit 为 best-effort（fail-closed 时也仅返回错误，不影响响应）。
-		_ = h.auditSvc.Emit(r.Context(), audit.Entry{
+		_ = h.AuditService.Emit(r.Context(), audit.Entry{
 			Scope:   audit.ScopeID(systemAuditScope),
 			Kind:    audit.KindEvent,
 			Type:    audit.TypeAPI,

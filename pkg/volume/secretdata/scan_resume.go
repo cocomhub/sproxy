@@ -1,0 +1,221 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package secretdata
+
+// scan_resume.go：装配期索引全量扫描的**断点续扫**（2026-12-27）。
+//
+// 背景：远程卷（secretdata over 网盘）容器深、文件 meta 多时，首扫/重启恢复可达数分钟到
+// 数十分钟，且大量外部调用易触发网盘限流（31034）。若进程中途重启/被杀，原实现从零重来，
+// 重复下载/解密全部 meta。
+//
+// 方案（复用既有索引快照 + 审计 WAL，不新造持久化/恢复框架）：
+//   - 目录阶段（容器树 + 目录 meta + 路径解析）完成后，把目录状态写到
+//     `<IndexSnapshotPath>.scan`（Partial=true, Phase=file_metas）；
+//   - 文件 meta 阶段**按容器顺序**推进（降低跨容器并发突发；单容器内仍由 loadGate 限并发），
+//     每 `scanCheckpointEvery` 个容器刷新一次 Partial 检查点；同时通过审计作用域
+//     （ScanJournal）记录 done/total 进度；
+//   - 全部完成后写完整索引快照、删除 `.scan`、对审计作用域 MarkDone；
+//   - 中断/重启后 loadIndex 发现 `.scan` 有效 ⇒ 应用已完成的索引条目，直接跳过已完成容器，
+//     从剩余容器继续（不重扫容器树/目录阶段）。
+//
+// 安全语义：Partial 检查点**只用于续扫**，绝不作为可用索引直接服务（完整快照路径显式
+// 拒绝 Partial）。续扫开始时仍校验顶层容器目录集合（root match）与版本/密钥指纹/算法档位；
+// 续扫完成后的完整快照沿用既有顶层集合 + 抽样 Stat 校验。
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"os"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+)
+
+// scanCheckpointPhaseFileMetas 是目录阶段完成后的检查点阶段名（文件 meta 扫描中）。
+const scanCheckpointPhaseFileMetas = "file_metas"
+
+// defaultScanCheckpointEvery 是默认检查点间隔（容器数）。
+// 选 16：快照写出是 gzip+GCM 的本地操作（剥离冷 meta 后体积小），过密无谓 IO，过疏中断
+// 后重扫容器多（每个容器最多数十个文件 meta 远端读取）。
+const defaultScanCheckpointEvery = 16
+
+// partialScanPath 返回断点续扫检查点路径（IndexSnapshotPath 为空 ⇒ 不启用续扫）。
+func (s *SecretdataFS) partialScanPath() string {
+	if s.opts.IndexSnapshotPath == "" {
+		return ""
+	}
+	return s.opts.IndexSnapshotPath + ".scan"
+}
+
+// resumableScanEnabled 报告本卷是否启用断点续扫（需要索引快照路径且允许快照；
+// normalize_names 等要求全量重扫的模式自动禁用）。
+func (s *SecretdataFS) resumableScanEnabled() bool {
+	return !s.opts.scanResumeDisabled && s.opts.IndexSnapshotPath != "" && s.snapshotAllowed()
+}
+
+// scanCheckpointEvery 返回检查点容器间隔（测试可注更小值）。
+func (s *SecretdataFS) scanCheckpointEvery() int {
+	if s.opts.scanCheckpointEvery > 0 {
+		return s.opts.scanCheckpointEvery
+	}
+	return defaultScanCheckpointEvery
+}
+
+// scanJournalSave 记录扫描进度（失败只告警：审计/进度记录不阻断数据面扫描）。
+func (s *SecretdataFS) scanJournalSave(ctx context.Context, phase string, done, total int) {
+	j := s.opts.ScanJournal
+	if j == nil {
+		return
+	}
+	if err := j.Save(ctx, phase, done, total); err != nil {
+		slog.Warn("secretdata: 扫描进度写入失败（仅告警，继续扫描）", "phase", phase, "done", done, "total", total, "error", err)
+	}
+}
+
+// scanJournalDone 写扫描完成提交记录（仅成功完成后调用）。
+func (s *SecretdataFS) scanJournalDone(ctx context.Context) {
+	j := s.opts.ScanJournal
+	if j == nil {
+		return
+	}
+	if err := j.MarkDone(ctx); err != nil {
+		slog.Warn("secretdata: 扫描完成提交记录写入失败（仅告警）", "error", err)
+	}
+}
+
+// writePartialScanCheckpoint 把当前目录/索引状态写为 Partial 检查点（仅续扫用）。
+func (s *SecretdataFS) writePartialScanCheckpoint(containers, done []string) {
+	if !s.resumableScanEnabled() {
+		return
+	}
+	snap := s.buildIndexSnapshot(containers)
+	snap.Partial = true
+	snap.ScanPhase = scanCheckpointPhaseFileMetas
+	snap.DoneContainers = append([]string(nil), done...)
+	s.writeSnapshotFile(s.partialScanPath(), snap, true)
+}
+
+// removePartialScan 删除已完成的临时检查点（幂等；失败只告警）。
+func (s *SecretdataFS) removePartialScan() {
+	p := s.partialScanPath()
+	if p == "" {
+		return
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("secretdata: 删除扫描检查点失败（忽略）", "path", p, "error", err)
+	}
+}
+
+// finalizeScan 收口一次成功扫描：写完整快照（如启用）、删临时检查点、标记审计作用域完成。
+func (s *SecretdataFS) finalizeScan(ctx context.Context, containers []string) {
+	s.setSnapshotContainers(containers)
+	s.writeIndexSnapshot(s.buildIndexSnapshot(containers))
+	s.removePartialScan()
+	s.scanJournalDone(ctx)
+}
+
+// loadFileMetasPhase 执行文件 meta 阶段：启用断点续扫时按容器顺序推进并周期检查点；
+// 否则沿用既有全容器并行实现（零回归）。
+func (s *SecretdataFS) loadFileMetasPhase(ctx context.Context, res []dirRes, containers []string) error {
+	if !s.resumableScanEnabled() {
+		if err := loadAllFileMetas(ctx, s, res); err != nil {
+			return err
+		}
+		s.scanJournalSave(ctx, scanCheckpointPhaseFileMetas, len(containers), len(containers))
+		return nil
+	}
+	// 目录阶段已完成：先落一份 Partial 检查点（entries 为空），中断后可跳过容器树/目录阶段。
+	s.writePartialScanCheckpoint(containers, nil)
+	s.scanJournalSave(ctx, scanCheckpointPhaseFileMetas, 0, len(containers))
+	return s.loadFileMetasResumable(ctx, res, containers, nil)
+}
+
+// loadFileMetasResumable 顺序逐容器加载文件 meta，按间隔写检查点并记录审计进度。
+// done 为已完成容器列表（续扫时来自检查点）；出错立即返回（保留最近检查点）。
+func (s *SecretdataFS) loadFileMetasResumable(ctx context.Context, res []dirRes, containers, done []string) error {
+	every := s.scanCheckpointEvery()
+	validTotal := 0
+	for _, r := range res {
+		if r.ok {
+			validTotal++
+		}
+	}
+	processed := 0
+	for _, r := range res {
+		if !r.ok {
+			continue
+		}
+		if err := s.loadContainerFileMetasStrict(ctx, r.container, r.rel); err != nil {
+			return err
+		}
+		done = append(done, r.container)
+		processed++
+		if processed%every == 0 || processed == validTotal {
+			s.writePartialScanCheckpoint(containers, done)
+			s.scanJournalSave(ctx, scanCheckpointPhaseFileMetas, len(done), len(containers))
+		}
+	}
+	return nil
+}
+
+// tryResumeScan 尝试从 `.scan` 检查点续扫：校验通过则应用已完成状态、跳过已完成容器、
+// 只扫描剩余容器并在成功后收口。返回 (true, err) 表示已接管本次 loadIndex（err 非 nil
+// 即续扫失败，保留检查点等待下次重试）；(false, nil) 表示无有效检查点，走上游全量扫描。
+func (s *SecretdataFS) tryResumeScan(ctx context.Context, root []syncpkg.Entry) (bool, error) {
+	if !s.resumableScanEnabled() {
+		return false, nil
+	}
+	p := s.partialScanPath()
+	snap, ok := s.readIndexSnapshotFile(p)
+	if !ok || !snap.Partial || snap.ScanPhase != scanCheckpointPhaseFileMetas {
+		return false, nil
+	}
+	if !snapshotRootMatches(snap, root) {
+		slog.Info("secretdata: 扫描检查点顶层目录已变化（放弃续扫，回退全量扫描）", "path", p)
+		s.removePartialScan()
+		return false, nil
+	}
+	s.applyIndexSnapshot(snap)
+	// 恢复逻辑用量/卷版本（Partial 快照条目已含 size/baseVersion；applyIndexSnapshot 不重算）。
+	var usage, ver int64
+	containerRel := make(map[string]string, len(snap.DirSegs))
+	for rel, c := range snap.DirSegs {
+		containerRel[c] = rel
+	}
+	s.mu.Lock()
+	for _, e := range s.index {
+		usage += e.size
+		if e.baseVersion > ver {
+			ver = e.baseVersion
+		}
+	}
+	s.usage = usage
+	s.volVersion = ver
+	s.mu.Unlock()
+	s.setSnapshotContainers(snap.Containers)
+
+	doneSet := make(map[string]bool, len(snap.DoneContainers))
+	for _, c := range snap.DoneContainers {
+		doneSet[c] = true
+	}
+	remaining := make([]dirRes, 0, len(snap.Containers))
+	for _, c := range snap.Containers {
+		if doneSet[c] {
+			continue
+		}
+		if rel, has := containerRel[c]; has {
+			remaining = append(remaining, dirRes{container: c, rel: rel, ok: true})
+		}
+	}
+	done := append([]string(nil), snap.DoneContainers...)
+	slog.Info("secretdata: 从扫描检查点续扫（跳过已完成容器）",
+		"path", p, "done_containers", len(done), "remaining", len(remaining), "containers", len(snap.Containers))
+	s.scanJournalSave(ctx, "resuming", len(done), len(snap.Containers))
+	if err := s.loadFileMetasResumable(ctx, remaining, snap.Containers, done); err != nil {
+		return true, err
+	}
+	s.finalizeScan(ctx, snap.Containers)
+	return true, nil
+}

@@ -20,11 +20,14 @@ func TargetOfExtra(extra map[string]any) string {
 
 // EnsureDefaultSecretSnapshotPath 给用户 secretdata 卷补默认索引快照路径（已配置 ⇒ 原样）。
 //
-// 仅用于 **本地 target** 的用户卷：远端卷可能被带外改写，索引快照会陈旧；本地卷的写路径
-// 全部经 sproxy，快照失效钩子完整。返回 extra（nil 时新建 map），调用方需把返回值放回
-// 运行期卷描述（**不写回 store**：绝对路径与节点绑定）。
-func EnsureDefaultSecretSnapshotPath(storageRoot, owner, name, typ string, extra map[string]any, localTarget bool) map[string]any {
-	if typ != volume.TypeSecretdata || !localTarget {
+// 2026-12-27 变更（断点续扫 + 启动恢复异步）：**远端 target 也默认注入**——同路径 `.scan`
+// 检查点让长扫描中断后可续扫，完整快照让重启免全量重扫。安全边界：快照/检查点均在本地
+// `<storage>/<owner>/meta/cache/secret-index/` 且加密落盘（卷密钥派生 key），载入时仍校验
+// 顶层容器集合 + 抽样 Stat（远端带外改写可被采样发现，必要时手动 refresh）。返回 extra
+// （nil 时新建 map），调用方需把返回值放回运行期卷描述（**不写回 store**：绝对路径与节点绑定）。
+// localTarget 参数保留兼容（本地 target 后端工厂会自行清空快照路径——微秒级读取无收益）。
+func EnsureDefaultSecretSnapshotPath(storageRoot, owner, name, typ string, extra map[string]any, _ bool) map[string]any {
+	if typ != volume.TypeSecretdata {
 		return extra
 	}
 	if v, ok := extra["index_snapshot_path"].(string); ok && v != "" {
@@ -43,16 +46,20 @@ func EnsureDefaultSecretSnapshotPath(storageRoot, owner, name, typ string, extra
 // 同名重建若 target 未变而数据被清理，旧快照可能通过抽样校验并让索引指向已删除内容。
 // 只删「未显式配置」的默认路径：用户显式给出的 index_snapshot_path 不归本函数管。
 // 不存在 ⇒ nil（幂等）；其它删除错误由调用方 Warn（删除卷已成功，不因缓存回收失败回滚）。
-func RemoveDefaultSecretSnapshot(storageRoot, owner, name, typ string, extra map[string]any, localTarget bool) error {
-	if typ != volume.TypeSecretdata || !localTarget {
+func RemoveDefaultSecretSnapshot(storageRoot, owner, name, typ string, extra map[string]any, _ bool) error {
+	if typ != volume.TypeSecretdata {
 		return nil
 	}
 	if v, ok := extra["index_snapshot_path"].(string); ok && v != "" {
 		return nil
 	}
-	err := os.Remove(secretdata.DefaultIndexSnapshotPath(storageRoot, owner, name))
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
-		return nil
+	p := secretdata.DefaultIndexSnapshotPath(storageRoot, owner, name)
+	// 删除完整快照 + 未完成扫描的 `.scan` 检查点（同名重建不得继承旧扫描进度）。
+	var firstErr error
+	for _, path := range []string{p, p + ".scan"} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return err
+	return firstErr
 }

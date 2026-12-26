@@ -342,9 +342,8 @@ type volumeDeps struct {
 	// cache_pools / 旧装配路径）。装配期在 assembleVolumes 之前安装 decorator；Close 时
 	// 停止 worker、关闭池并清除装饰器（见 volume_cache_wiring.go）。
 	cacheWiring *volumecache.Service
-	// userVolumeStatus 是用户卷的**运行时**装配状态（失败原因），见 user_volume_status.go。
-	// 不落盘：重启由恢复流程重新计算。
-	userVolumeStatus userVolumeStatus
+	// UserVolumeRuntime 是用户卷的**运行时**装配状态（scanning/disabled；不落盘，重启重算）。
+	UserVolumeRuntime uservolume.RuntimeState
 }
 
 // cloudDeps 是云下载域（任务管理器/URL 解析）域依赖。
@@ -419,9 +418,9 @@ type auditDeps struct {
 	// 与业务 logger 独立，保证审计行可机器检索。RegisterRoutes 初始化；测试可经
 	// RegisterRoutesOpts.AuditLogger 注入 buffer 捕获。
 	auditLogger *slog.Logger
-	// auditSvc 是**唯一审计服务**（pkg/audit）：条目写入、内存活跃索引、轮转与策略。
+	// AuditService 是**唯一审计服务**（pkg/audit）：条目写入、内存活跃索引、轮转与策略。
 	// 由 setupAuditServices 装配；cfg.Audit.BufferSize=0 ⇒ nil（审计关闭，读面返回空表）。
-	auditSvc *audit.Service
+	AuditService *audit.Service
 	// auditJournal 是**合规段族**落盘后端（全量历史，供 /api/audit 与导出读取）。
 	// 打开失败 ⇒ nil（降级为仅内存索引），审计绝不阻断启动。
 	auditJournal *audit.FileJournal

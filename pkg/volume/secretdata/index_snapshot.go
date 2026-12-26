@@ -68,6 +68,14 @@ type indexSnapshot struct {
 	Entries      []indexSnapshotEntry       `json:"entries"`
 	Extra        map[string]json.RawMessage `json:"extra,omitempty"`
 
+	// Partial 标记断点续扫检查点（写入 `.scan` 文件；只用于继续扫描，绝不能当作可用
+	// 索引直接服务）。完整快照该字段为 false。
+	Partial bool `json:"partial,omitempty"`
+	// ScanPhase 是检查点阶段（"file_metas" = 目录阶段已完成，文件 meta 扫描中）。
+	ScanPhase string `json:"scan_phase,omitempty"`
+	// DoneContainers 是已完成文件 meta 扫描的容器列表（Partial 时有意义）。
+	DoneContainers []string `json:"done_containers,omitempty"`
+
 	// isGzip 标记本次载入的来源是否为压缩格式（不序列化）：旧格式命中后后台重写升级。
 	isGzip bool
 }
@@ -125,6 +133,11 @@ func (s *SecretdataFS) loadIndexSnapshotUncached() (*indexSnapshot, bool) {
 	if p == "" {
 		return nil, false
 	}
+	return s.readIndexSnapshotFile(p)
+}
+
+// readIndexSnapshotFile 读取/解密/校验指定快照文件（完整快照与 `.scan` 检查点共用）。
+func (s *SecretdataFS) readIndexSnapshotFile(p string) (*indexSnapshot, bool) {
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -307,10 +320,14 @@ func (s *SecretdataFS) buildIndexSnapshot(containers []string) *indexSnapshot {
 
 // writeIndexSnapshot 加密落盘（失败仅告警：快照是性能优化，不阻断挂载）。
 func (s *SecretdataFS) writeIndexSnapshot(snap *indexSnapshot) {
-	p := s.opts.IndexSnapshotPath
-	if p == "" {
+	if s.opts.IndexSnapshotPath == "" {
 		return
 	}
+	s.writeSnapshotFile(s.opts.IndexSnapshotPath, snap, false)
+}
+
+// writeSnapshotFile 将快照/检查点加密落盘到指定路径；quiet 时只打 Debug 日志（检查点高频写）。
+func (s *SecretdataFS) writeSnapshotFile(p string, snap *indexSnapshot, quiet bool) {
 	// 旧实现有 `snapshotWriteDisabled` 进程级闩锁（本进程写过就永不落盘）——那是 2026-11-07
 	// 修「异步写入把迁移前 dirSegs 写回」时的手段，但它把「写后重建」也一并杀掉了 ⇒ 每次写后
 	// 下次启动都全量重建（实测 320s vs 快照命中 20s）。
@@ -372,6 +389,10 @@ func (s *SecretdataFS) writeIndexSnapshot(snap *indexSnapshot) {
 	}
 	if !s.finalizeSnapshotFile(tmp, p, gen) {
 		return // 已放弃提交（窗口内发生过写操作 / rename 失败）
+	}
+	if quiet {
+		slog.Debug("secretdata: 扫描检查点已更新", "path", p, "entries", len(snap.Entries), "done_containers", len(snap.DoneContainers))
+		return
 	}
 	slog.Info("secretdata: 索引快照已更新", "path", p, "entries", len(snap.Entries), "containers", len(snap.Containers))
 }
@@ -457,7 +478,7 @@ func topSegments(containers []string) map[string]struct{} {
 // 这把外部卷启动从「292 次 ls（~3 分钟）」降到「1 次 ls + 16 次 Stat（秒级）」。
 func (s *SecretdataFS) tryLoadIndexSnapshotFast(ctx context.Context, root []syncpkg.Entry) bool {
 	snap, ok := s.loadIndexSnapshot()
-	if !ok {
+	if !ok || snap.Partial {
 		return false
 	}
 	if !snapshotRootMatches(snap, root) {

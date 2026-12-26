@@ -74,8 +74,14 @@ test('mergePendingVolumes：后台扫描中的卷以 scanning 临时行显示（
 test('后台创建 UI：走 async=true + 扫描中提示 + 轮询唯一实现', () => {
   assert.match(src, /api\.json\('POST', '\/api\/volumes\/user\?async=true'/, '建卷必须走后端异步入口');
   assert.match(src, /v\.state === 'scanning'/, '扫描中行必须有专用渲染');
-  assert.match(src, /正在扫描卷目录（完成后自动出现）/, '必须明确提示扫描中（避免以为卷丢失）');
+  assert.match(src, /正在扫描卷目录（完成后自动可用）/, '必须明确提示扫描中（避免以为卷丢失）');
   assert.match(src, /R\.pollVolumeCreate\(name\)/, '必须复用 v2refresh 的轮询（不得自写状态轮询）');
   // 扫描中禁止详情/删除（服务端也未落盘，删除会 404）。
   assert.match(src, /v\.state === 'scanning'[\s\S]{0,120}del\.disabled = true/, '扫描中必须禁用删除按钮');
+});
+
+test('启动恢复扫描态：服务端 state=scanning 时自动轮询刷新', () => {
+  assert.match(src, /function scheduleScanningPoll\(vols, reschedule\)/);
+  assert.match(src, /scheduleScanningPoll\(serverVols, loadUser\)/);
+  assert.match(src, /var scanning = \(vols \|\| \[\]\)\.some\(function \(v\) \{ return v && v\.state === 'scanning'; \}\)/);
 });

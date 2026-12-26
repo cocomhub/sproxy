@@ -61,11 +61,11 @@ func TestUIPrefs_DefaultDeleteMode(t *testing.T) {
 		t.Fatalf("PUT hard status=%d", code)
 	}
 	// 场景证据（R35-b）：直接读 handler 的审计服务内存索引，断言 ui_prefs_update 已发出。
-	if h.auditSvc == nil {
+	if h.AuditService == nil {
 		t.Fatal("测试夹具未装配审计服务")
 	}
 	found := false
-	for _, e := range h.auditSvc.Recent(audit.EntryFilter{Action: "ui_prefs_update"}) {
+	for _, e := range h.AuditService.Recent(audit.EntryFilter{Action: "ui_prefs_update"}) {
 		if e.Action == "ui_prefs_update" {
 			found = true
 		}

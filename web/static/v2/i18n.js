@@ -1814,7 +1814,7 @@
     "搜索文件名或卷": "Search filename or volume",
     "上传记录列表": "Upload records list",
     "已开始后台创建卷 {{name}}（正在扫描，完成后自动刷新）": "Started creating volume {{name}} in the background (scanning; refreshes when done)",
-    "正在扫描卷目录（完成后自动出现）": "Scanning volume contents (it will appear when done)",
+    "正在扫描卷目录（完成后自动可用）": "Scanning volume contents (it will be available when done)",
     "创建卷失败：": "Create volume failed: ",
     "任务状态轮询超时（可稍后刷新页面查看结果）": "Task status polling timed out (reload later to see the result)",
     "操作已完成": "Operation completed",

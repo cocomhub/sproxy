@@ -209,6 +209,9 @@ type ManagerOptions struct {
 	Executor    Executor
 	Logger      *slog.Logger
 	Config      *Config
+	// RecoverAfter 非 nil 时：持久化任务的恢复（recoverTasks）等该通道关闭后再执行。
+	// 用于启动时用户卷后台恢复尚未完成的场景（避免中断重启的同步任务误判卷不存在）。
+	RecoverAfter <-chan struct{}
 }
 
 // NewManager 创建 SyncManager 并恢复持久化任务。
@@ -268,7 +271,17 @@ func NewManager(opts ManagerOptions) *Manager {
 		"remotes", len(rmap),
 	)
 
-	m.recoverTasks()
+	if opts.RecoverAfter != nil {
+		m.wg.Go(func() {
+			select {
+			case <-opts.RecoverAfter:
+				m.recoverTasks()
+			case <-m.stopCleanup:
+			}
+		})
+	} else {
+		m.recoverTasks()
+	}
 	m.wg.Go(func() { m.cleanupExpired() })
 	return m
 }

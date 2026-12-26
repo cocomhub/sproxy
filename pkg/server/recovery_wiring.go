@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -60,6 +61,37 @@ func setupRecovery(auditSvc *audit.Service, log *slog.Logger, regs []recovery.Re
 		}
 	}
 	return c
+}
+
+// userVolumeScanLegacy 把「未完成的用户卷扫描作用域」纳入统一启动恢复观察面。
+//
+// 扫描进度/续扫状态由 `pkg/audit` WAL 作用域（volscan.<owner>.<name>.*）与 secretdata
+// 的 `.scan` 检查点共同承载；实际续扫由用户卷后台恢复（cmd/sproxy restoreUserVolumesAsync）
+// 发现 `.scan` 后自动接续。本 legacy 负责在启动恢复单一起点列出未完成扫描并打日志（不写
+// 提交记录——提交由扫描完成时 MarkDone），保证「重启/中断恢复」在恢复报告中可见。
+func userVolumeScanLegacy(h *Handlers, log *slog.Logger) []recovery.Legacy {
+	if h == nil || h.AuditService == nil {
+		return nil
+	}
+	return []recovery.Legacy{{
+		Kind: "user-volume-scan",
+		Recover: func(ctx context.Context) (int, error) {
+			infos, err := h.AuditService.ListScopes(ctx, audit.ScopeStateFilter{UnfinishedOnly: true})
+			if err != nil {
+				return 0, fmt.Errorf("user-volume-scan: list scopes: %w", err)
+			}
+			n := 0
+			for _, info := range infos {
+				if strings.HasPrefix(string(info.Scope), "volscan.") {
+					n++
+				}
+			}
+			if n > 0 && log != nil {
+				log.Info("启动恢复：发现未完成的用户卷扫描作用域（将在卷恢复时从 .scan 检查点续扫）", "count", n)
+			}
+			return n, nil
+		},
+	}}
 }
 
 // cloudLegacies 返回云下载任务的 legacy 恢复入口（M3：其恢复触发点从构造函数收敛到协调器）。

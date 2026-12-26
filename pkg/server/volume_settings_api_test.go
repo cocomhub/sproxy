@@ -265,7 +265,7 @@ func TestVolumeSettings_AuditOnBothOutcomes(t *testing.T) {
 	doSettingsReq(t, settingsRoutes(h), settingsCtx("alice", string(accesskey.RoleUser)),
 		http.MethodPut, "/api/volumes/av/settings/block_policy", body)
 
-	seen, err := h.auditSvc.Query(context.Background(), audit.EntryFilter{Action: volumesettings.ActionVolumeSettingsUpdate})
+	seen, err := h.AuditService.Query(context.Background(), audit.EntryFilter{Action: volumesettings.ActionVolumeSettingsUpdate})
 	if err != nil {
 		t.Fatalf("查审计: %v", err)
 	}
@@ -438,7 +438,7 @@ func TestVolumeSettings_AuditResultContract(t *testing.T) {
 	doSettingsReq(t, settingsRoutes(h), settingsCtx("alice", string(accesskey.RoleUser)),
 		http.MethodPut, "/api/volumes/av2/settings/block_policy", []byte(`{"rules":[]}`))
 
-	seen, err := h.auditSvc.Query(context.Background(), audit.EntryFilter{Action: volumesettings.ActionVolumeSettingsUpdate})
+	seen, err := h.AuditService.Query(context.Background(), audit.EntryFilter{Action: volumesettings.ActionVolumeSettingsUpdate})
 	if err != nil {
 		t.Fatalf("查审计: %v", err)
 	}

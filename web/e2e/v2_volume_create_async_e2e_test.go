@@ -131,3 +131,63 @@ func TestV2_CreateUserVolumeAsyncShowsScanningThenReady(t *testing.T) {
 		t.Fatalf("应轮询状态直到完成（实际 %d 次）", n)
 	}
 }
+
+// TestV2_UserVolumeScanningStateAutoRefresh 锁启动恢复的后台扫描卷（GET /api/volumes/user
+// 返回 state=scanning）：控制台显示「扫描中…」，无需手工刷新；后台完成后自动轮询刷新为可用。
+func TestV2_UserVolumeScanningStateAutoRefresh(t *testing.T) {
+	t.Parallel()
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	var active atomic.Bool
+	var userGets int32
+	if err := page.Route("**/api/volumes/user**", func(route playwright.Route) {
+		atomic.AddInt32(&userGets, 1)
+		state := "scanning"
+		if active.Load() {
+			state = "active"
+		}
+		body := `{"volumes":[{"name":"bootvol","type":"webdav","capacity":0,"usage":0,"state":"` + state + `"}]}`
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status: playwright.Int(http.StatusOK), Body: playwright.String(body),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route user volumes: %v", err)
+	}
+	for _, pat := range []string{"**/api/volumes", "**/api/ui/prefs", "**/api/stats", "**/api/secrets*", "**/api/quota*"} {
+		body := `{"volumes":[],"prefs":{},"stats":{},"secrets":[]}`
+		if err := page.Route(pat, func(route playwright.Route) {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status: playwright.Int(http.StatusOK), Body: playwright.String(body),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+		}); err != nil {
+			t.Fatalf("Route %s: %v", pat, err)
+		}
+	}
+	if _, err := page.Goto(baseURL+"/ui/v2/#/system/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if werr := waitEval(page, `() => {
+		const b = document.getElementById('v2-vl-user-body');
+		const t = b ? (b.textContent || '') : '';
+		return t.indexOf('bootvol') >= 0 && t.indexOf('扫描中…') >= 0;
+	}`); werr != nil {
+		t.Fatalf("启动扫描中卷应显示扫描中… 临时状态: %v", werr)
+	}
+	// 后台恢复完成：下一次自动轮询应把行刷新为可用（无手工点击）。
+	active.Store(true)
+	if werr := waitEval(page, `() => {
+		const b = document.getElementById('v2-vl-user-body');
+		const t = b ? (b.textContent || '') : '';
+		return t.indexOf('bootvol') >= 0 && t.indexOf('扫描中…') < 0;
+	}`); werr != nil {
+		t.Fatalf("扫描完成应自动刷新为可用（无需手工刷新）: %v", werr)
+	}
+	if n := atomic.LoadInt32(&userGets); n < 2 {
+		t.Fatalf("应自动重拉用户卷列表（实际 %d 次）", n)
+	}
+}

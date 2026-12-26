@@ -21,7 +21,7 @@ import (
 // 是副本底层卷 FS（写入复制到全部 target、读主失败回退副本、删除 Multi 删）。replicas
 // 为空时退化为单卷（零行为回归）。Options.Targets 记录配置的副本卷名（装配元数据），
 // 实际的底层副本映射由本函数的 replicas 承担。
-func NewFSMultiplicas(primary syncpkg.FS, replicas []syncpkg.FS, opts Options) (*SecretdataFS, error) {
+func NewFSMultiplicas(primary syncpkg.FS, replicas []syncpkg.FS, opts Options, ctxs ...context.Context) (*SecretdataFS, error) {
 	inner := primary
 	if len(replicas) > 0 {
 		all := make([]syncpkg.FS, 0, 1+len(replicas))
@@ -29,7 +29,7 @@ func NewFSMultiplicas(primary syncpkg.FS, replicas []syncpkg.FS, opts Options) (
 		all = append(all, replicas...)
 		inner = newReplicaFS(all)
 	}
-	return NewFS(inner, opts)
+	return NewFS(inner, opts, ctxs...)
 }
 
 // replicaFS 是多底层卷的副本视图：写复制到全部、读主失败回退副本、删全删。实现 sync.FS。

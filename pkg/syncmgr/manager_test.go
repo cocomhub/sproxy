@@ -599,6 +599,40 @@ func TestRecoverTasks_RestartSyncing(t *testing.T) {
 	}
 }
 
+// TestRecoverTasks_WaitsForRecoverAfter 锁 ManagerOptions.RecoverAfter：启动时用户卷后台恢复未
+// 完成前，不抢跑已持久化的 syncing 任务（否则卷未就绪会误判失败）；门关闭后才恢复。
+func TestRecoverTasks_WaitsForRecoverAfter(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	tenantRoot, listTenants := newTestTenantRoot(base)
+	blocking := newBlockingMockExecutor()
+	mgr1 := NewManager(ManagerOptions{TenantRoot: tenantRoot, ListTenants: listTenants, Quota: newMockQuota(0), QuotaCat: 0, Remotes: []RemoteConfig{testRemote("r1", "http://127.0.0.1:1")}, Executor: blocking, Logger: discardLogger(), Config: &Config{MaxConcurrent: 3, TaskTTL: time.Hour}})
+	task, _, err := mgr1.CreateTask(CreateRequest{Direction: "pull", Remote: "r1", Src: "", Dst: "restored"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Status = StatusSyncing
+	task.UpdatedAt = time.Now()
+	if err := mgr1.saveTask(task); err != nil {
+		t.Fatal(err)
+	}
+	mgr1.Stop()
+
+	gate := make(chan struct{})
+	blocking2 := newBlockingMockExecutor()
+	mgr2 := NewManager(ManagerOptions{TenantRoot: tenantRoot, ListTenants: listTenants, Quota: newMockQuota(0), QuotaCat: 0, Remotes: []RemoteConfig{testRemote("r1", "http://127.0.0.1:1")}, Executor: blocking2, Logger: discardLogger(), Config: &Config{MaxConcurrent: 3, TaskTTL: time.Hour}, RecoverAfter: gate})
+	t.Cleanup(mgr2.Stop)
+	select {
+	case <-blocking2.started:
+		t.Fatal("恢复门未关闭前不得启动已持久化任务")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	waitStarted(t, blocking2)
+	blocking2.release()
+	_ = waitForStatus(t, mgr2, task.ID, "completed", 10*time.Second)
+}
+
 // ---------------------------------------------------------------------------
 // 并发信号量
 // ---------------------------------------------------------------------------

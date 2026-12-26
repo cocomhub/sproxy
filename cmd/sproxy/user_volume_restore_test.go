@@ -571,3 +571,20 @@ func TestRestoreUserVolumes_SameNameEnclosuresUseOwnDeclaration(t *testing.T) {
 		t.Fatalf("bob 写入不得落到 alice 路径, stat err=%v", err)
 	}
 }
+
+// restoreUserVolumes 是测试用同步恢复助手：生产启动走 restoreUserVolumesAsync（后台非阻塞），
+// 既有用例需要同步等待恢复结果；复用同一恢复核心（restoreUserVolumeList）保证语义一致。
+func restoreUserVolumes(set *registry.Set, store *uservolume.Store, log *slog.Logger, obs ...restoreObserver) error {
+	if set == nil || store == nil {
+		return nil
+	}
+	uvs, err := store.ScanRestore()
+	if err != nil {
+		return err
+	}
+	warnOpenACLUserVolumes(uvs, log)
+	onFailed, onOK, _ := bindRestoreObserver(obs)
+	run := &restoreRun{set: set, store: store, log: log, markFailed: onFailed, markOK: onOK}
+	run.list(context.Background(), uvs)
+	return nil
+}
