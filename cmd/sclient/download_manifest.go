@@ -34,9 +34,10 @@ import (
 type downloadManifestEntry struct {
 	Remote string `json:"remote"`
 	Local  string `json:"local"`
-	// Size 是可选的远端文件大小（>0 时生效）：带 size 才能让 `--skip-existing` 免额外 Stat。
+	// Size 是可选的远端文件大小：带 size 才能让 `--skip-existing` 免额外 Stat。
+	// 用**指针**区分「缺省」与「0 字节」（空文件是合法大小，`int64` + `omitempty` 会把 0 当成缺省）。
 	// 来源：`sclient list --json` 的 `size` 字段可直接填进来。
-	Size int64 `json:"size,omitempty"`
+	Size *int64 `json:"size,omitempty"`
 	// line 是来源行号（仅诊断用，不参与 JSON）。
 	line int
 }
@@ -157,9 +158,9 @@ func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]l
 		if lerr != nil {
 			return nil, lerr
 		}
-		sz := e.Size
-		if sz <= 0 {
-			sz = -1 // 未知 ⇒ `--skip-existing` 不跳过（与 `-r` 同一判据）
+		sz := int64(-1) // 未知 ⇒ `--skip-existing` 不跳过（与 `-r` 同一判据）
+		if e.Size != nil {
+			sz = *e.Size // **0 是合法值**（空文件）
 		}
 		out = append(out, localTarget{remote: e.Remote, local: local, size: sz})
 	}
@@ -179,7 +180,7 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 	if opts.skipExisting {
 		missing := 0
 		for _, e := range entries {
-			if e.Size <= 0 {
+			if e.Size == nil {
 				missing++
 			}
 		}
@@ -245,8 +246,8 @@ func validateManifestEntry(e downloadManifestEntry) error {
 	if e.Remote == "" {
 		return fmt.Errorf("缺少 remote")
 	}
-	if e.Size < 0 {
-		return fmt.Errorf("size 不能为负数（%d）", e.Size)
+	if e.Size != nil && *e.Size < 0 {
+		return fmt.Errorf("size 不能为负数（%d）", *e.Size)
 	}
 	return nil
 }
