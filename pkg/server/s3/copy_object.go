@@ -65,11 +65,9 @@ func (s *Service) s3CopyObject(w http.ResponseWriter, r *http.Request, tnt *stor
 		return
 	}
 	// 源桶 ACL：命名桶存在但 owner 无权 ⇒ 403（**不回落**默认卷，避免语义漂移/越权）。
-	if src.Volume != "" && s.d.Volumes != nil {
-		if v, ok := s.d.Volumes.ByNameFor(owner, src.Volume); ok && !v.Authorize(owner) {
-			http.Error(w, "s3: 源卷不可用", http.StatusForbidden)
-			return
-		}
+	if !s.copySourceVolumeAllowed(owner, src) {
+		http.Error(w, "s3: 源卷不可用", http.StatusForbidden)
+		return
 	}
 	srcRel, ok := tnt.UserRel(src.Key)
 	if !ok {
@@ -87,13 +85,14 @@ func (s *Service) s3CopyObject(w http.ResponseWriter, r *http.Request, tnt *stor
 	if s.rejectCopySourcePreconditions(w, r, owner, src, tnt) {
 		return
 	}
-	res, cerr := s.d.FileService().CopyFile(r.Context(), files.CopyFileInput{
-		Owner: owner, From: from, To: to,
-		FromVol: src.Volume, ToVol: dstVol,
-		Force: true, // S3 CopyObject 默认覆盖目标（与 PutObject 一致）
-	})
-	if cerr != nil {
-		s.s3WriteError(w, cerr, "s3: 复制失败")
+	// 目标条件头（与 PutObject 同语义）：此前 CopyObject 直接绕过 ⇒ 客户端用
+	// If-Match 保护并发更新、用 If-None-Match:* 做「不存在才拷贝」都被静默忽略。
+	createOnly, condOK := s.checkCopyDestPreconditions(w, r, tnt, dstRel)
+	if !condOK {
+		return
+	}
+	res, copyOK := s.runCopyObject(w, r, owner, src, dstVol, from, to, createOnly)
+	if !copyOK {
 		return
 	}
 	if etag := s.copySourceETag(r, owner, src, tnt); etag != "" && s.d.Meta != nil {
@@ -103,6 +102,52 @@ func (s *Service) s3CopyObject(w http.ResponseWriter, r *http.Request, tnt *stor
 		}
 	}
 	s.writeCopyObjectResult(w, r, tnt, dstRel, res)
+}
+
+// copySourceVolumeAllowed 判断 CopyObject 源命名桶是否 owner 可用（无命名桶/默认卷放行）。
+func (s *Service) copySourceVolumeAllowed(owner string, src copySource) bool {
+	if src.Volume == "" || s.d.Volumes == nil {
+		return true
+	}
+	v, ok := s.d.Volumes.ByNameFor(owner, src.Volume)
+	return !ok || v.Authorize(owner)
+}
+
+// runCopyObject 执行复制并把失败映射为 S3 响应；返回 ok=false 表示已写回错误。
+// createOnly（If-None-Match:* 且目标不存在）以 Force=false 复刻「不存在才创建」：并发下
+// CopyFile 回 409 ⇒ 映射 412（与 PutObject 已存在 ⇒ 412 同口径）。
+func (s *Service) runCopyObject(w http.ResponseWriter, r *http.Request, owner string, src copySource,
+	dstVol, from, to string, createOnly bool) (files.CopyFileResult, bool) {
+	res, cerr := s.d.FileService().CopyFile(r.Context(), files.CopyFileInput{
+		Owner: owner, From: from, To: to,
+		FromVol: src.Volume, ToVol: dstVol,
+		Force: !createOnly, // 无 If-None-Match:* 时默认覆盖目标（S3 CopyObject 语义）
+	})
+	if cerr == nil {
+		return res, true
+	}
+	if createOnly && isConflictError(cerr) {
+		writePutPreconditionFailed(w)
+		return res, false
+	}
+	s.s3WriteError(w, cerr, "s3: 复制失败")
+	return res, false
+}
+
+// checkCopyDestPreconditions 校验 CopyObject 目标条件头（与 PutObject 同语义）。
+// 返回 (createOnly, ok)：createOnly=true 表示 If-None-Match:* 且目标当前不存在（调用方须
+// 以 Force=false 复制并在冲突时映射 412）；ok=false 表示已回 412。
+func (s *Service) checkCopyDestPreconditions(w http.ResponseWriter, r *http.Request, tnt *storage.Tenant, dstRel string) (bool, bool) {
+	createOnly, nerr := s.checkIfNoneMatch(r, tnt, dstRel)
+	if nerr != nil {
+		writePutPreconditionFailed(w)
+		return false, false
+	}
+	if merr := s.checkIfMatch(r, tnt, dstRel); merr != nil {
+		writePutPreconditionFailed(w)
+		return false, false
+	}
+	return createOnly, true
 }
 
 // copySourceETag 读源对象的 s3_etag（默认卷或命名桶的源租户根）；
