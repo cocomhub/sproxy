@@ -499,6 +499,11 @@ func getFileStat(ctx context.Context, c *FileClient, filename, kind string) (fil
 	}
 	defer statResp.Body.Close()
 	if statResp.StatusCode != http.StatusOK {
+		if statResp.StatusCode == http.StatusNotFound {
+			// 404 ⇒ ErrNotFound：调用方可据此补「远端是目录/路径写错」等可操作提示。
+			return 0, "", 0, fmt.Errorf("无法获取文件信息: %s (HTTP %d): %w",
+				filename, statResp.StatusCode, ErrNotFound)
+		}
 		return 0, "", 0, fmt.Errorf("无法获取文件信息: %s (HTTP %d)", filename, statResp.StatusCode)
 	}
 	// 200 响应里的 X-File-Size=0 是**合法的空文件**（常规文件系统语义），不得当错误；
