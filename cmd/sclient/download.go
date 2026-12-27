@@ -345,7 +345,8 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 		return fmt.Errorf("%s 是文件，不能作为 `-r` 的输出目录；请给目录路径，或去掉 `-r` 下载单文件",
 			outputDir)
 	}
-	ctx := context.Background()
+	// **必须用命令的 context**（此前用 Background ⇒ 调用方取消/超时都不生效）。
+	ctx := cmdContext(cmd)
 	total := 0
 	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
 	var stats *TransferStats
