@@ -13,6 +13,7 @@ package s3
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -211,5 +212,53 @@ func TestUploadPart_UnknownSession404(t *testing.T) {
 	rec = f.do(http.MethodPut, "/s3/dir/real.bin?uploadId="+uploadID+"&partNumber=1", []byte("data"), true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("匹配会话应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestListMultipartUploads_SameKeyPagination 锁定同一 key 多个在途会话跨页：
+// 仅用 key-marker 会把同 key 的剩余会话全部跳过；必须返回并接受 upload-id-marker，
+// 以 (Key, UploadID) 复合游标续页（AWS ListMultipartUploads 语义）。
+func TestListMultipartUploads_SameKeyPagination(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	ids := make([]string, 0, 3)
+	for range 3 {
+		ids = append(ids, f.initiate("same.bin"))
+	}
+	sort.Strings(ids)
+
+	// 第 1 页：max-uploads=1，应返回最小 UploadID 并带 NextKeyMarker/NextUploadIdMarker。
+	body1 := f.do(http.MethodGet, "/s3/?uploads&max-uploads=1", nil, true).Body.String()
+	if !strings.Contains(body1, "<UploadId>"+ids[0]+"</UploadId>") || strings.Contains(body1, "<UploadId>"+ids[1]+"</UploadId>") {
+		t.Fatalf("第 1 页应只含最小 UploadID=%s: %q", ids[0], body1)
+	}
+	if !strings.Contains(body1, "<IsTruncated>true</IsTruncated>") {
+		t.Fatalf("第 1 页应截断: %q", body1)
+	}
+	if nextID := extractXMLTag(t, body1, "NextUploadIdMarker"); nextID != ids[0] {
+		t.Fatalf("NextUploadIdMarker=%q want %q body=%q", nextID, ids[0], body1)
+	}
+	if nextKey := extractXMLTag(t, body1, "NextKeyMarker"); nextKey != "same.bin" {
+		t.Fatalf("NextKeyMarker=%q want same.bin body=%q", nextKey, body1)
+	}
+
+	// 第 2 页：带 key-marker + upload-id-marker ⇒ 返回同 key 的下一个会话。
+	target := "/s3/?uploads&max-uploads=1&key-marker=same.bin&upload-id-marker=" + ids[0]
+	body2 := f.do(http.MethodGet, target, nil, true).Body.String()
+	if strings.Contains(body2, "<UploadId>"+ids[0]+"</UploadId>") || !strings.Contains(body2, "<UploadId>"+ids[1]+"</UploadId>") {
+		t.Fatalf("第 2 页应返回 %s 而不是 %s: %q", ids[1], ids[0], body2)
+	}
+	if nextID := extractXMLTag(t, body2, "NextUploadIdMarker"); nextID != ids[1] {
+		t.Fatalf("第 2 页 NextUploadIdMarker=%q want %q body=%q", nextID, ids[1], body2)
+	}
+
+	// 第 3 页：返回最后一个会话且不再截断。
+	target = "/s3/?uploads&key-marker=same.bin&upload-id-marker=" + ids[1]
+	body3 := f.do(http.MethodGet, target, nil, true).Body.String()
+	if !strings.Contains(body3, "<UploadId>"+ids[2]+"</UploadId>") || strings.Contains(body3, "<UploadId>"+ids[1]+"</UploadId>") {
+		t.Fatalf("第 3 页应返回 %s: %q", ids[2], body3)
+	}
+	if !strings.Contains(body3, "<IsTruncated>false</IsTruncated>") {
+		t.Fatalf("第 3 页不应截断: %q", body3)
 	}
 }

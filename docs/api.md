@@ -3535,7 +3535,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   - **列举分块会话**：`GET /s3/<bucket>/<key>?uploadId=<id>`（`ListParts`）与 `GET /s3/<bucket>?uploads`
     （`ListMultipartUploads`）。前者给出已上传 part 的 `PartNumber`/`ETag`/`Size`/`LastModified`
     （`ETag` 与当初 `PUT ?partNumber=` 返回的**一致**；`max-parts` + `part-number-marker` 分页），
-    是**断点续传的判定依据**；后者列出本 owner 的在途会话（`prefix`/`max-uploads`/`key-marker`）。
+    是**断点续传的判定依据**；后者列出本 owner 的在途会话（`prefix`/`max-uploads`/`key-marker` +
+    `upload-id-marker` 复合游标；截断时给 `NextKeyMarker`/`NextUploadIdMarker`，同 key 多会话续页不丢）。
     会话不存在或**不属于本 owner** ⇒ 404（不泄露他人会话存在性）。
   - **服务端复制**：`PUT /s3/<bucket>/<key>` + `x-amz-copy-source: /<srcBucket>/<srcKey>`（键为 URL 编码）。
     200 + `<CopyObjectResult>`（`ETag` 可用时）+ 目标写入/源保留；**默认覆盖**目标（与 PutObject 一致）；
