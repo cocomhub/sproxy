@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -287,7 +286,7 @@ func extractRestoreArchive(ctx context.Context, archivePath string, plan *Restor
 		return nil, err
 	}
 	defer closeRootMap(roots)
-	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots)
+	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots, &plan.Manifest)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -308,137 +307,6 @@ func openStagingRoots(journal *RestoreJournal) (map[string]*os.Root, error) {
 		roots[t.RootID] = rt
 	}
 	return roots, nil
-}
-
-func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Root) ([]byte, error) {
-	var configRaw []byte
-	for {
-		hdr, terr := tr.Next()
-		if errors.Is(terr, io.EOF) {
-			return configRaw, nil
-		}
-		if terr != nil {
-			return nil, fmt.Errorf("databackup: 读取归档 tar 失败: %w", terr)
-		}
-		if cerr := ctx.Err(); cerr != nil {
-			return nil, cerr
-		}
-		data, cfg, err := handleRestoreTarEntry(tr, roots, hdr)
-		if err != nil {
-			return nil, err
-		}
-		if cfg {
-			configRaw = data
-		}
-	}
-}
-
-func handleRestoreTarEntry(tr io.Reader, roots map[string]*os.Root, hdr *tar.Header) (data []byte, isConfig bool, err error) {
-	name, nerr := cleanArchiveEntryName(hdr.Name)
-	if nerr != nil {
-		return nil, false, nerr
-	}
-	switch name {
-	case HeaderArchivePath, ManifestArchivePath:
-		return nil, false, nil
-	case ConfigArchivePath:
-		payload, rerr := readLimitedPayload(tr, hdr.Size, "config")
-		return payload, true, rerr
-	default:
-		return nil, false, extractOneRootEntry(roots, name, hdr, tr)
-	}
-}
-
-func closeRootMap(roots map[string]*os.Root) {
-	for _, r := range roots {
-		_ = r.Close()
-	}
-}
-
-func extractOneRootEntry(roots map[string]*os.Root, name string, hdr *tar.Header, tr io.Reader) error {
-	rootID, rel, err := parseRootArchivePath(name)
-	if err != nil {
-		return err
-	}
-	root, ok := roots[rootID]
-	if !ok {
-		return fmt.Errorf("databackup: 归档条目 %s/%s 无对应 staging root（可能属于被覆盖的嵌套 root）", rootID, rel)
-	}
-	relOS := filepath.FromSlash(rel)
-	switch hdr.Typeflag {
-	case tar.TypeDir:
-		return extractDir(root, relOS, hdr)
-	case tar.TypeReg:
-		return extractFile(root, relOS, hdr, tr)
-	case tar.TypeSymlink:
-		return extractSymlink(root, relOS, hdr)
-	case tar.TypeLink:
-		return extractHardlink(root, rootID, relOS, hdr)
-	default:
-		return fmt.Errorf("databackup: 不支持的 tar 条目类型 %d（%s/%s）", hdr.Typeflag, rootID, rel)
-	}
-}
-
-func extractDir(root *os.Root, rel string, hdr *tar.Header) error {
-	if err := root.MkdirAll(rel, os.FileMode(hdr.Mode).Perm()); err != nil {
-		return fmt.Errorf("databackup: 创建目录 %s 失败: %w", rel, err)
-	}
-	_ = root.Chmod(rel, os.FileMode(hdr.Mode).Perm())
-	_ = root.Chtimes(rel, hdr.ModTime, hdr.ModTime)
-	return nil
-}
-
-func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader) error {
-	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-		return fmt.Errorf("databackup: 创建文件父目录 %s 失败: %w", rel, err)
-	}
-	f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode).Perm())
-	if err != nil {
-		return fmt.Errorf("databackup: 创建文件 %s 失败: %w", rel, err)
-	}
-	n, cerr := io.Copy(f, tr)
-	if cerr == nil && n != hdr.Size {
-		cerr = fmt.Errorf("写入字节数 %d != 头大小 %d", n, hdr.Size)
-	}
-	if cerr == nil {
-		cerr = f.Sync()
-	}
-	if cbErr := f.Close(); cerr == nil {
-		cerr = cbErr
-	}
-	if cerr != nil {
-		return fmt.Errorf("databackup: 写文件 %s 失败: %w", rel, cerr)
-	}
-	_ = root.Chmod(rel, os.FileMode(hdr.Mode).Perm())
-	_ = root.Chtimes(rel, hdr.ModTime, hdr.ModTime)
-	return nil
-}
-
-func extractSymlink(root *os.Root, rel string, hdr *tar.Header) error {
-	if err := validateSymlinkTarget(filepath.ToSlash(rel), hdr.Linkname); err != nil {
-		return fmt.Errorf("databackup: 符号链接 %s 目标 %q 不安全: %w", rel, hdr.Linkname, err)
-	}
-	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-		return err
-	}
-	if err := root.Symlink(hdr.Linkname, rel); err != nil {
-		return fmt.Errorf("databackup: 创建符号链接 %s 失败: %w", rel, err)
-	}
-	return nil
-}
-
-func extractHardlink(root *os.Root, rootID, rel string, hdr *tar.Header) error {
-	targetRoot, targetRel, err := parseRootArchivePath(hdr.Linkname)
-	if err != nil || targetRoot != rootID {
-		return fmt.Errorf("databackup: 硬链接 %s/%s 目标非法 %q", rootID, rel, hdr.Linkname)
-	}
-	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-		return err
-	}
-	if err := root.Link(filepath.FromSlash(targetRel), rel); err != nil {
-		return fmt.Errorf("databackup: 创建硬链接 %s -> %s 失败: %w", rel, targetRel, err)
-	}
-	return nil
 }
 
 func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, opts RestoreOptions) error {

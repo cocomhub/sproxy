@@ -454,3 +454,42 @@ func TestBuildRestorePlan_RejectsUnsafeCoveredRelativePath(t *testing.T) {
 		t.Fatal("covered_by 相对路径逃逸应被拒绝")
 	}
 }
+
+func TestExtractRestoreArchive_RejectsArchiveNotMatchingManifest(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	rootA := filepath.Join(base, "root-a")
+	rootB := filepath.Join(base, "root-b")
+	for _, root := range []string{rootA, rootB} {
+		if err := os.MkdirAll(filepath.Join(root, "alice", "user"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(rootA, "alice", "user", "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootB, "alice", "user", "a.txt"), []byte("world"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: /same\n")
+	archiveA := buildTestArchive(t, rootA, cfgData)
+	f, err := os.Open(archiveA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestA, _, verr := VerifyArchive(f)
+	_ = f.Close()
+	if verr != nil {
+		t.Fatal(verr)
+	}
+	archiveB := buildTestArchive(t, rootB, cfgData)
+	staging := filepath.Join(base, "staging")
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	journal := &RestoreJournal{Targets: []JournalTarget{{RootID: "storage", Staging: staging}}}
+	plan := &RestorePlan{Manifest: manifestA}
+	if _, err := extractRestoreArchive(context.Background(), archiveB, plan, journal, nil); err == nil {
+		t.Fatal("与 manifest 不一致的归档提取应拒绝")
+	}
+}
