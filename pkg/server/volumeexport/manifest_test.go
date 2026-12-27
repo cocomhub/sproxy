@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -40,7 +42,8 @@ func TestCollectImportEntries_SplitsManifestAndFiles(t *testing.T) {
 		"user/a.txt":    "alpha",
 		"user/b.txt":    "beta",
 	})
-	raw, pending, errs := collectImportEntries(tr)
+	dir := t.TempDir()
+	raw, pending, errs := collectImportEntries(tr, dir)
 	if len(errs) != 0 {
 		t.Fatalf("不应有扫描错误: %v", errs)
 	}
@@ -49,6 +52,19 @@ func TestCollectImportEntries_SplitsManifestAndFiles(t *testing.T) {
 	}
 	if len(pending) != 2 {
 		t.Fatalf("应有 2 个待导入条目，得到 %d", len(pending))
+	}
+	// 内容必须落到 spool 目录临时文件（内存不驻留整批条目），且大小/内容可回读。
+	for _, p := range pending {
+		if p.blob.path == "" || p.blob.size == 0 {
+			t.Fatalf("%s 应 spool 到临时文件: %+v", p.name, p.blob)
+		}
+		if !strings.HasPrefix(p.blob.path, dir) {
+			t.Fatalf("spool 文件应位于传入目录: %q", p.blob.path)
+		}
+		got, err := os.ReadFile(p.blob.path)
+		if err != nil || int64(len(got)) != p.blob.size {
+			t.Fatalf("spool 内容读取失败: got=%q err=%v", got, err)
+		}
 	}
 }
 
@@ -124,3 +140,30 @@ func TestSafeManifestName_NoPathSeparator(t *testing.T) {
 }
 
 var _ = errors.Is
+
+// TestSpoolImportEntry 锁定导入条目的磁盘暂存语义：正常内容落盘回读一致；
+// 超 1 GiB 上限直接拒绝且不创建临时文件；短读（tar 截断）失败并清理残文件。
+func TestSpoolImportEntry(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	blob, err := spoolImportEntry(strings.NewReader("alpha"), 5, dir)
+	if err != nil {
+		t.Fatalf("正常 spool 失败: %v", err)
+	}
+	got, rerr := os.ReadFile(blob.path)
+	if rerr != nil || string(got) != "alpha" || blob.size != 5 {
+		t.Fatalf("spool 内容不符: got=%q size=%d err=%v", got, blob.size, rerr)
+	}
+
+	before, _ := os.ReadDir(dir)
+	if _, err := spoolImportEntry(strings.NewReader(""), maxImportEntryBytes+1, dir); err == nil || !strings.Contains(err.Error(), "超过") {
+		t.Fatalf("超限条目应拒绝并说明原因，得到 %v", err)
+	}
+	if _, err := spoolImportEntry(strings.NewReader("ab"), 5, dir); err == nil {
+		t.Fatal("短读应失败")
+	}
+	after, _ := os.ReadDir(dir)
+	if len(after) != len(before) {
+		t.Fatalf("拒绝/失败不得遗留临时文件: before=%d after=%d", len(before), len(after))
+	}
+}
