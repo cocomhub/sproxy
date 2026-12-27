@@ -3517,7 +3517,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   - `HEAD /s3/` / `HEAD /s3/<bucket>`：桶存在性（`200`）。
   - `GET /s3/<bucket>`（无 `list-type`，即 ListObjects v1）：列该桶对象（复用 v2 渲染）；
     v1 分页用 `marker` ⇒ 响应回 `<Marker>` / 截断时 `<NextMarker>`（v2 用 `continuation-token` /
-    `<NextContinuationToken>`，两套字段不混用）。
+    `<NextContinuationToken>`，两套字段不混用）；`encoding-type=url` 时 `<Marker>`/`<NextMarker>`
+    与 `<Key>`/`<Prefix>` 同口径 URL 编码（客户端 paginator 会 unquote NextMarker 再回传）。
   - `PUT` / `DELETE /s3/<bucket>`：**`501`** —— 不支持 CreateBucket / DeleteBucket
     （桶 = 已装配卷，生命周期由卷管理负责）。其它桶级方法 ⇒ `405`。
   - `GET /s3/?list-type=2[&prefix=][&delimiter=][&max-keys=][&continuation-token=][&start-after=]`：

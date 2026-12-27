@@ -254,3 +254,43 @@ func TestListObjectsV1_MarkerPagination(t *testing.T) {
 		t.Fatalf("第 2 页不应截断: %q", body2)
 	}
 }
+
+// TestListObjectsV1_EncodingTypeURLMarker 锁定 v1 + `encoding-type=url` 时
+// `<Marker>` / `<NextMarker>` 必须与 Key/Prefix 一样 URL 编码（S3 口径）：
+// boto3/aws-cli v1 paginator 会 `unquote` NextMarker 再回传；若服务器返回原始键
+// （含字面 `%20`），客户端解码一次后变成空格 ⇒ marker 错位、翻页重复/漏项。
+func TestListObjectsV1_EncodingTypeURLMarker(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	f.writeUserFile("a%20b.txt", []byte("1"))
+	f.writeUserFile("b%20c.txt", []byte("2"))
+	v1List := func(target string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		signRequest(req, nil, time.Now(), testS3SKHex())
+		rec := httptest.NewRecorder()
+		f.svc.s3ListObjectsV2(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("v1 GET %s = %d body=%q", target, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	// 第 1 页（max-keys=1）：Key 编码为 a%2520b.txt；NextMarker 必须同口径编码。
+	body1 := v1List("/s3/?max-keys=1&encoding-type=url")
+	if !strings.Contains(body1, "<Key>a%2520b.txt</Key>") {
+		t.Fatalf("第 1 页 Key 应 URL 编码: %q", body1)
+	}
+	if next := extractXMLTag(t, body1, "NextMarker"); next != "a%2520b.txt" {
+		t.Fatalf("NextMarker 应 URL 编码 = a%%2520b.txt，得 %q（原始键会让客户端解码错位）: %q", next, body1)
+	}
+
+	// 第 2 页：marker 原始值 a%20b.txt（query 中编码为 a%2520b.txt）；回显 Marker 也须编码。
+	body2 := v1List("/s3/?max-keys=1&encoding-type=url&marker=a%2520b.txt")
+	if !strings.Contains(body2, "<Key>b%2520c.txt</Key>") || strings.Contains(body2, "<Key>a%2520b.txt</Key>") {
+		t.Fatalf("marker 续页应只含 b%%20c.txt: %q", body2)
+	}
+	if echo := extractXMLTag(t, body2, "Marker"); echo != "a%2520b.txt" {
+		t.Fatalf("Marker 回显应 URL 编码 = a%%2520b.txt，得 %q: %q", echo, body2)
+	}
+}
