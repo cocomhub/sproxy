@@ -215,7 +215,14 @@ func extractRestoreArchive(ctx context.Context, archivePath string, plan *Restor
 		return nil, err
 	}
 	defer closeRootMap(roots)
-	return readRestoreTar(ctx, tar.NewReader(gz), roots)
+	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if derr := verifyGzipTail(gz); derr != nil {
+		return nil, derr
+	}
+	return configRaw, nil
 }
 
 func openStagingRoots(journal *RestoreJournal) (map[string]*os.Root, error) {

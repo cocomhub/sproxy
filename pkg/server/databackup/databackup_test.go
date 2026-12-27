@@ -378,6 +378,31 @@ func TestBuildPlan_CachePendingSummary(t *testing.T) {
 	}
 }
 
+func TestVerifyRejectsTruncatedGzipFooter(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	mustWrite(t, filepath.Join(root, "alice", "user", "a.txt"), []byte("hello"))
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := Create(context.Background(), plan, CreateOptions{
+		ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: []byte("storage_root: " + root + "\n"),
+	}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatalf("完整归档应通过: %v", err)
+	}
+	truncated := append([]byte(nil), buf.Bytes()[:buf.Len()-4]...)
+	if _, err := Verify(bytes.NewReader(truncated)); err == nil {
+		t.Fatal("截断 gzip 尾部（CRC/ISIZE）应校验失败")
+	}
+}
+
 func mustMkdir(t *testing.T, p string) {
 	t.Helper()
 	if err := os.MkdirAll(p, 0o755); err != nil {
@@ -484,5 +509,28 @@ func TestBuildPlanWithOptions_ExternalSnapshotRootClearsStateBlocker(t *testing.
 	// config profile 不允许
 	if _, err := BuildPlanWithOptions(cfg, ProfileConfig, PlanOptions{ExternalStateSnapshot: snapshot}); err == nil {
 		t.Fatal("config profile 不应接受外部快照")
+	}
+}
+
+func TestCanonicalRootPathAndOutputCheckFollowSymlinkAncestors(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real-root")
+	mustMkdir(t, realRoot)
+	link := filepath.Join(base, "link-root")
+	if err := os.Symlink(realRoot, link); err != nil {
+		t.Skipf("当前环境无法创建目录符号链接: %v", err)
+	}
+	want := filepath.Join(realRoot, "future", "out.tar.gz")
+	if got := canonicalRootPath(filepath.Join(link, "future", "out.tar.gz")); got != want {
+		t.Fatalf("canonicalRootPath 未解析已存在祖先 symlink: got %q want %q", got, want)
+	}
+	cfg := &config.Config{StorageRoot: realRoot}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.CheckOutputPath(filepath.Join(link, "future", "out.tar.gz")); err == nil {
+		t.Fatal("经 symlink 指向被备份 root 内的输出路径应拒绝")
 	}
 }

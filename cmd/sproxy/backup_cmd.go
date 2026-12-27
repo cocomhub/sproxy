@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/leader"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/databackup"
 	"github.com/spf13/cobra"
@@ -148,6 +149,19 @@ func validateBackupCreateOptions(opts backupCreateOptions) error {
 	return nil
 }
 
+func acquireBackupCreateLock(cfg *config.Config, profile databackup.Profile) (*leader.FileLock, error) {
+	if profile == databackup.ProfileConfig {
+		if err := checkStorageTargetStopped(cfg.StorageRoot); err != nil {
+			return nil, err
+		}
+		return nil, nil // config 归档不动数据根；锁文件不存在时亦不创建 .__locks 污染存储根
+	}
+	if !dirExistsCLI(cfg.StorageRoot) {
+		return nil, fmt.Errorf("storage_root 不存在或不是目录: %s", cfg.StorageRoot)
+	}
+	return acquireServerProcessLock(cfg.StorageRoot)
+}
+
 func loadBackupCreateKey(plan *databackup.Plan, keyFile string) ([]byte, error) {
 	if keyFile == "" {
 		return nil, nil
@@ -170,11 +184,13 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	if err != nil {
 		return fmt.Errorf("读取配置 %q 失败（full/config 归档须包含配置）: %w", configPath, err)
 	}
-	lock, err := acquireServerProcessLock(cfg.StorageRoot)
+	lock, err := acquireBackupCreateLock(cfg, databackup.Profile(opts.Profile))
 	if err != nil {
 		return fmt.Errorf("无法确认服务已停止: %w", err)
 	}
-	defer func() { _ = lock.Release() }()
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 	plan, err := databackup.BuildPlanWithOptions(cfg, databackup.Profile(opts.Profile), databackup.PlanOptions{
 		ExternalStateSnapshot: opts.ExternalStateSnapshot,
 	})

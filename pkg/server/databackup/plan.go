@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
-	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
@@ -314,10 +313,30 @@ func canonicalRootPath(p string) string {
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+	return resolveExistingAncestorSymlinks(abs)
+}
+
+// resolveExistingAncestorSymlinks 解析路径中最深已存在祖先的符号链接并拼回不存在后缀，
+// 使输出/密钥等尚未创建路径也能按真实落点做 root 包含判断（防经目录 symlink 逃逸）。
+func resolveExistingAncestorSymlinks(abs string) string {
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		return filepath.Clean(resolved)
 	}
-	return filepath.Clean(abs)
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		resolved, err := filepath.EvalSymlinks(parent)
+		if err == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		cur = parent
+	}
 }
 
 func rootExists(path string) bool {
@@ -330,11 +349,7 @@ func readLayoutVersion(root string) string {
 	if err != nil {
 		return ""
 	}
-	v := strings.TrimSpace(string(data))
-	if v != "" && v != storage.LayoutVersion {
-		return v + " (unsupported)"
-	}
-	return v
+	return strings.TrimSpace(string(data))
 }
 
 func pathWithin(path, base string) (rel string, ok bool) {

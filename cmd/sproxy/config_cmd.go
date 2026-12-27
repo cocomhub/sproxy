@@ -36,7 +36,7 @@ func newCmdConfig() *cobra.Command {
 	}
 	migrate := &cobra.Command{
 		Use:           "migrate",
-		Short:         "将原始配置文件迁移到当前 config_version（默认 dry-run/--check；写回需 --output 或显式就地升级）",
+		Short:         "将原始配置文件迁移到当前 config_version（--check 仅检查；--output 另存；省略则就地写回并备份原文件）",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,

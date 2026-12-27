@@ -191,3 +191,23 @@ func TestBackupCLI_RejectsConflictingPlaintextAndEncryptFlags(t *testing.T) {
 		t.Fatalf("互斥参数应拒绝，got %v", err)
 	}
 }
+
+func TestBackupCLI_ConfigProfileDoesNotCreateMissingStorageRoot(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	missingRoot := filepath.Join(base, "not-created")
+	cfgPath := filepath.Join(base, "sproxy.yaml")
+	if err := os.WriteFile(cfgPath, []byte("storage_root: "+missingRoot+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "cfg.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "config", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("config profile create: %v", err)
+	}
+	if _, err := os.Stat(missingRoot); !os.IsNotExist(err) {
+		t.Fatalf("config profile 不应创建缺失的 storage_root: %v", err)
+	}
+}

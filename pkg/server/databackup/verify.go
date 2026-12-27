@@ -20,6 +20,20 @@ import (
 
 const maxMetaEntryBytes = 32 << 20 // header/config/manifest 单条元数据上限（防畸形归档 OOM）
 
+// verifyGzipTail 在 tar EOF 后读取至多 1 字节：正常归档应只有 gzip 尾部并校验通过返回 EOF；
+// 若还有任何解压后数据（0 字节以外的尾随内容）直接拒绝，避免无界复制解压炸弹。
+func verifyGzipTail(gz io.Reader) error {
+	var b [1]byte
+	n, err := io.ReadFull(gz, b[:])
+	if n > 0 {
+		return fmt.Errorf("databackup: 归档 tar 末尾存在多余数据")
+	}
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	return fmt.Errorf("databackup: 归档 gzip 尾部校验失败: %w", err)
+}
+
 // Verify 流式校验 tar.gz 归档：header、条目哈希/结构、末尾 manifest 与 config 一致性。
 func Verify(r io.Reader) (VerifyReport, error) {
 	_, report, err := VerifyArchive(r)
@@ -37,6 +51,10 @@ func VerifyArchive(r io.Reader) (Manifest, VerifyReport, error) {
 	v := &archiveVerifier{tr: tar.NewReader(gz), actual: map[string]Entry{}, roots: map[string]RootSpec{}}
 	if err := v.run(); err != nil {
 		return Manifest{}, report, err
+	}
+	// tar EOF 后读到 gzip 流末尾：校验 CRC/ISIZE 并拒绝尾随垃圾/拼接成员。
+	if derr := verifyGzipTail(gz); derr != nil {
+		return Manifest{}, report, derr
 	}
 	if v.manifest == nil {
 		return Manifest{}, report, errors.New("databackup: 归档缺少 manifest.json")
