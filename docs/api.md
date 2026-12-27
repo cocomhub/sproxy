@@ -2408,7 +2408,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 ```
 
 - 校验与 YAML 声明同一条 fail-closed 实现（池名段名合法性/盘路径不得与 `storage_root` 或卷根
-  重叠/水位与容量参数/规则语法）；失败 ⇒ `400` 且**不落盘**；
+  重叠/水位与容量参数/规则语法；负 `ttl_verify_seconds` / 规则负 `ttl_seconds` 同样 **400**，
+  不静默按缺省 0 处理）；失败 ⇒ `400` 且**不落盘**；
 - 同名池已存在（YAML 或 UI）⇒ `409`；池打开失败（盘被其它进程占用等）⇒ `500` 并回滚
   内存声明与覆盖文件（不会留下「重启才失败」的声明）；
 - 成功 ⇒ `{"success":true,"name":"...","overlay_file":"meta/cache-pools.ui.yaml"}`；
