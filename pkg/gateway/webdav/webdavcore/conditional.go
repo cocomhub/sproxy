@@ -141,12 +141,13 @@ func hasPreconditions(h http.Header) bool {
 	return h.Get("If-Match") != "" || h.Get("If-None-Match") != "" || h.Get("If-Unmodified-Since") != ""
 }
 
-// checkPreconditions 按 RFC 7232 校验条件头；返回 ErrPreconditionFailed 表示应回 412。
+// checkPreconditions 按 RFC 7232 §6 优先级校验条件头；返回 ErrPreconditionFailed 表示应回 412。
 //
 // 语义（与 HTTP 一致）：
 //   - `If-Match: *` 要求资源**存在**；`If-Match: "<etag>"` 要求当前 ETag 匹配（不匹配/不可知 ⇒ 失败）；
-//   - `If-None-Match: *` 要求资源**不存在**；`"<etag>"` 要求当前 ETag 不匹配；
-//   - `If-Unmodified-Since` 要求当前 mtime **不晚于**该时间。
+//   - `If-Match` 存在时**忽略** `If-Unmodified-Since`（RFC 7232 §3.4/§6）；
+//   - `If-Unmodified-Since` 要求当前 mtime **不晚于**该时间（在 `If-None-Match` 之前求值）；
+//   - `If-None-Match: *` 要求资源**不存在**；`"<etag>"` 要求当前 ETag 不匹配。
 func (h conditionalHandler) checkPreconditions(r *http.Request) error {
 	entry, err := h.fs.Stat(r.Context(), cleanRel(r.URL.Path))
 	exists := err == nil && entry != nil
@@ -157,10 +158,12 @@ func (h conditionalHandler) checkPreconditions(r *http.Request) error {
 	if err := checkIfMatch(r, exists, current); err != nil {
 		return err
 	}
-	if err := checkIfNoneMatch(r, exists, current); err != nil {
-		return err
+	if strings.TrimSpace(r.Header.Get("If-Match")) == "" {
+		if err := checkIfUnmodifiedSince(r, exists, entry); err != nil {
+			return err
+		}
 	}
-	return checkIfUnmodifiedSince(r, exists, entry)
+	return checkIfNoneMatch(r, exists, current)
 }
 
 // checkIfMatch 校验 `If-Match`：要求资源存在且当前 ETag 匹配其中之一（`*` = 任意存在资源）。
