@@ -1063,7 +1063,7 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 
 ### GET /api/versions?filename=...
 
-列出指定文件的历史版本（`{versions: [{id, size, mod_time, checksum?}], total, offset, limit, truncated}`）。
+列出指定文件的历史版本（`{versions: [{filename, version_id, size, created_at, checksum?}], total, offset, limit, truncated}`）。
 
 - 分页：`limit`（默认 **200**，上限 1000）+ `offset`；`versions` **最近在前**。
 - `total` = 快照总量；`truncated=true` 表示**还有更早的版本没返回**（`versioning.max_versions=0`
