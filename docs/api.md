@@ -3533,7 +3533,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     `KeyCount` = Contents + CommonPrefixes 条目数。
     `encoding-type=url` ⇒ 键/前缀按 **S3 口径的 URL 编码**（RFC 3986，保留 `/`，空格 = `%20`），
     并回显 `<EncodingType>url</EncodingType>`——不带该参数则原样返回（客户端解码会破坏含 `%` 的键）。
-  - `GET` / `HEAD` / `PUT` / `DELETE /s3/<bucket>/<key>`：对象读/元信息/写/删
+  - `GET` / `HEAD` / `PUT` / `DELETE /s3/<bucket>/<key>`：对象读/元信息/写/删；
+    单对象 `DELETE` 幂等（对象不存在也返回 **204**，带 `If-Match` 且不匹配/不可知 ⇒ 412）
   - **对象属性**：`GET /s3/<bucket>/<key>?attributes` + `x-amz-object-attributes`
     （`ETag`/`ObjectSize`/`StorageClass`/`ObjectParts`/`Checksum`，必填逗号列表）→
     `200 <GetObjectAttributesOutput>` + `Last-Modified` 头；`ObjectSize` 为明文长度、`ETag` 与 HEAD 同源、
