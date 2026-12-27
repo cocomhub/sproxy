@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
@@ -91,17 +92,61 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 	if j.Format != RestoreJournalFormat {
 		return nil, fmt.Errorf("databackup: 不支持的 restore journal 格式 %q", j.Format)
 	}
-	for _, t := range j.Targets {
-		if t.RootID == "" || !filepath.IsAbs(t.Target) ||
-			!filepath.IsAbs(t.Staging) || (t.PreRestore != "" && !filepath.IsAbs(t.PreRestore)) {
-			return nil, fmt.Errorf("databackup: restore journal target 路径非法: %+v", t)
+	for i := range j.Targets {
+		if err := validateJournalTargetPaths(&j.Targets[i]); err != nil {
+			return nil, err
 		}
 	}
-	if j.Config != nil && (!filepath.IsAbs(j.Config.Target) || !filepath.IsAbs(j.Config.Staging) ||
-		(j.Config.PreRestore != "" && !filepath.IsAbs(j.Config.PreRestore))) {
-		return nil, fmt.Errorf("databackup: restore journal config 路径非法: %+v", j.Config)
+	if j.Config != nil {
+		if err := validateJournalConfigPaths(j.Config); err != nil {
+			return nil, err
+		}
 	}
 	return &j, nil
+}
+
+func validateJournalTargetPaths(t *JournalTarget) error {
+	if t.RootID == "" || !validJournalAbsPath(t.Target) || !validJournalAbsPath(t.Staging) ||
+		(t.PreRestore != "" && !validJournalAbsPath(t.PreRestore)) {
+		return fmt.Errorf("databackup: restore journal target 路径非法: %+v", t)
+	}
+	if isFilesystemRoot(t.Target) || t.Staging == t.Target ||
+		filepath.Dir(t.Staging) != filepath.Dir(t.Target) ||
+		!strings.HasPrefix(filepath.Base(t.Staging), ".sproxy-restore-") {
+		return fmt.Errorf("databackup: restore journal staging 路径结构非法: %+v", t)
+	}
+	if t.PreRestore != "" && (t.PreRestore == t.Target || t.PreRestore == t.Staging ||
+		filepath.Dir(t.PreRestore) != filepath.Dir(t.Target) ||
+		!strings.HasPrefix(filepath.Base(t.PreRestore), filepath.Base(t.Target)+".pre-restore-")) {
+		return fmt.Errorf("databackup: restore journal pre_restore 路径结构非法: %+v", t)
+	}
+	return nil
+}
+
+func validateJournalConfigPaths(f *JournalFile) error {
+	if !validJournalAbsPath(f.Target) || !validJournalAbsPath(f.Staging) ||
+		(f.PreRestore != "" && !validJournalAbsPath(f.PreRestore)) {
+		return fmt.Errorf("databackup: restore journal config 路径非法: %+v", f)
+	}
+	if isFilesystemRoot(f.Target) || f.Staging == f.Target ||
+		filepath.Dir(f.Staging) != filepath.Dir(f.Target) ||
+		!strings.HasPrefix(filepath.Base(f.Staging), ".sproxy-restore-config-") {
+		return fmt.Errorf("databackup: restore journal config staging 路径结构非法: %+v", f)
+	}
+	if f.PreRestore != "" && (f.PreRestore == f.Target || f.PreRestore == f.Staging ||
+		filepath.Dir(f.PreRestore) != filepath.Dir(f.Target) ||
+		!strings.HasPrefix(filepath.Base(f.PreRestore), filepath.Base(f.Target)+".pre-restore-")) {
+		return fmt.Errorf("databackup: restore journal config pre_restore 路径结构非法: %+v", f)
+	}
+	return nil
+}
+
+func validJournalAbsPath(p string) bool {
+	return p != "" && filepath.IsAbs(p) && p == filepath.Clean(p)
+}
+
+func isFilesystemRoot(p string) bool {
+	return filepath.Dir(p) == p
 }
 
 // rollbackRestoreJournal 逆序撤销已发生的切换，清理 staging 并恢复 pre-restore 备份。

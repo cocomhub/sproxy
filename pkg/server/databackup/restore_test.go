@@ -193,7 +193,7 @@ func TestRecoverRestoreJournal_RestoresOldTarget(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "data")
 	pre := target + ".pre-restore-x"
-	staging := filepath.Join(base, ".staging")
+	staging := filepath.Join(base, ".sproxy-restore-storage-test")
 	if err := os.MkdirAll(pre, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestRecoverRestoreJournal_OldMovedRestoresAndCleansStaging(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "data")
 	pre := filepath.Join(base, "data.pre-restore-x")
-	staging := filepath.Join(base, ".staging")
+	staging := filepath.Join(base, ".sproxy-restore-storage-test")
 	if err := os.MkdirAll(pre, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -522,5 +522,38 @@ func TestRestoreExtractVerifier_RejectsMalformedManifestPayload(t *testing.T) {
 	hdr := &tar.Header{Typeflag: tar.TypeReg, Size: int64(len(payload))}
 	if err := v.handleManifest(bytes.NewReader(payload), hdr); err == nil {
 		t.Fatal("非 JSON manifest 载荷应拒绝")
+	}
+}
+
+func TestRecoverRestoreJournal_RejectsUnsafePathStructure(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	cases := []*RestoreJournal{
+		{
+			Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+			Targets: []JournalTarget{{
+				RootID: "storage", Target: filepath.Join(base, "data"),
+				Staging: filepath.Join(base, "wrong-parent", ".sproxy-restore-x"),
+				State:   JournalStateStaged,
+			}},
+		},
+		{
+			Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+			Targets: []JournalTarget{{
+				RootID: "storage", Target: filepath.Join(base, "data"),
+				Staging:    filepath.Join(base, ".sproxy-restore-x"),
+				PreRestore: filepath.Join(base, "other.pre-restore-x"),
+				State:      JournalStateOldMoved,
+			}},
+		},
+	}
+	for i, j := range cases {
+		path := filepath.Join(base, "j.json")
+		if err := writeRestoreJournal(path, j); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(path); err == nil {
+			t.Errorf("case %d 非法 journal 路径结构应拒绝", i)
+		}
 	}
 }

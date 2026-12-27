@@ -871,11 +871,12 @@ sproxy restore plan --archive /backup/sproxy.tar.gz   --target-map storage=/new/
 # 执行恢复（要求 --offline；失败自动回滚；多 root 通过 journal 两阶段切换）
 sproxy restore apply --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml   --journal /tmp/restore.json --offline [--force] [--keep-unknown] [--encrypt-key-file /secure/archive.key]
 
-# 崩溃后按 journal 回滚/清理
+# 崩溃后按 journal 回滚/清理（journal 为信任的恢复元数据，勿对不可信来源 journal 执行）
 sproxy restore recover --journal /tmp/restore.json
 ```
 
 - 恢复输出安全：归档、`--config-out`、`--journal` 不得位于任何恢复目标 root 内（避免 staging 提前创建目标父目录或切换时移走归档/journal）；配置输出与 journal 不得同路径。
+- `restore recover` 会校验 journal 内 staging/pre-restore 路径结构（同父目录、内部命名模式、禁止文件系统根）后才执行回滚；journal 文件本身仍应来自可信恢复现场。
 - 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、
   `local_volume_roots`、`state_store.dir`、缓存池 storages 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写
   （保留 `extra_enc`/未知字段）；用户卷记录解析失败/root 非字符串会 fail-closed 中止恢复并回滚；
