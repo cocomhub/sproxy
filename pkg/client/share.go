@@ -112,15 +112,42 @@ func (c *FileClient) CreateShare(ctx context.Context, filename string, opts ...S
 	return &link, nil
 }
 
+// shareListPageLimit 是翻页请求的页大小（= 服务端上限 1000，减少往返）。
+const shareListPageLimit = 1000
+
+// shareListMaxPages 是翻页防御上限（防服务端异常重复返回 truncated=true 造成死循环）。
+const shareListMaxPages = 100
+
 // ListShares 列出当前所有活跃的分享链接。
+//
+// `/api/shares` 默认只回一页（`truncated=true` 表示还有更早条目）；旧实现忽略
+// `truncated` ⇒ 分享数超过默认页（200）时 `sclient share list` 静默漏列。这里首请求
+// 保持无参（兼容旧服务端/mock），截断时按 `offset` 继续翻页直至取全。
 func (c *FileClient) ListShares(ctx context.Context) ([]ShareLink, error) {
-	var result struct {
-		Shares []ShareLink `json:"shares"`
+	var all []ShareLink
+	offset := 0
+	for page := range shareListMaxPages {
+		apiPath := "/api/shares"
+		if page > 0 {
+			apiPath = fmt.Sprintf("/api/shares?limit=%d&offset=%d", shareListPageLimit, offset)
+		}
+		var result struct {
+			Shares    []ShareLink `json:"shares"`
+			Truncated bool        `json:"truncated"`
+		}
+		if err := c.doJSON(ctx, "GET", apiPath, nil, &result); err != nil {
+			return nil, fmt.Errorf("获取分享列表失败: %w", err)
+		}
+		if page == 0 && !result.Truncated {
+			return result.Shares, nil
+		}
+		all = append(all, result.Shares...)
+		if !result.Truncated || len(result.Shares) == 0 {
+			return all, nil
+		}
+		offset += len(result.Shares)
 	}
-	if err := c.doJSON(ctx, "GET", "/api/shares", nil, &result); err != nil {
-		return nil, fmt.Errorf("获取分享列表失败: %w", err)
-	}
-	return result.Shares, nil
+	return all, nil
 }
 
 // RevokeShare 撤销指定 token 的分享链接。
