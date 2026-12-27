@@ -976,10 +976,21 @@ func dispatchRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *clien
 // 真机：`download vault:/dir out.bin`（远端其实是目录、没加 -r）只报
 // `下载失败 (状态码: 404): 文件不存在` ⇒ 用户以为路径写错。404 时补一次 Stat 区分。
 func annotateDownloadError(ctx context.Context, svc *client.FileClient, remote string, err error) error {
-	if errors.Is(err, client.ErrNotFound) {
-		if info, serr := svc.Stat(ctx, remote); serr == nil && info != nil && info.IsDir {
-			return fmt.Errorf("%s: 是目录，不能作为单个文件下载；下载整个目录请用 `download -r <远端目录> <本地目录>`", remote)
-		}
+	if errors.Is(err, client.ErrNotFound) && remoteIsDir(ctx, svc, remote) {
+		return fmt.Errorf("%s: 是目录，不能作为单个文件下载；下载整个目录请用 `download -r <远端目录> <本地目录>`", remote)
 	}
 	return fmt.Errorf("%s: %w", remote, err)
+}
+
+// remoteIsDir 判断下载失败的远端路径是否其实是**目录**。
+//
+// 先 `Stat`（普通卷 IsDir 头）；某些卷（secretdata 等）对目录的 `Stat` 也返回 404
+// （真机复验：`download --skip-existing v:/dir` 得 `not found: dir`）⇒ 再用 `List` 探测：
+// 能列出内容即目录（空目录无法区分，退回原始 404 文案）。
+func remoteIsDir(ctx context.Context, svc *client.FileClient, remote string) bool {
+	if info, serr := svc.Stat(ctx, remote); serr == nil && info != nil && info.IsDir {
+		return true
+	}
+	entries, lerr := svc.List(ctx, remote)
+	return lerr == nil && len(entries) > 0
 }

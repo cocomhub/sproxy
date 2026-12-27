@@ -44,3 +44,42 @@ func TestAnnotateDownloadError_DirectoryHint(t *testing.T) {
 		t.Fatalf("应加路径前缀：%v", plain)
 	}
 }
+
+// TestAnnotateDownloadError_DirectoryHintViaList 锁定 Stat 404 卷的兜底路径：
+// secretdata 等卷对目录的 Stat 也返回 404（真机复验）⇒ 再用 List 探测到内容即为目录。
+func TestAnnotateDownloadError_DirectoryHintViaList(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files/stat":
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/files":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"files":[{"name":"a.bin","size":2}]}`))
+		default:
+			http.Error(w, "unexpected: "+r.URL.Path, http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	svc := client.NewFileClient(ts.URL)
+
+	err := annotateDownloadError(context.Background(), svc, "v/dir", fmt.Errorf("下载失败: %w", client.ErrNotFound))
+	if err == nil || !strings.Contains(err.Error(), "是目录") {
+		t.Fatalf("Stat 404 + List 有内容应判为目录：%v", err)
+	}
+	// List 也为空（不存在或空目录）⇒ 保持原始错误。
+	ts2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/files" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"files":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(ts2.Close)
+	svc2 := client.NewFileClient(ts2.URL)
+	err2 := annotateDownloadError(context.Background(), svc2, "v/missing", fmt.Errorf("下载失败: %w", client.ErrNotFound))
+	if err2 == nil || strings.Contains(err2.Error(), "是目录") {
+		t.Fatalf("List 空时不应判为目录：%v", err2)
+	}
+}
