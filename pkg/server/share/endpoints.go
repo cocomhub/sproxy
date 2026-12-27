@@ -262,7 +262,7 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	src, link, ok := s.resolveAccess(w, r, token, r.Method != http.MethodHead)
+	src, link, ok := s.resolveAccess(w, r, token)
 	if !ok {
 		return
 	}
@@ -274,6 +274,9 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	// 派生内容（?transform=thumb&watermark=<seed>）：与 /download 共用同一实现。
 	// 旧实现直接 io.Copy 原文件 ⇒ 文档声称的缩略图/水印在分享面从未生效（实测缺陷 2026-11-25）。
 	if r.URL.Query().Get("transform") != "" {
+		if !s.consumeAccess(w, token, &link) {
+			return
+		}
 		// 分享级响应头（只读/水印/来源策略）在派生响应上同样必须可见，否则客户端无法
 		// 得知该分享带水印（旧实现只在原始流式分支设置）。
 		s.setHeaders(w, link)
@@ -295,7 +298,16 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "文件状态读取失败", http.StatusInternalServerError)
 		return
 	}
-	if s.serveShareRange(w, r, token, src, link, size) {
+	// 先校验 Range，再消费访问额度：416 探测不消耗 max_downloads，也不会删掉 one_time 链接。
+	ranges, hasRange, rangeOK := s.parseShareRange(w, r, link, size)
+	if !rangeOK {
+		return
+	}
+	if !s.consumeAccess(w, token, &link) {
+		return
+	}
+	if hasRange {
+		s.serveShareRanges(w, r, token, src, link, size, ranges)
 		return
 	}
 	f, err := src.OpenRead(r.Context())
@@ -306,6 +318,17 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	s.streamFile(w, r, token, link, f, size)
+}
+
+// consumeAccess 消费一次分享访问（递增计数 / one_time 删除）；失败已回包。
+func (s *Service) consumeAccess(w http.ResponseWriter, token string, link **Link) bool {
+	updated := s.shares().Consume(token)
+	if updated == nil {
+		sendJSON(w, resp{Success: false, Message: "分享链接已被消费"}, http.StatusConflict)
+		return false
+	}
+	*link = updated
+	return true
 }
 
 // shareSourceSize 返回分享源的用户可见长度（本地加密卷为明文长度）。
@@ -324,25 +347,28 @@ func shareSourceSize(src *sourceview.Source) (int64, error) {
 	return size, nil
 }
 
-// serveShareRange 处理分享 GET 的单/多区间 Range；返回 true 表示已写出响应（206/416/500），
-// false 表示无 Range 头，交回全量 200 分支。
-func (s *Service) serveShareRange(w http.ResponseWriter, r *http.Request, token string, src *sourceview.Source, link *Link, size int64) bool {
+// parseShareRange 解析并校验分享 GET 的 Range 头；ok=false 表示已回 416。
+// 只做纯解析/校验，不消费访问额度（调用方校验通过后才 Consume）。
+func (s *Service) parseShareRange(w http.ResponseWriter, r *http.Request, link *Link, size int64) ([]shareByteRange, bool, bool) {
 	if strings.TrimSpace(r.Header.Get("Range")) == "" {
-		return false
+		return nil, false, true
 	}
 	ranges, present, rerr := resolveShareRanges(r.Header.Get("Range"), size)
 	if rerr != nil {
 		s.setHeaders(w, link)
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
 		http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
-		return true
+		return nil, false, false
 	}
-	if !present {
-		return false
-	}
+	return ranges, present, true
+}
+
+// serveShareRanges 写出已校验的单/多区间 Range 响应（206/500）。
+func (s *Service) serveShareRanges(w http.ResponseWriter, r *http.Request, token string,
+	src *sourceview.Source, link *Link, size int64, ranges []shareByteRange) {
 	if len(ranges) > 1 {
 		s.streamMultiRangeFile(w, r, token, link, src, ranges, size)
-		return true
+		return
 	}
 	rng := ranges[0]
 	f, oerr := src.OpenRangeRead(r.Context(), rng.Start, rng.Length)
@@ -351,16 +377,15 @@ func (s *Service) serveShareRange(w http.ResponseWriter, r *http.Request, token 
 			s.logger.Warn("分享 Range 文件打开失败", "token", token, "error", oerr)
 		}
 		http.Error(w, "文件读取失败", http.StatusInternalServerError)
-		return true
+		return
 	}
 	defer f.Close()
 	s.streamRangeFile(w, r, token, link, f, rng, size)
-	return true
 }
 
-// resolveShareAccess 校验分享链接有效性并消费（Peek → 源定位 → 文件存在 → Consume）。
-// 返回源定位（卷感知）与消费后的 link；失败时已回包，ok=false。
-func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token string, consume bool) (*sourceview.Source, *Link, bool) {
+// resolveAccess 校验分享链接与源可用性（Peek → 口令 → 源定位 → 文件存在），不消费额度。
+// 返回源定位（卷感知）与 link；失败时已回包，ok=false。消费由调用方在确认会返回内容前执行。
+func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token string) (*sourceview.Source, *Link, bool) {
 	if s == nil {
 		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
 		return nil, nil, false
@@ -369,6 +394,16 @@ func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token st
 	link := s.shares().Peek(token)
 	if link == nil {
 		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusNotFound)
+		return nil, nil, false
+	}
+	// 只读有效性检查（不消费）：过期 / 额度已满在 Range 校验与 HEAD 之前就拒绝，
+	// 否则 HEAD 会泄漏元数据、非法 Range 会把已用尽链接误报成 416。
+	if !time.Now().Before(link.ExpiresAt) {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusNotFound)
+		return nil, nil, false
+	}
+	if link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads {
+		sendJSON(w, resp{Success: false, Message: "分享链接已被消费"}, http.StatusConflict)
 		return nil, nil, false
 	}
 	// 访问口令（分享密码）：有口令保护时必须提供且正确，**未通过不得消费计数**。
@@ -386,15 +421,6 @@ func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token st
 	if !found || src == nil {
 		// 源文件已不可见（被删/移走/卷被 ACL 收紧）⇒ 410 fail-closed。
 		sendJSON(w, resp{Success: false, Message: "分享文件已不存在"}, http.StatusGone)
-		return nil, nil, false
-	}
-	// Consume：再消费（递增计数、一次性删除）；HEAD 不消费。
-	if !consume {
-		return src, link, true
-	}
-	link = s.shares().Consume(token)
-	if link == nil {
-		sendJSON(w, resp{Success: false, Message: "分享链接已被消费"}, http.StatusConflict)
 		return nil, nil, false
 	}
 	return src, link, true
