@@ -14,8 +14,10 @@ package s3
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestListObjectsV2_RecursiveWithoutDelimiter 无 delimiter ⇒ 递归列出全部键（含子目录）。
@@ -194,5 +196,61 @@ func TestListObjectsV2_EncodingTypeURL(t *testing.T) {
 	body = f.do(http.MethodGet, "/s3/?list-type=2&delimiter=/", nil, true).Body.String()
 	if !strings.Contains(body, "<Key>a%20b.txt</Key>") || strings.Contains(body, "EncodingType") {
 		t.Fatalf("无 encoding-type 时应原样返回且不回显: %q", body)
+	}
+}
+
+// TestListObjectsV1_MarkerPagination 锁定 ListObjects v1（无 list-type）的 marker 翻页：
+// 旧实现忽略 marker 且不回 NextMarker（v1 客户端翻页恒拿到第一页/死循环）。
+func TestListObjectsV1_MarkerPagination(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	for _, key := range []string{"a.txt", "dir/x.bin", "dir/y.bin", "z.txt"} {
+		f.writeUserFile(key, []byte("v-"+key))
+	}
+	v1List := func(target string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		signRequest(req, nil, time.Now(), testS3SKHex())
+		rec := httptest.NewRecorder()
+		f.svc.s3ListObjectsV2(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("v1 GET %s = %d body=%q", target, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	// 第 1 页：delimiter=/ + max-keys=2 ⇒ a.txt + 公共前缀 dir/，截断并给 NextMarker。
+	body1 := v1List("/s3/?delimiter=/&max-keys=2")
+	if !strings.Contains(body1, "<Key>a.txt</Key>") || !strings.Contains(body1, "<Prefix>dir/</Prefix>") {
+		t.Fatalf("第 1 页应含 a.txt 与前缀 dir/: %q", body1)
+	}
+	if strings.Contains(body1, "<Key>z.txt</Key>") {
+		t.Fatalf("第 1 页不应含 z.txt: %q", body1)
+	}
+	if !strings.Contains(body1, "<IsTruncated>true</IsTruncated>") {
+		t.Fatalf("第 1 页应截断: %q", body1)
+	}
+	next := extractXMLTag(t, body1, "NextMarker")
+	if next != "dir/" {
+		t.Fatalf("v1 NextMarker=%q want dir/ body=%q", next, body1)
+	}
+	if !strings.Contains(body1, "<Marker></Marker>") {
+		t.Fatalf("v1 应回空 Marker 字段: %q", body1)
+	}
+	if strings.Contains(body1, "<ContinuationToken>") || strings.Contains(body1, "<NextContinuationToken>") {
+		t.Fatalf("v1 不应混入 v2 continuation token 字段: %q", body1)
+	}
+
+	// 第 2 页：marker=dir/ ⇒ 只剩 z.txt 且不再截断。
+	body2 := v1List("/s3/?delimiter=/&max-keys=2&marker=dir/")
+	if !strings.Contains(body2, "<Key>z.txt</Key>") ||
+		strings.Contains(body2, "<Key>a.txt</Key>") || strings.Contains(body2, "<Prefix>dir/</Prefix>") {
+		t.Fatalf("marker 续页应只含 z.txt: %q", body2)
+	}
+	if !strings.Contains(body2, "<Marker>dir/</Marker>") {
+		t.Fatalf("v1 续页应回显 Marker=dir/: %q", body2)
+	}
+	if !strings.Contains(body2, "<IsTruncated>false</IsTruncated>") {
+		t.Fatalf("第 2 页不应截断: %q", body2)
 	}
 }

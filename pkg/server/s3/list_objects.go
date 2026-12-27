@@ -52,6 +52,10 @@ type listObjectsQuery struct {
 	// EncodingType = "url" 时，响应里的键/前缀必须 URL 编码（否则客户端二次解码会破坏含
 	// `%`/特殊字符的键：我们返回原始 `%20`，客户端解码成空格 ⇒ 键被篡改）。
 	EncodingType string
+	// V1 表示 ListObjects v1（无 list-type=2）：分页用 marker/NextMarker 而非
+	// continuation-token/NextContinuationToken（两者复用同一分页核心）。
+	V1     bool
+	Marker string
 }
 
 // parseListObjectsQuery 解析并归一 query 参数（非法 max-keys 回落默认值，与 AWS 一致）。
@@ -63,6 +67,13 @@ func parseListObjectsQuery(r *http.Request, bucketName string) listObjectsQuery 
 		StartAfter:   r.URL.Query().Get("start-after"),
 		BucketName:   bucketName,
 		EncodingType: r.URL.Query().Get("encoding-type"),
+		V1:           r.URL.Query().Get("list-type") != "2",
+	}
+	if q.V1 {
+		q.Marker = r.URL.Query().Get("marker")
+		if q.Token == "" {
+			q.Token = q.Marker
+		}
 	}
 	q.MaxKeys = s3ListDefaultMaxKeys
 	if raw := r.URL.Query().Get("max-keys"); raw != "" {
@@ -301,14 +312,20 @@ func (s *Service) writeListObjectsResult(w http.ResponseWriter, q listObjectsQue
 	if q.Delimiter != "" {
 		fmt.Fprintf(&b, `<Delimiter>%s</Delimiter>`, enc(q.Delimiter))
 	}
-	if q.Token != "" {
+	if q.V1 {
+		fmt.Fprintf(&b, `<Marker>%s</Marker>`, XMLEscapeText(q.Marker))
+	} else if q.Token != "" {
 		fmt.Fprintf(&b, `<ContinuationToken>%s</ContinuationToken>`, XMLEscapeText(q.Token))
 	}
 	b.WriteString(`<IsTruncated>`)
 	b.WriteString(strconv.FormatBool(page.Truncated))
 	b.WriteString(`</IsTruncated>`)
 	if page.NextToken != "" {
-		fmt.Fprintf(&b, `<NextContinuationToken>%s</NextContinuationToken>`, XMLEscapeText(page.NextToken))
+		if q.V1 {
+			fmt.Fprintf(&b, `<NextMarker>%s</NextMarker>`, XMLEscapeText(page.NextToken))
+		} else {
+			fmt.Fprintf(&b, `<NextContinuationToken>%s</NextContinuationToken>`, XMLEscapeText(page.NextToken))
+		}
 	}
 	for _, e := range page.Contents {
 		fmt.Fprintf(&b, `<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>`,
