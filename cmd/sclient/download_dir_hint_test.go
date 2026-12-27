@@ -7,11 +7,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 )
 
@@ -81,5 +87,42 @@ func TestAnnotateDownloadError_DirectoryHintViaList(t *testing.T) {
 	err2 := annotateDownloadError(context.Background(), svc2, "v/missing", fmt.Errorf("下载失败: %w", client.ErrNotFound))
 	if err2 == nil || strings.Contains(err2.Error(), "是目录") {
 		t.Fatalf("List 空时不应判为目录：%v", err2)
+	}
+}
+
+// TestSkipSingleDownload_SidecarErrorHasRemotePrefix 锁定单文件跳过路径的侧车失败带
+// `<remote>: ` 前缀（与正常下载路径一致，否则用户看不出是哪个文件）。
+func TestSkipSingleDownload_SidecarErrorHasRemotePrefix(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files/stat":
+			w.Header().Set("X-File-Size", "4")
+			w.Header().Set("X-File-Checksum", "x")
+			w.WriteHeader(http.StatusOK)
+		case "/api/files/meta":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.Error(w, "unexpected: "+r.URL.Path, http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	svc := client.NewFileClient(ts.URL)
+
+	dir := t.TempDir()
+	local := filepath.Join(dir, "a.bin")
+	if err := os.WriteFile(local, []byte("abcd"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.Flags().Bool("skip-existing", true, "")
+	cmd.Flags().Bool(flagWithMeta, true, "")
+	done, err := skipSingleDownload(cmd, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, svc, "v/a.bin", local)
+	if !done || err == nil {
+		t.Fatalf("应跳过并报侧车错：done=%v err=%v", done, err)
+	}
+	if !strings.HasPrefix(err.Error(), "v/a.bin: meta 侧车:") {
+		t.Fatalf("错误应带 <remote>: 前缀：%v", err)
 	}
 }

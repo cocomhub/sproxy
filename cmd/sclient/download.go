@@ -226,7 +226,7 @@ func resolveRangeFlags(cmd *cobra.Command) (offset, length int64, enabled bool, 
 // runRangeDownload 执行区间下载：无输出路径时写 stdout（纯字节，不打印附加信息），
 // 有路径时原子写（.tmp → rename），失败清理临时文件。
 func runRangeDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename string, offset, length int64, outputPath string) error {
-	ctx := cmd.Context()
+	ctx := cmdContext(cmd)
 	if outputPath == "" {
 		// `--json` 下 stdout 只能有一个 JSON 文档 ⇒ 与「纯字节到 stdout」互斥，显式拒绝。
 		if useJSONOutput(cmd) {
@@ -874,7 +874,8 @@ func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
 		if merr := writeMetaSidecarForDownloadQuiet(cmd.Context(), svc, remote,
 			resolveDownloadLocal(remote, outputPath)); merr != nil {
-			return true, fmt.Errorf("meta 侧车: %w", merr)
+			// 与正常下载路径一致：错误带 `<remote>: ` 前缀（否则用户看不出是哪个文件）。
+			return true, fmt.Errorf("%s: meta 侧车: %w", remote, merr)
 		}
 	}
 	// **`--json` 契约**：跳过的单文件也必须输出一个 stats 文档（此前 stdout 为 0 字节，
