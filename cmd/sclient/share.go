@@ -96,17 +96,23 @@ func resolveShareCreateFilename(st *state.State, arg string) (string, error) {
 	return st.ResolveRemotePath(arg)
 }
 
-// shareCreateOptions 从 flag 解析分享选项（ttl/max-downloads/one-time）：
-// ttl 非法或非正时回落默认 24h（与旧行为一致）；只追加正 TTL 与显式开启项。
+// shareCreateOptions 从 flag 解析分享选项（ttl/max-downloads/one-time）。
+//
+// 显式非法值必须报错（不能静默回落默认）：`--ttl 7d`/拼写错误/`--ttl 0` 曾悄悄变 24h；
+// `--max-downloads -1` 曾因 `>0` 判断静默变 0（= 不限），与服务端 #2603 拒绝负数不一致。
 func shareCreateOptions(cmd *cobra.Command) ([]client.ShareOption, error) {
-	ttlStr, _ := cmd.Flags().GetString("ttl")
 	ttl := 24 * time.Hour
-	if ttlStr != "" {
-		if d, parseErr := time.ParseDuration(ttlStr); parseErr == nil && d > 0 {
-			ttl = d
+	if ttlStr, _ := cmd.Flags().GetString("ttl"); ttlStr != "" {
+		d, parseErr := time.ParseDuration(ttlStr)
+		if parseErr != nil || d <= 0 {
+			return nil, fmt.Errorf("无效的 --ttl %q（支持 Go duration：1h / 24h / 168h；不支持 d 天）", ttlStr)
 		}
+		ttl = d
 	}
 	maxDownloads, _ := cmd.Flags().GetInt("max-downloads")
+	if maxDownloads < 0 {
+		return nil, fmt.Errorf("--max-downloads 不能为负数（收到 %d；0 = 不限）", maxDownloads)
+	}
 	oneTime, _ := cmd.Flags().GetBool("one-time")
 
 	var shareOpts []client.ShareOption
