@@ -33,6 +33,8 @@ type ConfigMigrationReport struct {
 	Changes     []string `json:"changes"`
 	Warnings    []string `json:"warnings,omitempty"`
 	Blockers    []string `json:"blockers,omitempty"`
+	// Error 仅 CLI JSON 错误输出时填充（迁移失败原因；正常报告为空）。
+	Error string `json:"error,omitempty"`
 }
 
 // rawConfigMigration 是单版本原始 YAML 迁移步骤（from → from+1）。

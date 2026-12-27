@@ -5,10 +5,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/config"
 )
 
 func TestConfigMigrate_CheckDoesNotWriteAndInPlaceBacksUp(t *testing.T) {
@@ -85,5 +88,25 @@ func TestConfigMigrate_JSONReport(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"from_version":1`) || !strings.Contains(out.String(), `"to_version":1`) {
 		t.Fatalf("JSON 报告不完整: %s", out.String())
+	}
+}
+
+func TestConfigMigrate_JSONErrorReport(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sproxy.yaml")
+	if err := os.WriteFile(path, []byte("storage_root: ./data\nunknown_future_field: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runConfigMigrate(path, configMigrateOptions{JSON: true}, &out)
+	if err == nil {
+		t.Fatal("未知字段应报错")
+	}
+	var got config.ConfigMigrationReport
+	if jerr := json.Unmarshal(out.Bytes(), &got); jerr != nil {
+		t.Fatalf("JSON 错误报告应可解析: %v body=%q", jerr, out.String())
+	}
+	if got.Error == "" {
+		t.Fatalf("JSON 错误报告缺少 error 字段: %s", out.String())
 	}
 }

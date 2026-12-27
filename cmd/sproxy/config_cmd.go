@@ -62,11 +62,13 @@ func runConfigMigrate(configPath string, opts configMigrateOptions, out io.Write
 	}
 	migrated, report, err := config.MigrateRawYAML(raw, config.MigrateOptions{KeepUnknown: opts.KeepUnknown})
 	if err != nil {
+		emitConfigMigrateError(out, opts.JSON, report, err)
 		return err
 	}
 	if len(report.Blockers) > 0 {
-		_ = emitConfigMigrateReport(out, opts.JSON, report, nil)
-		return fmt.Errorf("配置迁移存在需要人工/数据迁移处理的阻断项: %s", strings.Join(report.Blockers, "; "))
+		berr := fmt.Errorf("配置迁移存在需要人工/数据迁移处理的阻断项: %s", strings.Join(report.Blockers, "; "))
+		emitConfigMigrateError(out, opts.JSON, report, berr)
+		return berr
 	}
 	if opts.Check {
 		return emitConfigMigrateReport(out, opts.JSON, report, []string{"检查通过（未写入文件）"})
@@ -116,6 +118,14 @@ func backupAndWriteConfig(target string, migrated []byte) (string, error) {
 		return "", fmt.Errorf("写入迁移后配置 %q 失败: %w", target, werr)
 	}
 	return backupPath, nil
+}
+
+func emitConfigMigrateError(out io.Writer, jsonOut bool, report config.ConfigMigrationReport, cause error) {
+	if !jsonOut || cause == nil {
+		return
+	}
+	report.Error = cause.Error()
+	_ = json.NewEncoder(out).Encode(report)
 }
 
 func emitConfigMigrateReport(out io.Writer, jsonOut bool, report config.ConfigMigrationReport, lines []string) error {
