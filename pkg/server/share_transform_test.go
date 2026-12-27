@@ -120,3 +120,41 @@ func TestShareAccess_TransformThumbnail(t *testing.T) {
 	}
 	_, _ = io.Copy(io.Discard, rec3.Body)
 }
+
+// TestShare_ExternalTransformUnsupported_DoesNotConsumeQuota 锁定：外部卷分享的派生请求
+// 不支持（501）时不得先消耗 max_downloads / one_time 额度；否则一次 501 探测就烧掉额度，
+// 随后正常下载失败（旧实现先 consume 再判断 downloadPath）。
+func TestShare_ExternalTransformUnsupported_DoesNotConsumeQuota(t *testing.T) {
+	t.Parallel()
+	h, be := newShareExternalVolumeHandlers(t)
+	plain := []byte("external-share-transform-quota-plain")
+	putVaultFile(t, be, "anonymous", "docs/tr.bin", plain)
+	code, out := createShareReq(t, h, "anonymous",
+		`{"filename":"docs/tr.bin","volume":"vault","ttl":"1h","max_downloads":1}`)
+	if code != http.StatusOK {
+		t.Fatalf("创建分享 = %d %v", code, out)
+	}
+	token, _ := out["token"].(string)
+	if token == "" {
+		t.Fatalf("缺 token: %v", out)
+	}
+
+	// 外部卷不支持 transform ⇒ 501，不得消费额度。
+	req := httptest.NewRequest(http.MethodGet, "/s/"+token+"?transform=thumb", nil)
+	req.SetPathValue("token", token)
+	rec := httptest.NewRecorder()
+	h.shareSvc.HandleAccess(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("外部卷 transform 应 501, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 随后正常下载必须仍成功并拿到明文（旧实现已被 501 消耗 → 409）。
+	sc, got := accessShareReq(t, h, token)
+	if sc != http.StatusOK || !bytes.Equal(got, plain) {
+		t.Fatalf("501 后正常下载应成功: status=%d body=%q", sc, got)
+	}
+	// 额度用尽后再次访问拒绝。
+	if sc2, _ := accessShareReq(t, h, token); sc2 == http.StatusOK {
+		t.Fatalf("额度已用尽仍允许访问: status=%d", sc2)
+	}
+}

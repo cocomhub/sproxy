@@ -279,17 +279,7 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	// 派生内容（?transform=thumb&watermark=<seed>）：与 /download 共用同一实现。
 	// 旧实现直接 io.Copy 原文件 ⇒ 文档声称的缩略图/水印在分享面从未生效（实测缺陷 2026-11-25）。
 	if r.URL.Query().Get("transform") != "" {
-		if !s.consumeAccess(w, token, &link) {
-			return
-		}
-		// 分享级响应头（只读/水印/来源策略）在派生响应上同样必须可见，否则客户端无法
-		// 得知该分享带水印（旧实现只在原始流式分支设置）。
-		s.setHeaders(w, link)
-		if dp, dpOK := s.downloadPath(src, link, r); dpOK && s.fileService.ServeTransform(w, r, dp) {
-			return
-		}
-		// 外部卷/无租户根：派生只支持本地卷 → 明确 501（不得静默回原文件）。
-		sendJSON(w, resp{Success: false, Message: "分享派生内容仅支持本地卷文件"}, http.StatusNotImplemented)
+		s.serveShareTransform(w, r, token, src, link)
 		return
 	}
 
@@ -326,6 +316,27 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	s.streamFile(w, r, token, link, f, size)
+}
+
+// serveShareTransform 处理分享派生内容请求（?transform=...）：先判断派生能力再消费额度
+// （外部卷/无租户根 ⇒ 501 且不烧 max_downloads/one_time）。
+func (s *Service) serveShareTransform(w http.ResponseWriter, r *http.Request, token string, src *sourceview.Source, link *Link) {
+	dp, dpOK := s.downloadPath(src, link, r)
+	if !dpOK {
+		sendJSON(w, resp{Success: false, Message: "分享派生内容仅支持本地卷文件"}, http.StatusNotImplemented)
+		return
+	}
+	if !s.consumeAccess(w, token, &link) {
+		return
+	}
+	// 分享级响应头（只读/水印/来源策略）在派生响应上同样必须可见，否则客户端无法
+	// 得知该分享带水印（旧实现只在原始流式分支设置）。
+	s.setHeaders(w, link)
+	if s.fileService.ServeTransform(w, r, dp) {
+		return
+	}
+	// 派生管线未写出响应时明确 501（不得静默回原文件）。
+	sendJSON(w, resp{Success: false, Message: "分享派生内容仅支持本地卷文件"}, http.StatusNotImplemented)
 }
 
 // consumeAccess 消费一次分享访问（递增计数 / one_time 删除）；失败已回包。
