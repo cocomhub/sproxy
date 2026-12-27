@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -317,10 +318,10 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	// **唯一的路径前缀层**（与 upload 同构）：`sclient: <remote>: 下载失败 (状态码: 404): …`
 	if resolveChunkedMode(cmd, svc, filename) {
 		if derr := runChunkedDownload(cmd, ios, svc, filename, localPath, dec); derr != nil {
-			return fmt.Errorf("%s: %w", filename, derr)
+			return annotateDownloadError(cmdContext(cmd), svc, filename, derr)
 		}
 	} else if derr := runPlainDownload(cmd, ios, svc, filename, localPath, dec); derr != nil {
-		return fmt.Errorf("%s: %w", filename, derr)
+		return annotateDownloadError(cmdContext(cmd), svc, filename, derr)
 	}
 
 	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", localPath)
@@ -968,4 +969,17 @@ func dispatchRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *clien
 	}
 	jobs, _ := cmd.Flags().GetInt("jobs")
 	return runRecursiveDownload(cmd, ios, svc, filename, outputPath, jobs, dec)
+}
+
+// annotateDownloadError 给单文件下载错误补「远端是目录」提示并加路径前缀。
+//
+// 真机：`download vault:/dir out.bin`（远端其实是目录、没加 -r）只报
+// `下载失败 (状态码: 404): 文件不存在` ⇒ 用户以为路径写错。404 时补一次 Stat 区分。
+func annotateDownloadError(ctx context.Context, svc *client.FileClient, remote string, err error) error {
+	if errors.Is(err, client.ErrNotFound) {
+		if info, serr := svc.Stat(ctx, remote); serr == nil && info != nil && info.IsDir {
+			return fmt.Errorf("%s: 是目录，不能作为单个文件下载；下载整个目录请用 `download -r <远端目录> <本地目录>`", remote)
+		}
+	}
+	return fmt.Errorf("%s: %w", remote, err)
 }
