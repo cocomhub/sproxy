@@ -3591,7 +3591,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 | `GET` 空对象 + 任意 `Range` | **`416`** + `Content-Range: bytes */0`（0 字节对象没有可满足区间） |
 | 读校验失败 | 连接中断（`http.ErrAbortHandler`）—— 避免 `200` + 静默截断对象 |
 | `HEAD` 对象 | `200` + `Content-Length` + **`Last-Modified`** + `Accept-Ranges: bytes` + `ETag`（仅当写过 sidecar `s3_etag`） |
-| 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变（按对象 Last-Modified 判定）⇒ **`304`**（无 body）；`If-Match` 不匹配/无可信 ETag ⇒ **`412`**；`If-Unmodified-Since` 显示对象已修改 ⇒ **`412`**（`If-Match` 存在时按 RFC 忽略该时间条件；非法日期头忽略） |
+| 条件请求（GET/HEAD） | `If-None-Match` 命中（`*` 匹配任意存在对象，不依赖 ETag 已存；GET/HEAD 同语义）或 `If-Modified-Since` 未变（按对象 Last-Modified 判定）⇒ **`304`**（无 body）；`If-Match` 不匹配/无可信 ETag ⇒ **`412`**；`If-Unmodified-Since` 显示对象已修改 ⇒ **`412`**（`If-Match` 存在时按 RFC 忽略该时间条件；非法日期头忽略） |
 | 条件写（PUT，含 CopyObject） | `If-None-Match: *` ⇒ **仅当对象不存在时创建**（已存在 ⇒ **412**，不覆盖）；`If-Match: "<etag>"` 不匹配/不可知 ⇒ **412** |
 | 条件删除（DELETE） | `If-Match: "<etag>"` 不匹配 ⇒ **412**（不静默删掉别人刚写的新版本） |
 | 请求体摘要（PUT / UploadPart / DeleteObjects） | 携带 `Content-MD5` 时写/删前校验：非 base64/长度非 16 字节 ⇒ **400**（`Content-MD5 非法`）；摘要不匹配 ⇒ **400**（`Content-MD5 不一致`），不落盘/不覆盖/不删除；未携带头则跳过（兼容既有客户端） |

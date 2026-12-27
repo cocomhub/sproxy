@@ -536,12 +536,12 @@ func ifUnmodifiedSinceFailed(r *http.Request, modtime time.Time) bool {
 // notModified 判断条件请求是否应回 304（`If-None-Match` 优先于 `If-Modified-Since`，同 RFC 7232）。
 func notModified(r *http.Request, etag string, modtime time.Time) bool {
 	if inm := r.Header.Get("If-None-Match"); inm != "" {
-		if etag == "" {
-			return false
-		}
 		for cand := range strings.SplitSeq(inm, ",") {
 			tok := strings.TrimSpace(cand)
-			if tok == "*" || NormalizeETag(tok) == NormalizeETag(etag) {
+			if tok == "*" {
+				return true // 通配符匹配任意存在的表示（不依赖 ETag 已知，与 ServeContent 的 GET 一致）
+			}
+			if etag != "" && NormalizeETag(tok) == NormalizeETag(etag) {
 				return true
 			}
 		}
