@@ -111,7 +111,8 @@ func (s *Service) s3InitiateMultipart(w http.ResponseWriter, r *http.Request, ke
 		return
 	}
 	w.Header().Set(headerContentType, "application/xml")
-	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>default</Bucket><Key>%s</Key><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, XMLEscapeText(key), uploadID)
+	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><UploadId>%s</UploadId></InitiateMultipartUploadResult>`,
+		XMLEscapeText(bucketNameOf(r)), XMLEscapeText(key), uploadID)
 }
 
 // readPartBody 有界读取 part 请求体（超限 413 / 读失败 400），返回 ok=false 表示已回包。
@@ -486,12 +487,15 @@ func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, ke
 	// 「到达即建」meta（与单次 s3 PUT/上传一致）；失败 Warn 兜底不阻断成功响应。
 	// `s3_etag` 一并落盘（带引号的 HTTP 形态）：否则 HEAD 只能现算 md5（读全对象）或给不出
 	// ETag，与本次响应矛盾。XML body 里的 ETag 按 S3 惯例**不带**引号。
-	if mErr := s.d.Meta.WriteMeta(r.Context(), plan.owner, plan.root, plan.rel, map[string]any{MetaETagKey: `"` + compositeETag + `"`}); mErr != nil {
-		s.d.Logger.Warn("s3 multipart 写后 meta 落盘失败（读侧将不校验）", "key", key, "error", mErr)
+	if s.d.Meta != nil {
+		if mErr := s.d.Meta.WriteMeta(r.Context(), plan.owner, plan.root, plan.rel, map[string]any{MetaETagKey: `"` + compositeETag + `"`}); mErr != nil {
+			s.d.Logger.Warn("s3 multipart 写后 meta 落盘失败（读侧将不校验）", "key", key, "error", mErr)
+		}
 	}
-	// 响应：Key（XML 转义防注入）+ 复合 ETag（S3 分块标准形态；哈希已在循环内）。
+	// 响应：Bucket/Key（XML 转义防注入）+ 复合 ETag（S3 分块标准形态；哈希已在循环内）。
 	w.Header().Set(headerContentType, "application/xml")
-	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><Key>%s</Key><ETag>%s</ETag></CompleteMultipartUploadResult>`, XMLEscapeText(key), compositeETag)
+	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><ETag>%s</ETag></CompleteMultipartUploadResult>`,
+		XMLEscapeText(bucketNameOf(r)), XMLEscapeText(key), compositeETag)
 }
 
 // MultipartOrphanTTL 是孤儿分块会话的存活上限（秒）：超过则视为客户端已放弃——
