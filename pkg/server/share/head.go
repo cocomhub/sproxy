@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/server/sourceview"
@@ -18,17 +19,20 @@ import (
 
 // serveShareHead 返回分享资源的 HEAD 头信息（不读取内容、不消耗访问计数）。
 // 支持单区间 Range 的 206/416 头与多区间 multipart Content-Type 头。
-func (s *Service) serveShareHead(w http.ResponseWriter, r *http.Request, src *sourceview.Source, link *Link) {
+func (s *Service) serveShareHead(w http.ResponseWriter, r *http.Request, src *sourceview.Source, link *Link, modtime time.Time) {
 	size, err := shareSourceSize(src)
 	if err != nil {
 		http.Error(w, "文件状态读取失败", http.StatusInternalServerError)
 		return
 	}
 	s.setHeaders(w, link)
+	if !modtime.IsZero() {
+		w.Header().Set("Last-Modified", modtime.UTC().Format(http.TimeFormat))
+	}
 	w.Header().Set(httpx.HeaderContentType, "application/octet-stream")
 	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
 	w.Header().Set("Accept-Ranges", "bytes")
-	if strings.TrimSpace(r.Header.Get("Range")) != "" {
+	if strings.TrimSpace(r.Header.Get("Range")) != "" && shareIfRangeAllowsRange(r, modtime) {
 		ranges, present, rerr := resolveShareRanges(r.Header.Get("Range"), size)
 		if rerr != nil {
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))

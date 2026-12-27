@@ -270,8 +270,9 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	modtime := setShareModTimeHeader(w, r.Context(), src)
 	if r.Method == http.MethodHead {
-		s.serveShareHead(w, r, src, link)
+		s.serveShareHead(w, r, src, link, modtime)
 		return
 	}
 
@@ -302,8 +303,11 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "文件状态读取失败", http.StatusInternalServerError)
 		return
 	}
+	// If-Range 校验器不匹配（旧日期/未知 ETag/文件无时间）⇒ 忽略 Range 回 200 全量，
+	// 不能仍回 206 分段（断点续传会拼错内容）。
+	allowRange := shareIfRangeAllowsRange(r, modtime)
 	// 先校验 Range，再消费访问额度：416 探测不消耗 max_downloads，也不会删掉 one_time 链接。
-	ranges, hasRange, rangeOK := s.parseShareRange(w, r, link, size)
+	ranges, hasRange, rangeOK := s.parseShareRange(w, r, link, size, allowRange)
 	if !rangeOK {
 		return
 	}
@@ -351,9 +355,58 @@ func shareSourceSize(src *sourceview.Source) (int64, error) {
 	return size, nil
 }
 
+// setShareModTimeHeader 计算源文件 mtime 并写入 Last-Modified（未知不写），返回该时间。
+func setShareModTimeHeader(w http.ResponseWriter, ctx context.Context, src *sourceview.Source) time.Time {
+	modtime := shareSourceModTime(ctx, src)
+	if !modtime.IsZero() {
+		w.Header().Set("Last-Modified", modtime.UTC().Format(http.TimeFormat))
+	}
+	return modtime
+}
+
+// shareSourceModTime 返回分享源文件的最后修改时间（本地 Stat / 外部 FS.Stat；未知为零值）。
+func shareSourceModTime(ctx context.Context, src *sourceview.Source) time.Time {
+	if src == nil {
+		return time.Time{}
+	}
+	if src.Local != nil {
+		if fi, err := src.Local.Stat(src.Rel); err == nil && fi != nil {
+			return fi.ModTime()
+		}
+	}
+	if src.FS != nil {
+		if e, err := src.FS.Stat(ctx, src.Key); err == nil && e != nil && e.MTime != 0 {
+			return time.Unix(0, e.MTime)
+		}
+	}
+	return time.Time{}
+}
+
+// shareIfRangeAllowsRange 判断 If-Range（RFC 7233 §3.2）：无头 ⇒ 允许 Range；
+// 日期校验器要求资源最后修改时间不晚于给定时间（秒粒度）；未知校验器/ETag（本面无 ETag）
+// 或时间不可解析 ⇒ 不匹配，调用方应忽略 Range 回 200 全量。
+func shareIfRangeAllowsRange(r *http.Request, modtime time.Time) bool {
+	ir := strings.TrimSpace(r.Header.Get("If-Range"))
+	if ir == "" {
+		return true
+	}
+	if modtime.IsZero() {
+		return false
+	}
+	t, err := http.ParseTime(ir)
+	if err != nil {
+		return false
+	}
+	return !modtime.Truncate(time.Second).After(t)
+}
+
 // parseShareRange 解析并校验分享 GET 的 Range 头；ok=false 表示已回 416。
+// allowRange=false（If-Range 不匹配）⇒ 忽略 Range（present=false 回全量 200）。
 // 只做纯解析/校验，不消费访问额度（调用方校验通过后才 Consume）。
-func (s *Service) parseShareRange(w http.ResponseWriter, r *http.Request, link *Link, size int64) ([]shareByteRange, bool, bool) {
+func (s *Service) parseShareRange(w http.ResponseWriter, r *http.Request, link *Link, size int64, allowRange bool) ([]shareByteRange, bool, bool) {
+	if !allowRange {
+		return nil, false, true
+	}
 	if strings.TrimSpace(r.Header.Get("Range")) == "" {
 		return nil, false, true
 	}
