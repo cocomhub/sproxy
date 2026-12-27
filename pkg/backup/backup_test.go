@@ -390,6 +390,49 @@ func TestBackup_IncrementalSkipsSame(t *testing.T) {
 	}
 }
 
+// TestBackup_IncrementalVerifiesTargetBeforeSkip 增量命中 manifest 时仍须确认目标仍存在
+// 且 size 未变；目标被删/截断后若只信 manifest 会永久跳过（备份看似成功但数据缺失）。
+func TestBackup_IncrementalVerifiesTargetBeforeSkip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	src, dst := newMemFS(), newMemFS()
+	src.setFile("a.txt", "hello", 100)
+	if rep, err := Run(ctx, src, dst, Options{}); err != nil || rep.Files != 1 {
+		t.Fatalf("首次备份应写入: rep=%+v err=%v", rep, err)
+	}
+
+	// 目标被删除 ⇒ 必须重新传输（旧实现仅信 manifest ⇒ Skipped=1 Files=0）。
+	dst.mu.Lock()
+	delete(dst.files, "a.txt")
+	dst.mu.Unlock()
+	rep, err := Run(ctx, src, dst, Options{})
+	if err != nil {
+		t.Fatalf("Run after delete: %v", err)
+	}
+	if rep.Files != 1 || rep.Skipped != 0 {
+		t.Fatalf("目标缺失应重新传输: %+v", rep)
+	}
+
+	// 目标被截断（size 不符）⇒ 必须重新传输。
+	dst.setFile("a.txt", "he", 100)
+	rep, err = Run(ctx, src, dst, Options{})
+	if err != nil {
+		t.Fatalf("Run after truncate: %v", err)
+	}
+	if rep.Files != 1 || rep.Skipped != 0 {
+		t.Fatalf("目标 size 不符应重新传输: %+v", rep)
+	}
+
+	// 目标完整 ⇒ 正常跳过。
+	rep, err = Run(ctx, src, dst, Options{})
+	if err != nil {
+		t.Fatalf("Run stable: %v", err)
+	}
+	if rep.Files != 0 || rep.Skipped != 1 {
+		t.Fatalf("目标完整应命中跳过: %+v", rep)
+	}
+}
+
 func TestBackup_MTimeChangeTriggersTransfer(t *testing.T) {
 	t.Parallel()
 	src := newMemFS()
