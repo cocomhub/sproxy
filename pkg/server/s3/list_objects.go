@@ -56,6 +56,8 @@ type listObjectsQuery struct {
 	// continuation-token/NextContinuationToken（两者复用同一分页核心）。
 	V1     bool
 	Marker string
+	// MaxScan 是本次扫描条目上限（默认 s3ListMaxScan；单测可注入小值验证游标推进）。
+	MaxScan int
 }
 
 // parseListObjectsQuery 解析并归一 query 参数（非法 max-keys 回落默认值，与 AWS 一致）。
@@ -84,6 +86,9 @@ func parseListObjectsQuery(r *http.Request, bucketName string) listObjectsQuery 
 	if q.MaxKeys > s3ListDefaultMaxKeys {
 		q.MaxKeys = s3ListDefaultMaxKeys
 	}
+	if q.MaxScan <= 0 {
+		q.MaxScan = s3ListMaxScan
+	}
 	return q
 }
 
@@ -107,7 +112,7 @@ type listObjectsPage struct {
 //
 // 用 `syncpkg.WalkEntries`（能力包唯一实现）而不是手写 walk：内部目录（`.__*`）跳过、
 // 符号链接不跟随等语义都由它统一处理。
-func (s *Service) gatherObjects(ctx context.Context, root *storage.Root, tnt *storage.Tenant) ([]listEntry, bool, error) {
+func (s *Service) gatherObjects(ctx context.Context, root *storage.Root, tnt *storage.Tenant, q listObjectsQuery) ([]listEntry, bool, error) {
 	fs := syncpkg.NewPrefixFS(rootfs.New(root), tnt.UserRoot()+"/")
 	// 桶根必须是目录：`user` 位置被普通文件占据时 `WalkEntries` 会把它当**单个文件**返回
 	// （不报错），结果是「列表返回一个假键」。这里显式判目录，保持 500 列目录失败语义。
@@ -122,16 +127,22 @@ func (s *Service) gatherObjects(ctx context.Context, root *storage.Root, tnt *st
 	if err != nil {
 		return nil, false, err
 	}
-	out := make([]listEntry, 0, len(entries))
+	// 先按键排序，保证「扫描上限 + 游标」截断按字典序推进（否则 Walk 顺序不确定
+	// 会让续页漏/重键）。游标之前的键在截断计数前跳过，使大桶能跨 200k 继续往后翻。
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	limit := q.MaxScan
+	if limit <= 0 {
+		limit = s3ListMaxScan
+	}
+	out := make([]listEntry, 0, min(len(entries), limit))
 	for _, e := range entries {
-		if e.IsDir || e.IsSymlink {
+		if e.IsDir || e.IsSymlink || e.Path == "" {
 			continue
 		}
-		if e.Path == "" {
+		if !listKeyPassesCursor(e.Path, q) {
 			continue
 		}
-		capped := len(out) >= s3ListMaxScan
-		if capped {
+		if len(out) >= limit {
 			return out, true, nil
 		}
 		out = append(out, listEntry{
@@ -143,6 +154,26 @@ func (s *Service) gatherObjects(ctx context.Context, root *storage.Root, tnt *st
 	return out, false, nil
 }
 
+// listKeyPassesCursor 判断原始键在本次列举游标之后（prefix/start-after/continuation-token
+// 或 v1 marker）。delimiter 启用时游标比较的是「聚合后的项键」（公共前缀或原键），
+// 与 buildListPage 的项排序同一口径，避免把公共前缀下的后续原始键误判为已跳过。
+func listKeyPassesCursor(key string, q listObjectsQuery) bool {
+	if q.Prefix != "" && !strings.HasPrefix(key, q.Prefix) {
+		return false
+	}
+	if q.StartAfter != "" && key <= q.StartAfter {
+		return false
+	}
+	if q.Token == "" {
+		return true
+	}
+	itemKey := key
+	if cp, ok := commonPrefixOf(key, q.Prefix, q.Delimiter); ok {
+		itemKey = cp
+	}
+	return itemKey > q.Token
+}
+
 // listItem 是「键」或「公共前缀」二选一的展示单元。
 type listItem struct {
 	key      string
@@ -151,10 +182,12 @@ type listItem struct {
 }
 
 // buildListPage 把候选键按 prefix/delimiter/分页规则切成**一页**结果（纯函数，无 I/O）。
-func buildListPage(keys []listEntry, q listObjectsQuery) listObjectsPage {
+// scanCapped 表示底层扫描在达到上限时还有更多候选（本页返回完后仍须 IsTruncated=true +
+// NextToken，否则超过扫描上限的对象会被静默漏掉）。
+func buildListPage(keys []listEntry, q listObjectsQuery, scanCapped bool) listObjectsPage {
 	items := collapseDelimiter(sortAndFilter(keys, q), q)
 	start, end := paginateWindow(items, q)
-	page := listObjectsPage{Truncated: end < len(items)}
+	page := listObjectsPage{Truncated: end < len(items) || scanCapped}
 	for _, it := range items[start:end] {
 		if it.isPrefix {
 			page.Prefixes = append(page.Prefixes, it.key)
@@ -236,14 +269,23 @@ func (s *Service) s3ListObjectsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := parseListObjectsQuery(r, bucketNameOf(r))
-	objects, capped, err := s.gatherObjects(r.Context(), tnt.Root(), tnt)
+	page, err := s.listObjectsPage(r.Context(), tnt, q)
 	if err != nil {
 		http.Error(w, "s3: 列目录失败", http.StatusInternalServerError)
 		return
 	}
-	page := buildListPage(objects, q)
-	page.ScanCapped = capped
 	s.writeListObjectsResult(w, q, page)
+}
+
+// listObjectsPage 执行一次 ListObjects 的扫描 + 分页（抽离便于单测扫描上限/游标推进）。
+func (s *Service) listObjectsPage(ctx context.Context, tnt *storage.Tenant, q listObjectsQuery) (listObjectsPage, error) {
+	objects, capped, err := s.gatherObjects(ctx, tnt.Root(), tnt, q)
+	if err != nil {
+		return listObjectsPage{}, err
+	}
+	page := buildListPage(objects, q, capped)
+	page.ScanCapped = capped
+	return page, nil
 }
 
 // keyEncoder 返回键渲染函数：`encoding-type=url` ⇒ S3 口径的 URL 编码（RFC 3986：保留
