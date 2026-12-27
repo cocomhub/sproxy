@@ -723,6 +723,12 @@ func validateDownloadArgs(cmd *cobra.Command, args []string) error {
 	if len(args) > 2 {
 		return fmt.Errorf("一次只能下载一个文件（含 output 最多 2 个参数，收到 %d 个）；批量下载请用 `sclient download <远端目录> <本地目录> -r`", len(args))
 	}
+	// 同时给位置参数 <output> 与 `--output`/`-o`：旧行为是 flag 胜出、位置参数被**静默忽略**
+	// （用户以为写了两处更保险，其实第二处被丢弃）⇒ 显式拒绝。
+	if len(args) == 2 && flagString(cmd, "output") != "" {
+		return fmt.Errorf("同时给了位置参数 <output> 与 --output（%s）：请只用一种指定本地落点",
+			flagString(cmd, "output"))
+	}
 	// **顺序写反**（2026-12-11）：`download ./local vaultlocal:/x` ⇒ 第 1 个参数被当远端路径
 	// ⇒ 服务端 404，用户以为是远端文件不存在。
 	if len(args) == 2 {
