@@ -3514,7 +3514,9 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     注意：`/s3/<已装配卷名>` 单段路径被识别为**桶级请求**（不是默认桶里的对象键）——
     卷名优先于同名对象键（与多段路径的 `bucket/key` 语义一致）。
   - `HEAD /s3/` / `HEAD /s3/<bucket>`：桶存在性（`200`）。
-  - `GET /s3/<bucket>`（无 `list-type`，即 ListObjects v1）：列该桶对象（复用 v2 渲染）。
+  - `GET /s3/<bucket>`（无 `list-type`，即 ListObjects v1）：列该桶对象（复用 v2 渲染）；
+    v1 分页用 `marker` ⇒ 响应回 `<Marker>` / 截断时 `<NextMarker>`（v2 用 `continuation-token` /
+    `<NextContinuationToken>`，两套字段不混用）。
   - `PUT` / `DELETE /s3/<bucket>`：**`501`** —— 不支持 CreateBucket / DeleteBucket
     （桶 = 已装配卷，生命周期由卷管理负责）。其它桶级方法 ⇒ `405`。
   - `GET /s3/?list-type=2[&prefix=][&delimiter=][&max-keys=][&continuation-token=][&start-after=]`：
