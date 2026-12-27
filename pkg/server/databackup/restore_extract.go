@@ -97,6 +97,9 @@ func (v *restoreExtractVerifier) handleHeader(tr io.Reader, hdr *tar.Header) err
 	if v.headerSeen {
 		return errors.New("databackup: 重复 header.json")
 	}
+	if hdr.Typeflag != tar.TypeReg {
+		return errors.New("databackup: header.json 必须为普通文件")
+	}
 	data, err := readLimitedPayload(tr, hdr.Size, "header.json")
 	if err != nil {
 		return err
@@ -119,6 +122,9 @@ func (v *restoreExtractVerifier) handleManifest(tr io.Reader, hdr *tar.Header) e
 	if v.manifestSeen {
 		return errors.New("databackup: 重复 manifest.json")
 	}
+	if hdr.Typeflag != tar.TypeReg {
+		return errors.New("databackup: manifest.json 必须为普通文件")
+	}
 	if _, err := readLimitedPayload(tr, hdr.Size, "manifest.json"); err != nil {
 		return err
 	}
@@ -129,6 +135,9 @@ func (v *restoreExtractVerifier) handleManifest(tr io.Reader, hdr *tar.Header) e
 func (v *restoreExtractVerifier) handleConfig(tr io.Reader, hdr *tar.Header) ([]byte, bool, error) {
 	if v.configSeen {
 		return nil, false, errors.New("databackup: 重复 config 条目")
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return nil, false, errors.New("databackup: config 条目必须为普通文件")
 	}
 	if v.manifest.Config == nil {
 		return nil, false, errors.New("databackup: 归档配置条目不在 manifest 中")

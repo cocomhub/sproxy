@@ -175,32 +175,59 @@ func validateRestoreLayoutVersions(manifest Manifest) error {
 	return nil
 }
 
+func validateTargetMapKeys(manifest Manifest, targetMap map[string]string) error {
+	known := make(map[string]struct{}, len(manifest.Roots))
+	for _, r := range manifest.Roots {
+		known[r.ID] = struct{}{}
+	}
+	for id := range targetMap {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("databackup: --target-map 的 root ID 不能为空")
+		}
+		if _, ok := known[id]; !ok {
+			return fmt.Errorf("databackup: --target-map 引用未知 root ID %q", id)
+		}
+	}
+	return nil
+}
+
 func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]string, error) {
+	if err := validateTargetMapKeys(manifest, opts.TargetMap); err != nil {
+		return nil, err
+	}
 	targets := map[string]string{}
 	var seen []string
 	for _, r := range manifest.Roots {
 		if r.CoveredBy != "" || !r.Exists {
 			continue
 		}
-		raw := strings.TrimSpace(opts.TargetMap[r.ID])
-		if raw == "" {
-			return nil, fmt.Errorf("databackup: 缺少物理 root %q 的目标路径（--target-map %s=<path>）", r.ID, r.ID)
-		}
-		if !filepath.IsAbs(raw) {
-			return nil, fmt.Errorf("databackup: root %q 的目标路径必须为绝对路径: %q", r.ID, raw)
-		}
-		target := canonicalRootPath(raw)
-		if err := validateRestoreTarget(r.ID, target, opts.Force); err != nil {
+		target, err := resolveOnePhysicalTarget(r, opts, targets, seen)
+		if err != nil {
 			return nil, err
-		}
-		for _, prior := range seen {
-			if pathOverlaps(target, targets[prior]) {
-				return nil, fmt.Errorf("databackup: 目标路径冲突/重叠: %s=%s 与 %s=%s", r.ID, target, prior, targets[prior])
-			}
 		}
 		targets[r.ID], seen = target, append(seen, r.ID)
 	}
 	return targets, nil
+}
+
+func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targets map[string]string, seen []string) (string, error) {
+	raw := strings.TrimSpace(opts.TargetMap[r.ID])
+	if raw == "" {
+		return "", fmt.Errorf("databackup: 缺少物理 root %q 的目标路径（--target-map %s=<path>）", r.ID, r.ID)
+	}
+	if !filepath.IsAbs(raw) {
+		return "", fmt.Errorf("databackup: root %q 的目标路径必须为绝对路径: %q", r.ID, raw)
+	}
+	target := canonicalRootPath(raw)
+	if err := validateRestoreTarget(r.ID, target, opts.Force); err != nil {
+		return "", err
+	}
+	for _, prior := range seen {
+		if pathOverlaps(target, targets[prior]) {
+			return "", fmt.Errorf("databackup: 目标路径冲突/重叠: %s=%s 与 %s=%s", r.ID, target, prior, targets[prior])
+		}
+	}
+	return target, nil
 }
 
 func validateRestoreTarget(rootID, target string, force bool) error {

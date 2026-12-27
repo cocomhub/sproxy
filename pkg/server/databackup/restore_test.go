@@ -493,3 +493,22 @@ func TestExtractRestoreArchive_RejectsArchiveNotMatchingManifest(t *testing.T) {
 		t.Fatal("与 manifest 不一致的归档提取应拒绝")
 	}
 }
+
+func TestBuildRestorePlan_RejectsUnknownTargetMapRoot(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileFull,
+		Roots:   []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true}},
+	}
+	_, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{
+			"storage": filepath.Join(base, "new"),
+			"typo":    filepath.Join(base, "other"),
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "未知 root ID") {
+		t.Fatalf("未知 target-map key 应拒绝，got %v", err)
+	}
+}
