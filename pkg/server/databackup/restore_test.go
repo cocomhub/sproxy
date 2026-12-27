@@ -432,3 +432,25 @@ func TestSafeRootID_AvoidsSanitizeCollision(t *testing.T) {
 		t.Fatalf("不同 root ID 消毒后不应碰撞: %q", a)
 	}
 }
+
+func TestBuildRestorePlan_RejectsUnsafeCoveredRelativePath(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileFull,
+		Roots: []RootSpec{
+			{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true},
+			{
+				ID: "volume:nested", Kind: RootVolume, OriginalPath: filepath.Join(base, "escape"),
+				CoveredBy: "storage", RelativePath: "../escape", LayoutVer: "2", Exists: true,
+			},
+		},
+	}
+	_, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{"storage": filepath.Join(base, "new")},
+	})
+	if err == nil {
+		t.Fatal("covered_by 相对路径逃逸应被拒绝")
+	}
+}

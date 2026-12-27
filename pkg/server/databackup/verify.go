@@ -274,6 +274,9 @@ func (v *archiveVerifier) checkHeaderAndManifest() error {
 	if want := physicalRootIDs(m.Roots, m.Profile); !sameStringSet(v.header.RootIDs, want) {
 		return fmt.Errorf("databackup: header root_ids 与 manifest 不一致: %v vs %v", v.header.RootIDs, want)
 	}
+	if err := validateRootCoverageGraph(m.Roots); err != nil {
+		return err
+	}
 	if err := v.checkConfigRecord(); err != nil {
 		return err
 	}

@@ -69,6 +69,9 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if manifest.Format != Format {
 		return nil, fmt.Errorf("databackup: 不支持的 manifest 格式 %q", manifest.Format)
 	}
+	if err := validateRootCoverageGraph(manifest.Roots); err != nil {
+		return nil, err
+	}
 	if err := validateRestoreLayoutVersions(manifest); err != nil {
 		return nil, err
 	}
@@ -124,6 +127,34 @@ func validateRestorePathSafety(plan *RestorePlan) error {
 	if plan.ConfigOut != "" && plan.JournalPath != "" &&
 		canonicalRootPath(plan.ConfigOut) == canonicalRootPath(plan.JournalPath) {
 		return errors.New("databackup: 配置文件输出不能与恢复 journal 使用同一路径")
+	}
+	return nil
+}
+
+// validateRootCoverageGraph 校验 covered_by/relative_path 关系合法且相对路径不能逃逸外层 root。
+func validateRootCoverageGraph(roots []RootSpec) error {
+	byID := make(map[string]RootSpec, len(roots))
+	for _, r := range roots {
+		byID[r.ID] = r
+	}
+	for _, r := range roots {
+		if r.CoveredBy == "" {
+			continue
+		}
+		if r.CoveredBy == r.ID {
+			return fmt.Errorf("databackup: root %q 不能 covered_by 自身", r.ID)
+		}
+		if _, ok := byID[r.CoveredBy]; !ok {
+			return fmt.Errorf("databackup: root %q covered_by 未知 root %q", r.ID, r.CoveredBy)
+		}
+		if r.RelativePath == "" {
+			return fmt.Errorf("databackup: root %q covered_by 缺少 relative_path", r.ID)
+		}
+		if r.RelativePath != "." {
+			if err := validateRelEntryPath(r.RelativePath); err != nil {
+				return fmt.Errorf("databackup: root %q relative_path 非法: %w", r.ID, err)
+			}
+		}
 	}
 	return nil
 }
@@ -232,6 +263,9 @@ func resolveRootTarget(r RootSpec, byID map[string]RootSpec, physical map[string
 		return "", err
 	}
 	derived := canonicalRootPath(filepath.Join(outerTarget, filepath.FromSlash(r.RelativePath)))
+	if _, ok := pathWithin(derived, outerTarget); !ok {
+		return "", fmt.Errorf("databackup: 逻辑 root %q 推导目标 %q 逃逸外层 %q", r.ID, derived, outerTarget)
+	}
 	if raw := strings.TrimSpace(explicit[r.ID]); raw != "" {
 		if !filepath.IsAbs(raw) {
 			return "", fmt.Errorf("databackup: root %q 映射必须为绝对路径", r.ID)
