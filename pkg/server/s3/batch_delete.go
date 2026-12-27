@@ -55,6 +55,9 @@ func (s *Service) s3DeleteObjects(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msgS3VolumeUnavailable, http.StatusBadRequest)
 		return
 	}
+	if rejectBadContentMD5(w, r, body) {
+		return
+	}
 	var req deleteObjectsRequest
 	if err := xml.Unmarshal(body, &req); err != nil {
 		http.Error(w, "s3: Delete 请求体不是合法 XML", http.StatusBadRequest)
