@@ -564,3 +564,50 @@ func TestDeletePoolRuntime_PurgeBatchCoversAllVolumes(t *testing.T) {
 		t.Fatalf("删池后仍有条目残留：%d，want 0（漏清某个卷）", n)
 	}
 }
+
+// TestCachePoolsCreateAPI_RejectsNegativeTTL 锁定创建池 API 不静默吞负 TTL：
+// 池级 ttl_verify_seconds<0 与规则 ttl_seconds<0 此前被 toDecl 的 `if >0` 过滤成 0
+// （等于缺省/无限制），绕过 YAML 校验的「不能为负」fail-closed 规则。
+func TestCachePoolsCreateAPI_RejectsNegativeTTL(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	h := newCacheOpsHandlers(t, w)
+	routes := cacheAdminRoutes(h)
+
+	cases := []struct {
+		name string
+		req  cachePoolCreateRequest
+	}{
+		{
+			name: "pool-ttl-verify-negative",
+			req: cachePoolCreateRequest{
+				Name: "neg-ttl-pool", Storages: []cacheStorageRequest{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+				TTLVerifySec: -1,
+			},
+		},
+		{
+			name: "policy-ttl-negative",
+			req: cachePoolCreateRequest{
+				Name: "neg-ttl-rule", Storages: []cacheStorageRequest{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+				Policy: []cachePolicyRequest{{Match: "^s/", Action: "cache", Part: "window", TTLSec: -1}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		body, err := json.Marshal(tc.req)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", tc.name, err)
+		}
+		rr := httptest.NewRecorder()
+		routes.ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodPost, "/api/cache/pools", string(body)))
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("%s: POST = %d, want 400 (body=%s)", tc.name, rr.Code, rr.Body.String())
+		}
+		if w.PoolByName(tc.req.Name) != nil {
+			t.Fatalf("%s: 400 不应创建运行期池", tc.name)
+		}
+		if w.cfg.UICachePool(tc.req.Name) {
+			t.Fatalf("%s: 400 不应写入覆盖声明", tc.name)
+		}
+	}
+}

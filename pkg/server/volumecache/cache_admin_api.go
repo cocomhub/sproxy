@@ -601,6 +601,9 @@ func (req cachePoolCreateRequest) toDecl() (config.CachePoolConfig, error) {
 		VerifyBudget:  req.VerifyBudget,
 		MaxBytes:      req.MaxBytes,
 	}
+	if req.TTLVerifySec < 0 {
+		return config.CachePoolConfig{}, errors.New("ttl_verify_seconds 不能为负数")
+	}
 	if req.TTLVerifySec > 0 {
 		decl.TTLVerify = time.Duration(req.TTLVerifySec) * time.Second
 	}
@@ -615,6 +618,9 @@ func (req cachePoolCreateRequest) toDecl() (config.CachePoolConfig, error) {
 		rule := config.CachePolicyConfig{
 			Match: strings.TrimSpace(p.Match), MinBytes: p.MinBytes, MaxBytes: p.MaxBytes,
 			Action: strings.TrimSpace(p.Action), Part: strings.TrimSpace(p.Part), Priority: p.Priority,
+		}
+		if p.TTLSec < 0 {
+			return config.CachePoolConfig{}, errors.New("policy.ttl_seconds 不能为负数")
 		}
 		if p.TTLSec > 0 {
 			rule.TTL = time.Duration(p.TTLSec) * time.Second
