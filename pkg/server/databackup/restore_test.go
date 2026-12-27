@@ -423,3 +423,12 @@ func TestRecoverRestoreJournal_OldMovedRestoresAndCleansStaging(t *testing.T) {
 		t.Fatalf("old_moved 回滚应清理 staging: %v", err)
 	}
 }
+
+func TestSafeRootID_AvoidsSanitizeCollision(t *testing.T) {
+	t.Parallel()
+	a := safeRootID("volume:a:b")
+	b := safeRootID("volume:a-b")
+	if a == b {
+		t.Fatalf("不同 root ID 消毒后不应碰撞: %q", a)
+	}
+}

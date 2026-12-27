@@ -7,6 +7,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -151,7 +153,10 @@ func uniquePreRestorePath(target, suffix string) string {
 }
 
 func safeRootID(id string) string {
-	return strings.NewReplacer(":", "-", "/", "-", "\\", "-").Replace(id)
+	base := strings.NewReplacer(":", "-", "/", "-", "\\", "-").Replace(id)
+	sum := sha256.Sum256([]byte(id))
+	// 追加原 ID 摘要后缀，避免不同 root ID 消毒后碰撞导致 staging/pre-restore 同路径。
+	return base + "-" + hex.EncodeToString(sum[:4])
 }
 
 func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, opts RestoreOptions) (*RestoreReport, error) {
