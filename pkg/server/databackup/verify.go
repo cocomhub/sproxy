@@ -474,5 +474,8 @@ func ReadSHA256Sidecar(archivePath string) (string, bool, error) {
 	if len(fields) == 0 || len(fields[0]) != 64 {
 		return "", true, fmt.Errorf("databackup: sidecar 格式非法")
 	}
+	if _, err := hex.DecodeString(fields[0]); err != nil {
+		return "", true, fmt.Errorf("databackup: sidecar 摘要不是合法 hex: %w", err)
+	}
 	return fields[0], true, nil
 }

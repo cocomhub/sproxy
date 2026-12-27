@@ -4,7 +4,9 @@
 package databackup
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -426,15 +428,28 @@ func scanCachePending(cfg *config.Config) ([]CachePendingSummary, []string) {
 func scanPoolPending(stateDir, poolName string) (CachePendingSummary, string) {
 	summary := CachePendingSummary{Pool: poolName}
 	statePath := filepath.Join(stateDir, poolName+".json")
+	// awaiting 侧文件独立于主清单（主快照缺失/损坏时仍可能是唯一副本依据），优先读取。
+	sidePath := strings.TrimSuffix(statePath, ".json") + ".awaiting_upload.json"
+	if _, err := os.Stat(sidePath); err == nil {
+		count, samples, serr := scanAwaitingSidecarFile(sidePath)
+		if serr != nil {
+			return summary, fmt.Sprintf("缓存池 %s awaiting 侧文件解析失败（已按整 root 保守备份）: %v", poolName, serr)
+		}
+		summary.Count, summary.Samples = count, samples
+		return summary, ""
+	} else if !os.IsNotExist(err) {
+		return summary, fmt.Sprintf("缓存池 %s awaiting 侧文件检查失败（已按整 root 保守备份）: %v", poolName, err)
+	}
 	if _, err := os.Stat(statePath); err != nil {
 		if os.IsNotExist(err) {
 			return summary, ""
 		}
 		return summary, fmt.Sprintf("缓存池 %s 状态文件检查失败（已按整 root 保守备份）: %v", poolName, err)
 	}
+	// 兼容旧状态库（无独立 awaiting 侧文件）时才加载完整快照。
 	store, err := cache.OpenStore(statePath)
 	if err != nil {
-		return summary, fmt.Sprintf("缓存池 %s 状态库打开失败（已按整 root 保守备份）: %v", poolName, err)
+		return summary, fmt.Sprintf("缓存池 %s 状态库打开失败（已按整 root 备份）: %v", poolName, err)
 	}
 	store.Range(func(e cache.Entry) bool {
 		if e.State != cache.StateAwaitingUpload {
@@ -448,4 +463,88 @@ func scanPoolPending(stateDir, poolName string) (CachePendingSummary, string) {
 	})
 	sort.Strings(summary.Samples)
 	return summary, ""
+}
+
+type awaitingSideEntry struct {
+	Owner  string `json:"Owner"`
+	Volume string `json:"Volume"`
+	Path   string `json:"Path"`
+	State  string `json:"State"`
+}
+
+// scanAwaitingSidecarFile 流式读取 <pool>.awaiting_upload.json：只统计 awaiting 条目与少量样例，
+// 不把整个缓存状态分片载入内存（避免大池 plan/create 内存峰值）。
+func scanAwaitingSidecarFile(path string) (int, []string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	if err := expectJSONDelim(dec, '{'); err != nil {
+		return 0, nil, fmt.Errorf("awaiting 侧文件根格式非法: %w", err)
+	}
+	var summary CachePendingSummary
+	for dec.More() {
+		keyTok, kerr := dec.Token()
+		if kerr != nil {
+			return 0, nil, kerr
+		}
+		key, _ := keyTok.(string)
+		if key != "entries" {
+			var skip json.RawMessage
+			if derr := dec.Decode(&skip); derr != nil {
+				return 0, nil, derr
+			}
+			continue
+		}
+		if serr := scanAwaitingEntries(dec, &summary); serr != nil {
+			return 0, nil, serr
+		}
+	}
+	if err := expectJSONDelim(dec, '}'); err != nil {
+		return 0, nil, fmt.Errorf("awaiting 侧文件未正常结束: %w", err)
+	}
+	if tok, err := dec.Token(); err == nil {
+		return 0, nil, fmt.Errorf("awaiting 侧文件末尾存在多余 token %v", tok)
+	} else if err != io.EOF {
+		return 0, nil, err
+	}
+	sort.Strings(summary.Samples)
+	return summary.Count, summary.Samples, nil
+}
+
+func expectJSONDelim(dec *json.Decoder, want json.Delim) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok || d != want {
+		return fmt.Errorf("期望 %q 实际 %v", want, tok)
+	}
+	return nil
+}
+
+func scanAwaitingEntries(dec *json.Decoder, summary *CachePendingSummary) error {
+	if err := expectJSONDelim(dec, '['); err != nil {
+		return fmt.Errorf("awaiting entries 不是数组: %w", err)
+	}
+	for dec.More() {
+		var e awaitingSideEntry
+		if err := dec.Decode(&e); err != nil {
+			return err
+		}
+		if e.State != string(cache.StateAwaitingUpload) {
+			continue
+		}
+		summary.Count++
+		if len(summary.Samples) < 5 {
+			summary.Samples = append(summary.Samples, e.Owner+"/"+e.Volume+"/"+e.Path)
+		}
+	}
+	if err := expectJSONDelim(dec, ']'); err != nil {
+		return fmt.Errorf("awaiting entries 数组未正常结束: %w", err)
+	}
+	return nil
 }

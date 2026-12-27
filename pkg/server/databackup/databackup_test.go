@@ -534,3 +534,30 @@ func TestCanonicalRootPathAndOutputCheckFollowSymlinkAncestors(t *testing.T) {
 		t.Fatal("经 symlink 指向被备份 root 内的输出路径应拒绝")
 	}
 }
+
+func TestReadSHA256Sidecar_RejectsNonHexDigest(t *testing.T) {
+	t.Parallel()
+	archive := filepath.Join(t.TempDir(), "a.tar.gz")
+	if err := os.WriteFile(archive+".sha256", []byte(strings.Repeat("z", 64)+"  a.tar.gz\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := ReadSHA256Sidecar(archive); err == nil || !ok {
+		t.Fatalf("非 hex 摘要应报错，got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestScanAwaitingSidecarFile_WorksWithoutMainManifest(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	side := filepath.Join(dir, "pool.awaiting_upload.json")
+	body := `{"version":3,"locals_complete":true,"entries":[` +
+		`{"Owner":"alice","Volume":"vol","Path":"alice/user/a","State":"awaiting_upload"},` +
+		`{"Owner":"bob","Volume":"vol","Path":"bob/user/b","State":"clean"}]}`
+	if err := os.WriteFile(side, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary, warn := scanPoolPending(dir, "pool")
+	if warn != "" || summary.Count != 1 || len(summary.Samples) != 1 || summary.Samples[0] != "alice/vol/alice/user/a" {
+		t.Fatalf("仅侧文件时待上传汇总不符: summary=%+v warn=%q", summary, warn)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"gopkg.in/yaml.v3"
 )
@@ -264,7 +265,7 @@ func rewriteVolumeRecordJSON(path string, plan *RestorePlan) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(path, out, 0o600); err != nil {
+	if err := atomicfile.WriteFile(path, out, 0o600); err != nil {
 		return false, fmt.Errorf("databackup: 写回用户卷记录 %q 失败: %w", path, err)
 	}
 	return true, nil

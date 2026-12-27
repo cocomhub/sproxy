@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // ApplyRestore 校验归档并执行多 root 事务恢复（staging → journal → switch；失败自动回滚）。
@@ -328,6 +330,9 @@ func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader) error
 	if cerr == nil && n != hdr.Size {
 		cerr = fmt.Errorf("写入字节数 %d != 头大小 %d", n, hdr.Size)
 	}
+	if cerr == nil {
+		cerr = f.Sync()
+	}
 	if cbErr := f.Close(); cerr == nil {
 		cerr = cbErr
 	}
@@ -383,7 +388,7 @@ func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, 
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(journal.Config.Staging, rewritten, 0o600); err != nil {
+	if err := atomicfile.WriteFile(journal.Config.Staging, rewritten, 0o600); err != nil {
 		return fmt.Errorf("databackup: 写配置 staging 失败: %w", err)
 	}
 	return nil
