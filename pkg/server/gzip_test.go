@@ -253,3 +253,34 @@ func TestGzipSkipRequest_FileResponsePaths(t *testing.T) {
 		}
 	}
 }
+
+// TestGzipMiddleware_SkipsShareBinaryResponses 锁定分享文件响应面跳过 gzip：
+// /s/ 下响应携带 Content-Length/Last-Modified/Range（二进制文件），若被 gzip 包装，
+// HEAD 会变成 Content-Encoding: gzip + Content-Length=20（空 gzip 流长度），GET 丢长度。
+func TestGzipMiddleware_SkipsShareBinaryResponses(t *testing.T) {
+	t.Parallel()
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", "5")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte("hello"))
+		}
+	})
+	h := GzipMiddleware(slog.Default())(inner)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/s/token", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		h.ServeHTTP(rec, req)
+		if rec.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("%s /s/token 不得 gzip: Content-Encoding=%q", method, rec.Header().Get("Content-Encoding"))
+		}
+		if rec.Header().Get("Content-Length") != "5" {
+			t.Fatalf("%s /s/token Content-Length=%q want 5", method, rec.Header().Get("Content-Length"))
+		}
+		if method == http.MethodGet && rec.Body.String() != "hello" {
+			t.Fatalf("GET /s/token body=%q want hello", rec.Body.String())
+		}
+	}
+}
