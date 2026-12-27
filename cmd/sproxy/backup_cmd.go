@@ -139,6 +139,9 @@ func validateBackupCreateOptions(opts backupCreateOptions) error {
 	if !opts.Offline {
 		return errors.New("backup create 需要显式 --offline（确认服务已停止；进程锁仍会校验）")
 	}
+	if opts.AllowPlaintext && opts.EncryptKeyFile != "" {
+		return errors.New("--allow-plaintext 与 --encrypt-key-file 不能同时使用")
+	}
 	if !opts.AllowPlaintext && opts.EncryptKeyFile == "" {
 		return errors.New("归档包含配置/数据：请用 --encrypt-key-file 加密，或显式 --allow-plaintext（未加密归档权限 0600）")
 	}

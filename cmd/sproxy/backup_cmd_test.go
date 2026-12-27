@@ -174,3 +174,20 @@ func TestBackupCLI_ExternalStateSnapshotIncluded(t *testing.T) {
 		t.Fatalf("verify: %v", err)
 	}
 }
+
+func TestBackupCLI_RejectsConflictingPlaintextAndEncryptFlags(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	keyPath := filepath.Join(base, "k.bin")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{1}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: filepath.Join(base, "b.tar.gz"), Offline: true, AllowPlaintext: true, EncryptKeyFile: keyPath,
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "不能同时使用") {
+		t.Fatalf("互斥参数应拒绝，got %v", err)
+	}
+}

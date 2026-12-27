@@ -40,6 +40,7 @@ func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) 
 		return nil, err
 	}
 	if werr := writeRestoreJournal(plan.JournalPath, journal); werr != nil {
+		_ = rollbackRestoreJournal(journal)
 		return nil, werr
 	}
 	report, err := runRestoreStages(ctx, archivePath, plan, journal, opts)
@@ -73,11 +74,13 @@ func prepareRestoreJournal(plan *RestorePlan, now time.Time) (*RestoreJournal, e
 			continue
 		}
 		if err := appendJournalTarget(j, r, suffix); err != nil {
+			_ = rollbackRestoreJournal(j)
 			return nil, err
 		}
 	}
 	if plan.ConfigOut != "" {
 		if err := appendJournalConfig(j, plan.ConfigOut, suffix); err != nil {
+			_ = rollbackRestoreJournal(j)
 			return nil, err
 		}
 	}

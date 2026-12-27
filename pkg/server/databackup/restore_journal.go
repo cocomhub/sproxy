@@ -152,31 +152,32 @@ func rollbackJournalTarget(t *JournalTarget) error {
 	}
 	switch t.State {
 	case JournalStateStaged:
-		if err := os.RemoveAll(t.Staging); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("databackup: 清理 staging %q 失败: %w", t.Staging, err)
+		if err := removeDirIfSet(t.Staging, "staging"); err != nil {
+			return err
 		}
-		t.State = JournalStateRolledBack
 	case JournalStateOldMoved:
 		if err := restorePreRestore(t.Target, t.PreRestore); err != nil {
 			return err
 		}
-		t.State = JournalStateRolledBack
-	case JournalStatePromoted:
-		if err := os.RemoveAll(t.Target); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("databackup: 回滚移除新目标 %q 失败: %w", t.Target, err)
+		if err := removeDirIfSet(t.Staging, "staging"); err != nil {
+			return err
 		}
-		if t.Staging != "" {
-			_ = os.RemoveAll(t.Staging)
+	case JournalStatePromoted:
+		if err := removeDirIfSet(t.Target, "新目标"); err != nil {
+			return err
+		}
+		if err := removeDirIfSet(t.Staging, "staging"); err != nil {
+			return err
 		}
 		if err := restorePreRestore(t.Target, t.PreRestore); err != nil {
 			return err
 		}
-		t.State = JournalStateRolledBack
 	case "", JournalStateRolledBack:
 		return nil
 	default:
 		return fmt.Errorf("databackup: 未知 journal state %q", t.State)
 	}
+	t.State = JournalStateRolledBack
 	return nil
 }
 
@@ -185,28 +186,51 @@ func rollbackJournalFile(f *JournalFile) error {
 		return nil
 	}
 	switch f.State {
-	case JournalStateStaged:
-		if err := os.Remove(f.Staging); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("databackup: 清理 config staging %q 失败: %w", f.Staging, err)
+	case JournalStateStaged, JournalStateOldMoved:
+		if f.State == JournalStateOldMoved {
+			if err := restorePreRestore(f.Target, f.PreRestore); err != nil {
+				return err
+			}
 		}
-	case JournalStateOldMoved:
-		if err := restorePreRestore(f.Target, f.PreRestore); err != nil {
+		if err := removeFileIfSet(f.Staging, "config staging"); err != nil {
 			return err
 		}
 	case JournalStatePromoted:
-		if err := os.Remove(f.Target); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("databackup: 回滚移除新配置 %q 失败: %w", f.Target, err)
+		if err := removeFileIfSet(f.Target, "新配置"); err != nil {
+			return err
 		}
-		if f.Staging != "" {
-			_ = os.Remove(f.Staging)
+		if err := removeFileIfSet(f.Staging, "config staging"); err != nil {
+			return err
 		}
 		if err := restorePreRestore(f.Target, f.PreRestore); err != nil {
 			return err
 		}
-	default:
+	case "", JournalStateRolledBack:
 		return nil
+	default:
+		return fmt.Errorf("databackup: 未知 journal state %q", f.State)
 	}
 	f.State = JournalStateRolledBack
+	return nil
+}
+
+func removeDirIfSet(path, label string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.RemoveAll(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("databackup: 清理%s %q 失败: %w", label, path, err)
+	}
+	return nil
+}
+
+func removeFileIfSet(path, label string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("databackup: 清理%s %q 失败: %w", label, path, err)
+	}
 	return nil
 }
 

@@ -155,3 +155,18 @@ func TestBackupRestoreCLI_EncryptedArchiveRoundTrip(t *testing.T) {
 		t.Fatal("错误密钥应拒绝")
 	}
 }
+
+func TestRestoreCLI_StoppedTargetCheckDoesNotCreateLockArtifacts(t *testing.T) {
+	t.Parallel()
+	target := filepath.Join(t.TempDir(), "existing")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plan := &databackup.RestorePlan{Roots: []databackup.RestoreRoot{{RootID: "storage", Target: target}}}
+	if err := checkRestoreStorageNotRunning(plan); err != nil {
+		t.Fatalf("无锁目标应视为未运行: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".__locks")); !os.IsNotExist(err) {
+		t.Fatalf("检查停止状态不应在被覆盖目标内创建锁目录/文件: %v", err)
+	}
+}

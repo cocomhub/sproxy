@@ -28,7 +28,12 @@ func loadArchiveKey(path string) ([]byte, error) {
 	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("加密密钥文件 %s 权限过宽（要求 0600）", path)
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取加密密钥文件 %q 失败: %w", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 33))
 	if err != nil {
 		return nil, fmt.Errorf("读取加密密钥文件 %q 失败: %w", path, err)
 	}

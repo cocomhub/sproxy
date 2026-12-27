@@ -281,21 +281,30 @@ func checkRestoreStorageNotRunning(plan *databackup.RestorePlan) error {
 		if r.RootID != "storage" || r.CoveredBy != "" {
 			continue
 		}
-		if !dirExistsCLI(r.Target) {
-			return nil // 目标不存在：不可能有服务在运行
-		}
-		path := serverProcessLockPath(r.Target)
-		lock, err := leader.AcquireFileLockNonBlocking(path)
-		if err != nil {
-			if errors.Is(err, leader.ErrFileLockBusy) {
-				return fmt.Errorf("目标存储根 %q 正被 sproxy 实例占用（请先停止服务）",
-					r.Target)
-			}
-			return err
-		}
-		return lock.Release()
+		return checkStorageTargetStopped(r.Target)
 	}
 	return nil
+}
+
+func checkStorageTargetStopped(target string) error {
+	if !dirExistsCLI(target) {
+		return nil // 目标不存在：不可能有服务在运行
+	}
+	path := serverProcessLockPath(target)
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil // 服务启动必创建锁文件；锁文件不存在 ⇒ 无运行实例，避免创建 .__locks 污染旧目标
+		}
+		return err
+	}
+	lock, err := leader.AcquireFileLockNonBlocking(path)
+	if err == nil {
+		return lock.Release()
+	}
+	if errors.Is(err, leader.ErrFileLockBusy) {
+		return fmt.Errorf("目标存储根 %q 正被 sproxy 实例占用（请先停止服务）", target)
+	}
+	return err
 }
 
 func dirExistsCLI(path string) bool {

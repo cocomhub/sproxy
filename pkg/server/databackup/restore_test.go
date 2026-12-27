@@ -383,3 +383,43 @@ func TestBuildRestorePlan_RejectsPathsInsideTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverRestoreJournal_OldMovedRestoresAndCleansStaging(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "data")
+	pre := filepath.Join(base, "data.pre-restore-x")
+	staging := filepath.Join(base, ".staging")
+	if err := os.MkdirAll(pre, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pre, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "new.txt"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(base, "j.json")
+	j := &RestoreJournal{
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Targets: []JournalTarget{{
+			RootID: "storage", Target: target, Staging: staging, PreRestore: pre,
+			TargetExisted: true, State: JournalStateOldMoved,
+		}},
+	}
+	if err := writeRestoreJournal(journalPath, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverRestoreJournal(journalPath); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "old.txt")); err != nil || string(data) != "old" {
+		t.Fatalf("旧目标应恢复: %v %q", err, data)
+	}
+	if _, err := os.Stat(staging); !os.IsNotExist(err) {
+		t.Fatalf("old_moved 回滚应清理 staging: %v", err)
+	}
+}
