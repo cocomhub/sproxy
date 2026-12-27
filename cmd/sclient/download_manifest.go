@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -186,7 +185,7 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 	if terr != nil {
 		return terr
 	}
-	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items, opts)
+	ok, stats, derr := downloadTargetsConcurrently(cmdContext(cmd), progressIOStreams(cmd, ios), svc, items, opts)
 	if derr != nil {
 		// 清单部分失败：已成功项的统计仍要可见（与 `-r` 同一 helper；`--json` 下并入错误对象）。
 		printPartialStats(cmd, ios, stats)
