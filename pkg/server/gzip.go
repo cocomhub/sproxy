@@ -169,7 +169,7 @@ func fileResponsePath(p string) bool {
 		return true
 	case strings.HasPrefix(p, "/s3/"):
 		return true
-	case p == "/dav", strings.HasPrefix(p, "/dav/"), strings.HasPrefix(p, "/s/"): // /s/ 分享文件响应跳过 gzip（二进制/Range/Content-Length）
+	case p == "/dav", strings.HasPrefix(p, "/dav/"), strings.HasPrefix(p, "/s/"), p == "/api/volumes/export", p == "/api/audit/cold/seg": // 二进制/Range/Content-Length 端点跳过 gzip
 		return true
 	}
 	return false

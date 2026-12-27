@@ -284,3 +284,37 @@ func TestGzipMiddleware_SkipsShareBinaryResponses(t *testing.T) {
 		}
 	}
 }
+
+// TestGzipMiddleware_SkipsBinaryStreamingEndpoints 锁定二进制/区间语义端点跳过 gzip：
+//   - /api/volumes/export 是流式 tar（二进制，不应被压缩改变流/长度语义）；
+//   - /api/audit/cold/seg 带 Content-Length/Content-Range 的原始 NDJSON 字节区间（HEAD 也会因
+//     空 gzip 流被改写 Content-Length）。
+func TestGzipMiddleware_SkipsBinaryStreamingEndpoints(t *testing.T) {
+	t.Parallel()
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", "5")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte("hello"))
+		}
+	})
+	h := GzipMiddleware(slog.Default())(inner)
+	for _, path := range []string{"/api/volumes/export", "/api/audit/cold/seg"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			h.ServeHTTP(rec, req)
+			if rec.Header().Get("Content-Encoding") != "" {
+				t.Fatalf("%s %s 不得 gzip: Content-Encoding=%q", method, path, rec.Header().Get("Content-Encoding"))
+			}
+			if rec.Header().Get("Content-Length") != "5" {
+				t.Fatalf("%s %s Content-Length=%q want 5", method, path, rec.Header().Get("Content-Length"))
+			}
+			if method == http.MethodGet && rec.Body.String() != "hello" {
+				t.Fatalf("%s %s body=%q want hello", method, path, rec.Body.String())
+			}
+		}
+	}
+}
