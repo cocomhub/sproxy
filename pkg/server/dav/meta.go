@@ -56,9 +56,9 @@ func (d *davMetaFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, e
 
 // Stat 在内层结果上补**内容校验和**（有 sidecar 时），让 `getetag` 成为强 ETag。
 //
-// 为什么必须覆盖（2026-12-04 真机 E2E 抓到）：上游 `findETag` 回退到 `mtime+size`，而 DAV
-// 覆盖写**保留原 mtime**（见 writeFile.flush）⇒「同大小覆盖」后 ETag 不变 ⇒ 条件请求失效。
-// 校验和来自 sidecar（每次写入都会重建），因此与内容严格同源。
+// 为什么必须覆盖（2026-12-04 真机 E2E 抓到，2026-12-28 补写：DAV 覆盖写已改为刷新 mtime）：
+// 上游 `findETag` 回退到 `mtime+size`，mtime 时间粒度/同刻写入仍可能碰撞；强 ETag 用内容
+// 校验和（来自 sidecar，每次写入都会重建），与内容严格同源。
 func (d *davMetaFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
 	e, err := d.FS.Stat(ctx, p)
 	if err != nil || e == nil || e.IsDir || d.deps.MetaChecksum == nil {

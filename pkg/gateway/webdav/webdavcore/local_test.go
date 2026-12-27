@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	filesync "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -116,5 +118,39 @@ func TestWebdavcore_PathTraversal(t *testing.T) {
 	// cleanRel 把 ../ 归一为根 → PROPFIND/GET 根（不 404 即可；不 panic）。
 	if w.Code == http.StatusInternalServerError {
 		t.Fatalf("路径穿越不应 500: %d", w.Code)
+	}
+}
+
+// TestWebdavcore_PutOverwriteRefreshesMtime 覆盖写必须把 mtime 刷新为当前时间：
+// 旧 writeFile.flush 把已存在条目的旧 MTime 传给 WriteFile ⇒ PUT 覆盖后 mtime 不变，
+// Last-Modified / ETag 回退启发式（mtime+size）与 If-Unmodified-Since 都停留在旧版本。
+func TestWebdavcore_PutOverwriteRefreshesMtime(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	fs := filesync.NewLocalFS(root, nil)
+	h := NewHandler(fs)
+	put := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/a.txt", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated && rec.Code != http.StatusNoContent && rec.Code != http.StatusOK {
+			t.Fatalf("PUT %q = %d", body, rec.Code)
+		}
+		return rec
+	}
+	put("v1")
+
+	full := filepath.Join(root, "a.txt")
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(full, old, old); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	put("v2")
+	st, err := os.Stat(full)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !st.ModTime().After(old.Add(time.Hour)) {
+		t.Fatalf("PUT 覆盖写后 mtime 仍为旧值 %v（应刷新为当前时间）", st.ModTime())
 	}
 }

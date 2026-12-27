@@ -3495,6 +3495,7 @@ WebDAV 子树挂载（RFC 4918）：把请求者 owner 的 `user` 桶暴露为 W
   `LOCK` / `UNLOCK`（经 `golang.org/x/net/webdav`；不支持的方法 `405`）
 - 路径语义：`/dav/<rel>` 即 owner `user/<rel>`；经 `storage.Root` 适配 ⇒ 加密卷透明解密/加密、
   封装卷封印生效（被封源目录直连读写恒拒 409 / 读视为 404）
+- `PUT` 覆盖写刷新 mtime 为当前时间（不再沿用旧条目的 mtime；`Last-Modified` / 弱 ETag 会随写入更新）。
 - 错误：`400` 卷集未装配 / 卷不存在；`403` 卷不可用（ACL）；`500` user 桶预建失败；其它状态码由
   WebDAV handler 按 RFC 4918 返回
 - `COPY`/`MOVE` 目标非法 ⇒ **403**：源自身 / 源集合子树 / 源的祖先（含根）——不递归自复制、
@@ -3506,9 +3507,9 @@ WebDAV 子树挂载（RFC 4918）：把请求者 owner 的 `user` 桶暴露为 W
   > 条件校验，并让 `getetag` 与条件请求**用同一 ETag**：条目有内容校验和时用**强 ETag**
   > （`"<sha256>"`，来自 sidecar），否则回退上游 `mtime+size` 启发式。
   >
-  > **弱校验器在本面基本不可用**（2026-12-04 真机 E2E 实测）：DAV 覆盖写**保留原 mtime**
-  > ⇒「同大小覆盖」后 `mtime+size` 不变 ⇒ ETag 不变 ⇒ `If-Match` 静默失效。因此装配层
-  > 必须注入 `MetaChecksum`（读 sidecar 的 `total_sha256`），让 `getetag` 成为内容强校验器。
+  > **强 ETag 仍需 `MetaChecksum`**：历史上 DAV 覆盖写曾保留旧 mtime（2026-12-28 已修复为刷新 mtime），
+  > 但 `mtime+size` 粒度有限、同刻同大小覆盖仍可能碰撞；装配层注入 `MetaChecksum`
+  > （读 sidecar 的 `total_sha256`）让 `getetag` 成为内容强校验器。
 - **内存边界**（2026-12-04 修复）：读路径**流式**（后端可随机读就直通 `http.ServeContent`；
   只能顺序读时用 `Entry.Size` 回答总长、向前 `Seek` 用丢弃实现 ⇒ 内存 O(1)，`Range` 仍按
   RFC 返回 206/416）；写路径小对象内存缓冲、**超过 1 MiB spool 到临时文件**。此前两侧都

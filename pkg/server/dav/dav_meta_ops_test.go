@@ -966,8 +966,8 @@ func writeRootFile(t *testing.T, dir, rel string) error {
 // TestDavMetaFS_StatEnrichesChecksum Stat 必须把 sidecar 的内容校验和补进条目，
 // 让 `getetag` 成为**强 ETag**（2026-12-04 真机 E2E 抓到）。
 //
-// 缺陷背景：上游 `findETag` 回退到 `mtime+size`，而 DAV 覆盖写**保留原 mtime**
-// （writeFile.flush 传旧 mtime）⇒「同大小覆盖」后 ETag 不变 ⇒ `If-Match` 失效。
+// 缺陷背景（2026-12-04）：上游 `findETag` 回退到 `mtime+size`，而当时 DAV 覆盖写
+// 保留原 mtime（2026-12-28 已改为刷新 mtime）⇒「同大小覆盖」后 ETag 不变 ⇒ `If-Match` 失效。
 func TestDavMetaFS_StatEnrichesChecksum(t *testing.T) {
 	t.Parallel()
 	root, _ := newTestRoot(t)
