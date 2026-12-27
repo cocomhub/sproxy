@@ -128,8 +128,16 @@ func (v *restoreExtractVerifier) handleManifest(tr io.Reader, hdr *tar.Header) e
 	if hdr.Typeflag != tar.TypeReg {
 		return errors.New("databackup: manifest.json 必须为普通文件")
 	}
-	if _, err := readLimitedPayload(tr, hdr.Size, "manifest.json"); err != nil {
+	payload, err := readLimitedPayload(tr, hdr.Size, "manifest.json")
+	if err != nil {
 		return err
+	}
+	var m Manifest
+	if jerr := json.Unmarshal(payload, &m); jerr != nil {
+		return fmt.Errorf("databackup: 解析 manifest.json 失败: %w", jerr)
+	}
+	if m.Format != v.manifest.Format || m.Profile != v.manifest.Profile {
+		return errors.New("databackup: manifest.json 格式/profile 与预期不一致")
 	}
 	v.manifestSeen = true
 	return nil

@@ -4,6 +4,7 @@
 package databackup
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -510,5 +511,16 @@ func TestBuildRestorePlan_RejectsUnknownTargetMapRoot(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "未知 root ID") {
 		t.Fatalf("未知 target-map key 应拒绝，got %v", err)
+	}
+}
+
+func TestRestoreExtractVerifier_RejectsMalformedManifestPayload(t *testing.T) {
+	t.Parallel()
+	manifest := &Manifest{Format: Format, Profile: ProfileFull}
+	v := newRestoreExtractVerifier(manifest)
+	payload := []byte("{not-json")
+	hdr := &tar.Header{Typeflag: tar.TypeReg, Size: int64(len(payload))}
+	if err := v.handleManifest(bytes.NewReader(payload), hdr); err == nil {
+		t.Fatal("非 JSON manifest 载荷应拒绝")
 	}
 }
