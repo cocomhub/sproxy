@@ -3575,6 +3575,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 | 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变（按对象 Last-Modified 判定）⇒ **`304`**（无 body）；`If-Match` 不匹配/无可信 ETag ⇒ **`412`**；`If-Unmodified-Since` 显示对象已修改 ⇒ **`412`**（`If-Match` 存在时按 RFC 忽略该时间条件；非法日期头忽略） |
 | 条件写（PUT） | `If-None-Match: *` ⇒ **仅当对象不存在时创建**（原子 O_EXCL；已存在 ⇒ **412**）；`If-Match: "<etag>"` 不匹配 ⇒ **412** |
 | 条件删除（DELETE） | `If-Match: "<etag>"` 不匹配 ⇒ **412**（不静默删掉别人刚写的新版本） |
+| 请求体摘要（PUT / UploadPart） | 携带 `Content-MD5` 时写前校验：非 base64/长度非 16 字节 ⇒ **400**（`Content-MD5 非法`）；摘要不匹配 ⇒ **400**（`Content-MD5 不一致`），不落盘/不覆盖；未携带头则跳过（兼容既有客户端） |
 
 > **条件写的原子性**：`If-None-Match: *` 走写内核 `Exclusive`（`O_EXCL` 新建，由内核保证），
 > 成功后补写 sidecar（含 `s3_etag`）。`If-Match` 读 sidecar ETag 比对后再写；**ETag 不可知时

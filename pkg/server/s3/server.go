@@ -415,6 +415,9 @@ func (s *Service) s3ReadBody(w http.ResponseWriter, r *http.Request) ([]byte, bo
 // 此前的手工样板（s3PutReserve/s3PutReservation/s3PutObject/s3WriteMetaAfter）删除——
 // 语义对齐 files 域上传（409/507/400 文案、失败保留旧文件、meta 恒生成）。
 func (s *Service) s3PutWithQuota(w http.ResponseWriter, r *http.Request, owner string, tnt *storage.Tenant, root *storage.Root, rel string, body []byte) {
+	if rejectBadContentMD5(w, r, body) {
+		return
+	}
 	// 目标 rel（user/<key>）→ WriteTarget 的 RemotePath（去 user/ 前缀的桶内路径）由
 	// `writeObjectWithMeta` 统一计算（显式卷 = bucket 卷名，s3ResolveBucket 已注入）。
 	// **ETag 落进 sidecar**：单 PUT 的 ETag（= 内容 md5）在 HEAD 时不可能再廉价重算
