@@ -342,3 +342,36 @@ func TestRevokeShare_ResponseError(t *testing.T) {
 		t.Fatal("expected error for success=false response")
 	}
 }
+
+// TestListShares_Paginates 锁定 share list 超过默认页（200）时自动按 offset 翻页取全量：
+// `/api/shares` 默认只回一页（truncated=true），客户端此前忽略 total/truncated ⇒
+// `sclient share list` 静默漏掉更早的分享。
+func TestListShares_Paginates(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path+"?"+r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("offset") == "" || r.URL.Query().Get("offset") == "0" {
+			_, _ = w.Write([]byte(`{"shares":[{"token":"t1"},{"token":"t2"}],"total":3,"offset":0,"limit":2,"truncated":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"shares":[{"token":"t3"}],"total":3,"offset":2,"limit":1,"truncated":false}`))
+	}))
+	defer ts.Close()
+
+	svc := NewFileClient(ts.URL)
+	shares, err := svc.ListShares(t.Context())
+	if err != nil {
+		t.Fatalf("ListShares: %v", err)
+	}
+	if len(shares) != 3 || shares[0].Token != "t1" || shares[1].Token != "t2" || shares[2].Token != "t3" {
+		t.Fatalf("应跨页取全 3 条, got %+v", shares)
+	}
+	if len(paths) != 2 {
+		t.Fatalf("应发 2 次请求, got %v", paths)
+	}
+	if paths[1] != "/api/shares?limit=1000&offset=2" {
+		t.Fatalf("第二页请求参数=%q want /api/shares?limit=1000&offset=2", paths[1])
+	}
+}
