@@ -21,6 +21,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -28,14 +29,25 @@ import (
 
 // fixture 是「单个本地卷」的导出/导入夹具（真实 Root + 真实文件）。
 type fixture struct {
-	svc  Service
-	root *storage.Root
-	dir  string
-	set  *registry.Set
-	tnt  *storage.Tenant
+	svc   Service
+	root  *storage.Root
+	dir   string
+	set   *registry.Set
+	tnt   *storage.Tenant
+	quota *quota.Scope
 }
 
+// quotaScopesFunc 把 files.Option 的 QuotaScopeProvider 适配成函数。
+type quotaScopesFunc func(owner, rel string) *quota.Scope
+
+func (f quotaScopesFunc) ScopeFor(owner, rel string) *quota.Scope { return f(owner, rel) }
+
 func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	return newFixtureWithQuotaLimit(t, 0)
+}
+
+func newFixtureWithQuotaLimit(t *testing.T, limit int64) *fixture {
 	t.Helper()
 	dir := t.TempDir()
 	tenantDir := filepath.Join(dir, "alice")
@@ -56,12 +68,15 @@ func newFixture(t *testing.T) *fixture {
 	set := registry.NewSet([]volume.Volume{local}, nil, nil, nil, "main")
 	t.Cleanup(func() { _ = set.Close() })
 
+	pool := quota.NewPool(limit)
+	scope := pool.Scope("user", limit)
 	s := Service{}
 	s.SetDeps(func() *registry.Set { return set },
 		func(name, owner string) *storage.Tenant { return tnt },
 		func(owner string) *storage.Tenant { return tnt },
 		func() *files.Service {
-			svc, ferr := files.New(tenantResolverFn(func(string) *storage.Tenant { return tnt }))
+			svc, ferr := files.New(tenantResolverFn(func(string) *storage.Tenant { return tnt }),
+				files.WithQuota(quotaScopesFunc(func(string, string) *quota.Scope { return scope })))
 			if ferr != nil {
 				t.Fatalf("files.New: %v", ferr)
 			}
@@ -90,7 +105,7 @@ func newFixture(t *testing.T) *fixture {
 		},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		func(context.Context, Record) {})
-	return &fixture{svc: s, root: root, dir: dir, set: set, tnt: tnt}
+	return &fixture{svc: s, root: root, dir: dir, set: set, tnt: tnt, quota: scope}
 }
 
 // writeUserFile 在 `<root>/alice/user/<rel>` 落一个文件。
@@ -338,3 +353,52 @@ func keys(m map[string][]byte) []string {
 type tenantResolverFn func(owner string) *storage.Tenant
 
 func (f tenantResolverFn) TenantFor(owner string) *storage.Tenant { return f(owner) }
+
+// TestHandleImport_OverwriteCleanlyReplacesOldQuota 锁定 overwrite=true 的导入覆盖语义：
+// 覆盖已存在且 checksum 不同的文件时不得绕过领域删除（旧实现 raw Root().Remove 不释放旧配额/
+// 不清理 meta/checksum），否则旧占用未释放 + 新写入再计 ⇒ 配额泄漏/覆盖被 507 误拒。
+func TestHandleImport_OverwriteCleanlyReplacesOldQuota(t *testing.T) {
+	t.Parallel()
+	oldBody := "old123" // 6 bytes
+	newBody := "new456"
+	f := newFixtureWithQuotaLimit(t, 10)
+
+	importBody := func(body string, overwrite bool) ImportResult {
+		t.Helper()
+		tarBody := buildTarBytes(t, map[string]string{"user/x.txt": body})
+		url := "/api/volumes/import"
+		if overwrite {
+			url += "?overwrite=true"
+		}
+		rec := httptest.NewRecorder()
+		f.svc.HandleImport(rec, req(http.MethodPost, url, "alice", bytes.NewReader(tarBody)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("import status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var res ImportResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("解析导入响应失败: %v body=%s", err, rec.Body.String())
+		}
+		return res
+	}
+
+	res1 := importBody(oldBody, false)
+	if res1.Imported != 1 || res1.Failed != 0 {
+		t.Fatalf("首次导入应成功: %+v", res1)
+	}
+	if got := f.quota.Usage(); got != int64(len(oldBody)) {
+		t.Fatalf("首次导入后配额占用=%d want %d", got, len(oldBody))
+	}
+
+	res2 := importBody(newBody, true)
+	if res2.Imported != 1 || res2.Skipped != 0 || res2.Failed != 0 {
+		t.Fatalf("overwrite 导入应成功: %+v", res2)
+	}
+	got, err := os.ReadFile(filepath.Join(f.dir, "alice", "user", "x.txt"))
+	if err != nil || string(got) != newBody {
+		t.Fatalf("覆盖后内容=%q err=%v want %q", got, err, newBody)
+	}
+	if got := f.quota.Usage(); got != int64(len(newBody)) {
+		t.Fatalf("覆盖后配额占用=%d want %d（旧占用须释放）", got, len(newBody))
+	}
+}

@@ -2791,6 +2791,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - 认证：主 mux `user` / 隧道内层 `tunnel`
 - query 参数：`volume`（可选；缺省 = 默认卷）；`overwrite=true`（可选，允许覆盖同名文件；缺省跳过）
+- `overwrite=true` 覆盖校验和不一致的同名文件时，经领域删除先释放旧配额/清理 sidecar/台账再写新内容（不得直接删裸文件导致配额泄漏/陈旧 meta）。
 - 语义：先扫描收集 `manifest.json` 与文件条目 → 逐条 `ValidateFilePath`（拒绝穿越）→ 配额 Reserve →
   同名存在且未 `overwrite` → 跳过 → 经统一写路径落盘并登记 checksum 台账 → 有 manifest 时校验 checksum（不符 → 该条失败跳过）
 - 响应：

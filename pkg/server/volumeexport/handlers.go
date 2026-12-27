@@ -629,10 +629,17 @@ func (s *Service) retryOverwrite(wc *importWriteCtx, input files.WriteFileInput,
 	// handleDuplicateFile（自动路由）会以 409 冲突拒绝（versioning 关闭）——
 	// 导入的 overwrite 语义是「允许覆盖」，此处将 409 冲突视为可覆盖条件。
 	// 安全：删除只作用于卷内已探测存在的同 rel（绝不触碰其它路径）。
-	if rt := s.tenant(wc.probeVol, wc.owner); rt != nil && rt.Root() != nil {
-		if rerr := rt.Root().Remove("user/" + wc.userRel); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			return true, rerr
-		}
+	// 经领域删除（而非裸 Root().Remove）：同步释放旧文件配额/校验和台账/清理 meta sidecar；
+	// 否则旧占用未释放 + 新写入再计 ⇒ 配额泄漏（覆盖在限额下被误拒 507），且遗留陈旧 sidecar。
+	fsvc := s.files()
+	if fsvc == nil {
+		return true, errNotWired
+	}
+	if _, derr := fsvc.DeleteFile(wc.r.Context(), files.DeleteFileInput{
+		Owner: wc.owner, RemotePath: wc.userRel, ExplicitVol: wc.explicitVol,
+		SkipChecksumVerify: true, AllowMissing: true,
+	}); derr != nil {
+		return true, derr
 	}
 	input.ExplicitVol = wc.explicitVol
 	if _, werr2 := s.fileService().WriteFile(wc.r.Context(), input, bytes.NewReader(wc.content)); werr2 != nil {
