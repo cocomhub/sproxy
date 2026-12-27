@@ -757,3 +757,33 @@ func TestDownload_RecursiveRequiresOutputDir(t *testing.T) {
 		t.Fatalf("应提示需要本地目录参数：%v", err)
 	}
 }
+
+// TestRunManifestDownload_AllSkippedSummary 锁定清单全被 `--skip-existing` 跳过时的提示：
+// 与 `-r` 对称输出「无需下载」，而不是「已下载 0 个文件」（易误读为失败/没执行）。
+func TestRunManifestDownload_AllSkippedSummary(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	local := filepath.Join(dir, "a.bin")
+	if err := os.WriteFile(local, []byte("abcd"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sz := int64(4)
+	entries := []downloadManifestEntry{{Remote: "v/a.bin", Local: local, Size: &sz}}
+	f := &manifestFakeDownloader{}
+	var buf bytes.Buffer
+	ios := cli.IOStreams{Out: &buf, ErrOut: &buf}
+	if err := runManifestDownload(&cobra.Command{}, ios, f, entries, "m.jsonl",
+		downloadOpts{jobs: 1, skipExisting: true}); err != nil {
+		t.Fatalf("runManifestDownload: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "无需下载") {
+		t.Fatalf("全跳过应输出「无需下载」：%s", out)
+	}
+	if strings.Contains(out, "已下载 0 个文件") {
+		t.Fatalf("不应输出「已下载 0 个文件」：%s", out)
+	}
+	if len(f.got) != 0 {
+		t.Fatalf("不应发起下载：%v", f.got)
+	}
+}
