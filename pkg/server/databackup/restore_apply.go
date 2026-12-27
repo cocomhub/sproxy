@@ -18,7 +18,7 @@ import (
 
 // ApplyRestore 校验归档并执行多 root 事务恢复（staging → journal → switch；失败自动回滚）。
 func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) (*RestoreReport, error) {
-	manifest, err := verifyArchiveFile(archivePath)
+	manifest, err := verifyArchiveFile(archivePath, opts.EncryptKey)
 	if err != nil {
 		return nil, err
 	}
@@ -49,13 +49,17 @@ func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) 
 	return report, nil
 }
 
-func verifyArchiveFile(path string) (Manifest, error) {
+func verifyArchiveFile(path string, key []byte) (Manifest, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("databackup: 打开归档 %q 失败: %w", path, err)
 	}
 	defer f.Close()
-	manifest, _, err := VerifyArchive(f)
+	rd, err := OpenArchiveReader(f, key)
+	if err != nil {
+		return Manifest{}, err
+	}
+	manifest, _, err := VerifyArchive(rd)
 	return manifest, err
 }
 
@@ -149,7 +153,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		JournalPath: plan.JournalPath, ArchivePath: archivePath, Profile: plan.Profile,
 		Roots: plan.Roots, ConfigOut: plan.ConfigOut, Warnings: plan.Warnings,
 	}
-	configRaw, err := extractRestoreArchive(ctx, archivePath, plan, journal)
+	configRaw, err := extractRestoreArchive(ctx, archivePath, plan, journal, opts.EncryptKey)
 	if err != nil {
 		return nil, err
 	}
@@ -188,13 +192,17 @@ func failRestoreWithRollback(journalPath string, j *RestoreJournal, cause error)
 	return cause
 }
 
-func extractRestoreArchive(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal) ([]byte, error) {
+func extractRestoreArchive(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte) ([]byte, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	gz, err := gzip.NewReader(f)
+	rd, err := OpenArchiveReader(f, key)
+	if err != nil {
+		return nil, err
+	}
+	gz, err := gzip.NewReader(rd)
 	if err != nil {
 		return nil, fmt.Errorf("databackup: 打开归档 gzip 失败: %w", err)
 	}

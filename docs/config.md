@@ -839,10 +839,10 @@ sproxy config migrate --config sproxy.yaml
 sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--json]
 
 # 2) 离线创建（要求服务已停止 + 存储根进程锁；Phase 1 暂未实现归档加密，含配置需显式允许明文）
-sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline --allow-plaintext [--profile full|meta|config] [--accept-external-state]
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config] [--accept-external-state]
 
-# 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定）
-sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
+# 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定；加密归档需 --encrypt-key-file）
+sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure/archive.key] [--json]
 ```
 
 - 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
@@ -863,10 +863,10 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
 
 ```bash
 # 恢复计划（只读；校验归档/映射/冲突）
-sproxy restore plan --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml --journal /tmp/restore.json
+sproxy restore plan --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml --journal /tmp/restore.json [--encrypt-key-file /secure/archive.key]
 
 # 执行恢复（要求 --offline；失败自动回滚；多 root 通过 journal 两阶段切换）
-sproxy restore apply --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml   --journal /tmp/restore.json --offline [--force] [--keep-unknown]
+sproxy restore apply --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml   --journal /tmp/restore.json --offline [--force] [--keep-unknown] [--encrypt-key-file /secure/archive.key]
 
 # 崩溃后按 journal 回滚/清理
 sproxy restore recover --journal /tmp/restore.json
@@ -875,6 +875,10 @@ sproxy restore recover --journal /tmp/restore.json
 - 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、
   缓存池 storages 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写（保留 `extra_enc`/未知字段）；
   配置文件同时执行 `config_version` 迁移与校验。
+- 加密归档：`--encrypt-key-file` 接受 **32 字节原始 AES-256 密钥**（Unix 要求权限 0600，密钥文件不得位于被备份 root 内；
+  不做 KDF/不写入归档）；外层格式 `SPBK1 ` + 版本/算法/块大小/随机前缀，分块 AES-256-GCM 的
+  AAD 绑定完整头+块号+末块标志，读取端强制认证末块并拒绝尾随字节/重排/截断；`backup verify`、`restore plan/apply`
+  均需同一 `--encrypt-key-file`（或等价 32B key）。`.sha256` sidecar 计算的是磁盘密文归档的哈希。
 - 新归档格式与旧 `scripts/sproxy-restore.sh` 不兼容，勿用旧脚本恢复新归档。
 
 ### Makefile 与旧脚本（已弃用）

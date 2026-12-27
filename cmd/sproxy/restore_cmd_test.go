@@ -93,7 +93,7 @@ func TestRestoreCLI_RejectsRunningTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Release()
-	manifest, err := loadArchiveManifest(archive)
+	manifest, err := loadArchiveManifest(archive, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,5 +107,51 @@ func TestRestoreCLI_RejectsRunningTarget(t *testing.T) {
 	}
 	if err := checkRestoreStorageNotRunning(plan); err == nil || !strings.Contains(err.Error(), "占用") {
 		t.Fatalf("目标有服务持锁应拒绝，got %v", err)
+	}
+}
+
+func TestBackupRestoreCLI_EncryptedArchiveRoundTrip(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	keyPath := filepath.Join(base, "archive.key")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{0x5a}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "encrypted.sproxy.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, EncryptKeyFile: keyPath,
+	}, &out); err != nil {
+		t.Fatalf("encrypted create: %v", err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err == nil {
+		t.Fatal("无密钥校验加密归档应拒绝")
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive, EncryptKeyFile: keyPath}, &out); err != nil {
+		t.Fatalf("加密归档 verify: %v", err)
+	}
+	newRoot := filepath.Join(base, "restored")
+	cfgOut := filepath.Join(base, "restored.yaml")
+	journal := filepath.Join(base, "restore.json")
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetMap: []string{"storage=" + newRoot},
+		ConfigOut: cfgOut, Journal: journal, Offline: true, EncryptKeyFile: keyPath,
+	}, &out); err != nil {
+		t.Fatalf("encrypted restore: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(newRoot, "alice", "user", "a.txt")); err != nil || string(data) != "backup-content" {
+		t.Fatalf("恢复内容不符: %v %q", err, data)
+	}
+	wrongKey := filepath.Join(base, "wrong.key")
+	if err := os.WriteFile(wrongKey, bytes.Repeat([]byte{0x6b}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRestorePlan(restorePlanOptions{
+		Archive: archive, TargetMap: []string{"storage=" + filepath.Join(base, "x")},
+		ConfigOut: filepath.Join(base, "x.yaml"), Journal: filepath.Join(base, "x.json"),
+		EncryptKeyFile: wrongKey,
+	}, &out); err == nil {
+		t.Fatal("错误密钥应拒绝")
 	}
 }

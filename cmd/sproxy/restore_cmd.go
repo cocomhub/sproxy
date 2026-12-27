@@ -19,27 +19,29 @@ import (
 )
 
 type restorePlanOptions struct {
-	Archive       string
-	TargetMap     []string
-	ConfigOut     string
-	Journal       string
-	Force         bool
-	SHA256        string
-	AllowNoSHA256 bool
-	JSON          bool
+	Archive        string
+	TargetMap      []string
+	ConfigOut      string
+	Journal        string
+	Force          bool
+	SHA256         string
+	AllowNoSHA256  bool
+	EncryptKeyFile string
+	JSON           bool
 }
 
 type restoreApplyOptions struct {
-	Archive       string
-	TargetMap     []string
-	ConfigOut     string
-	Journal       string
-	Force         bool
-	Offline       bool
-	KeepUnknown   bool
-	SHA256        string
-	AllowNoSHA256 bool
-	JSON          bool
+	Archive        string
+	TargetMap      []string
+	ConfigOut      string
+	Journal        string
+	Force          bool
+	Offline        bool
+	KeepUnknown    bool
+	SHA256         string
+	AllowNoSHA256  bool
+	EncryptKeyFile string
+	JSON           bool
 }
 
 type restoreRecoverOptions struct {
@@ -76,6 +78,7 @@ func newCmdRestorePlan() *cobra.Command {
 	flags.BoolVar(&opts.Force, "force", false, "允许覆盖已存在目标/配置（先备份为 .pre-restore-*）")
 	flags.StringVar(&opts.SHA256, "sha256", "", "显式期望归档 sha256")
 	flags.BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/摘要时允许仅校验归档内容")
+	flags.StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
 	flags.BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -101,6 +104,7 @@ func newCmdRestoreApply() *cobra.Command {
 	flags.BoolVar(&opts.KeepUnknown, "keep-unknown", false, "恢复配置时保留未知键（默认拒绝）")
 	flags.StringVar(&opts.SHA256, "sha256", "", "显式期望归档 sha256")
 	flags.BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/摘要时允许仅校验归档内容")
+	flags.StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
 	flags.BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -141,7 +145,11 @@ func buildCLIRestorePlan(opts restorePlanOptions) (*databackup.RestorePlan, erro
 	if err := verifyArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256); err != nil {
 		return nil, err
 	}
-	manifest, err := loadArchiveManifest(archive)
+	key, err := loadArchiveKey(opts.EncryptKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := loadArchiveManifest(archive, key)
 	if err != nil {
 		return nil, err
 	}
@@ -162,9 +170,13 @@ func runRestoreApply(ctx context.Context, opts restoreApplyOptions, out io.Write
 	if cerr := checkRestoreStorageNotRunning(plan); cerr != nil {
 		return cerr
 	}
+	key, err := loadArchiveKey(opts.EncryptKeyFile)
+	if err != nil {
+		return err
+	}
 	report, err := databackup.ApplyRestore(ctx, filepath.Clean(opts.Archive), databackup.RestoreOptions{
 		TargetMap: planTargetMap(plan), ConfigOut: opts.ConfigOut, JournalPath: opts.Journal,
-		Force: opts.Force, KeepUnknown: opts.KeepUnknown,
+		Force: opts.Force, KeepUnknown: opts.KeepUnknown, EncryptKey: key,
 	})
 	if err != nil {
 		return err
@@ -178,7 +190,8 @@ func prepareRestoreApply(opts restoreApplyOptions) (*databackup.RestorePlan, err
 	}
 	return buildCLIRestorePlan(restorePlanOptions{
 		Archive: opts.Archive, TargetMap: opts.TargetMap, ConfigOut: opts.ConfigOut,
-		Journal: opts.Journal, Force: opts.Force, SHA256: opts.SHA256, AllowNoSHA256: opts.AllowNoSHA256,
+		Journal: opts.Journal, Force: opts.Force, SHA256: opts.SHA256,
+		AllowNoSHA256: opts.AllowNoSHA256, EncryptKeyFile: opts.EncryptKeyFile,
 	})
 }
 
@@ -234,13 +247,13 @@ func runRestoreRecover(opts restoreRecoverOptions, out io.Writer) error {
 	return nil
 }
 
-func loadArchiveManifest(archive string) (databackup.Manifest, error) {
-	f, err := os.Open(archive)
+func loadArchiveManifest(archive string, key []byte) (databackup.Manifest, error) {
+	rd, err := openArchiveForRead(archive, key)
 	if err != nil {
-		return databackup.Manifest{}, fmt.Errorf("打开归档 %q 失败: %w", archive, err)
+		return databackup.Manifest{}, err
 	}
-	defer f.Close()
-	manifest, _, err := databackup.VerifyArchive(f)
+	defer rd.Close()
+	manifest, _, err := databackup.VerifyArchive(rd)
 	return manifest, err
 }
 

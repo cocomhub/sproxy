@@ -27,6 +27,8 @@ type RestoreOptions struct {
 	KeepUnknown bool
 	// Now 仅测试注入固定时间（影响 pre-restore 后缀与 journal 时间）。
 	Now time.Time
+	// EncryptKey 是加密归档的 32B 密钥（明文归档为 nil）。
+	EncryptKey []byte `json:"-"`
 }
 
 // RestoreRoot 是恢复计划中的一条 root 映射。

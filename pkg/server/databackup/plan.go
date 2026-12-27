@@ -291,16 +291,21 @@ func pathWithin(path, base string) (rel string, ok bool) {
 
 // CheckOutputPath 拒绝输出路径位于任何将被打包的物理 root 内（避免递归自包含）。
 func (p *Plan) CheckOutputPath(output string) error {
+	return p.CheckPathOutsideRoots(output, "输出路径")
+}
+
+// CheckPathOutsideRoots 检查 path 不位于任何被备份物理 root 内（输出/加密密钥文件等）。
+func (p *Plan) CheckPathOutsideRoots(path, label string) error {
 	if p == nil {
 		return nil
 	}
-	cand := canonicalRootPath(output)
+	cand := canonicalRootPath(path)
 	for _, r := range p.Roots {
 		if r.CoveredBy != "" || !r.Exists {
 			continue
 		}
 		if _, ok := pathWithin(cand, r.OriginalPath); ok {
-			return fmt.Errorf("输出路径 %q 位于被备份 root %s（%s）内，拒绝递归自包含", output, r.ID, r.OriginalPath)
+			return fmt.Errorf("%s %q 位于被备份 root %s（%s）内，拒绝递归自包含", label, path, r.ID, r.OriginalPath)
 		}
 	}
 	return nil

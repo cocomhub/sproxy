@@ -31,14 +31,16 @@ type backupCreateOptions struct {
 	Offline             bool
 	AllowPlaintext      bool
 	AcceptExternalState bool
+	EncryptKeyFile      string
 	JSON                bool
 }
 
 type backupVerifyOptions struct {
-	Archive       string
-	SHA256        string
-	AllowNoSHA256 bool
-	JSON          bool
+	Archive        string
+	SHA256         string
+	AllowNoSHA256  bool
+	EncryptKeyFile string
+	JSON           bool
 }
 
 func newCmdBackup() *cobra.Command {
@@ -84,6 +86,7 @@ func newCmdBackupCreate() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.Offline, "offline", false, "确认服务已停止（配合存储根进程锁校验）")
 	cmd.Flags().BoolVar(&opts.AllowPlaintext, "allow-plaintext", false, "显式允许未加密归档包含配置（0600 权限；Phase1 尚未实现归档加密）")
 	cmd.Flags().BoolVar(&opts.AcceptExternalState, "accept-external-state", false, "确认外部 StateStore/集群状态已独立快照（仅豁免 full 备份阻断项）")
+	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "32B 原始 AES-256 归档加密密钥文件（0600，须在备份 root 外；替代 --allow-plaintext）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
 	return cmd
 }
@@ -102,6 +105,7 @@ func newCmdBackupVerify() *cobra.Command {
 	cmd.Flags().StringVar(&opts.Archive, "archive", "", "备份归档路径")
 	cmd.Flags().StringVar(&opts.SHA256, "sha256", "", "显式期望的归档 sha256（优先于 sidecar）")
 	cmd.Flags().BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/期望摘要时仍允许仅校验归档内容")
+	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出报告")
 	return cmd
 }
@@ -122,15 +126,32 @@ func runBackupPlan(configPath string, opts backupPlanOptions, out io.Writer) err
 	return nil
 }
 
-func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOptions, out io.Writer) error {
+func validateBackupCreateOptions(opts backupCreateOptions) error {
 	if strings.TrimSpace(opts.Output) == "" {
 		return errors.New("--output 必填")
 	}
 	if !opts.Offline {
 		return errors.New("backup create 需要显式 --offline（确认服务已停止；进程锁仍会校验）")
 	}
-	if !opts.AllowPlaintext {
-		return errors.New("Phase1 归档尚未实现加密；包含配置/数据须显式 --allow-plaintext（归档权限 0600）")
+	if !opts.AllowPlaintext && opts.EncryptKeyFile == "" {
+		return errors.New("归档包含配置/数据：请用 --encrypt-key-file 加密，或显式 --allow-plaintext（未加密归档权限 0600）")
+	}
+	return nil
+}
+
+func loadBackupCreateKey(plan *databackup.Plan, keyFile string) ([]byte, error) {
+	if keyFile == "" {
+		return nil, nil
+	}
+	if err := plan.CheckPathOutsideRoots(keyFile, "加密密钥文件"); err != nil {
+		return nil, err
+	}
+	return loadArchiveKey(keyFile)
+}
+
+func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOptions, out io.Writer) error {
+	if err := validateBackupCreateOptions(opts); err != nil {
+		return err
 	}
 	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
@@ -152,7 +173,11 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	if oerr := plan.CheckOutputPath(opts.Output); oerr != nil {
 		return oerr
 	}
-	archivePath, digest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState)
+	key, err := loadBackupCreateKey(plan, opts.EncryptKeyFile)
+	if err != nil {
+		return err
+	}
+	archivePath, digest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState, key)
 	if err != nil {
 		return err
 	}
@@ -167,7 +192,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	return nil
 }
 
-func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool) (string, string, error) {
+func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte) (string, string, error) {
 	output = filepath.Clean(output)
 	if _, serr := os.Stat(output); serr == nil {
 		return "", "", fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", output)
@@ -190,13 +215,29 @@ func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, c
 	}
 	h := sha256.New()
 	workDir, _ := os.Getwd()
+	dst := io.Writer(io.MultiWriter(tmp, h))
+	var enc io.WriteCloser
+	if len(key) > 0 {
+		enc, err = databackup.NewArchiveEncryptWriter(key, dst)
+		if err != nil {
+			_ = tmp.Close()
+			return "", "", err
+		}
+		dst = enc
+	}
 	_, err = databackup.Create(ctx, plan, databackup.CreateOptions{
 		ToolVersion: Version, WorkDir: workDir, ConfigVersion: cfg.ConfigVersion, ConfigPath: configPath, ConfigData: rawCfg,
 		AcceptExternalState: acceptExternal,
-	}, io.MultiWriter(tmp, h))
+	}, dst)
 	if err != nil {
 		_ = tmp.Close()
 		return "", "", err
+	}
+	if enc != nil {
+		if cerr := enc.Close(); cerr != nil {
+			_ = tmp.Close()
+			return "", "", fmt.Errorf("加密归档收尾失败: %w", cerr)
+		}
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
@@ -219,12 +260,16 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
 	if err := verifyArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256); err != nil {
 		return err
 	}
-	f, err := os.Open(archive)
+	key, err := loadArchiveKey(opts.EncryptKeyFile)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	rep, err := databackup.Verify(f)
+	rd, err := openArchiveForRead(archive, key)
+	if err != nil {
+		return err
+	}
+	defer rd.Close()
+	rep, err := databackup.Verify(rd)
 	if err != nil {
 		return err
 	}
