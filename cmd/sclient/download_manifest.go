@@ -136,7 +136,7 @@ func applyManifestVolume(cmd *cobra.Command, entries []downloadManifestEntry) er
 		return nil
 	case 1:
 		// 显式 > 隐式：清单写明卷就以清单为准（`cd` 是历史状态，不应阻止本次显式意图）。
-		cmd.SetContext(volumectx.With(cmd.Context(), vols[0]))
+		cmd.SetContext(volumectx.With(cmdContext(cmd), vols[0]))
 		return nil
 	default:
 		return fmt.Errorf("清单跨 %d 个卷（%s）；单次清单下载只支持同一卷，请按卷拆分", len(vols), strings.Join(vols, ", "))
@@ -180,7 +180,7 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 				missing, len(entries))
 		}
 	}
-	curVol, _ := volumectx.From(cmd.Context())
+	curVol, _ := volumectx.From(cmdContext(cmd))
 	items, terr := manifestTargets(entries, curVol)
 	if terr != nil {
 		return terr

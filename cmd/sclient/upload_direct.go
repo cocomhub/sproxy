@@ -52,7 +52,7 @@ func NewCmdUploadDirect(factory clientfactory.Factory, ios cli.IOStreams, st *st
 				return merr
 			}
 			backend := args[0]
-			ctx := cmd.Context()
+			ctx := cmdContext(cmd)
 			for _, filePath := range args[1:] {
 				rel := remotePath
 				if rel == "" {
