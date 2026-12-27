@@ -138,7 +138,7 @@ func (v *archiveVerifier) readManifest(hdr *tar.Header) error {
 	if m.Format != Format {
 		return fmt.Errorf("databackup: 不支持的 manifest 格式 %q", m.Format)
 	}
-	if m.Profile != ProfileFull && m.Profile != ProfileConfig {
+	if m.Profile != ProfileFull && m.Profile != ProfileConfig && m.Profile != ProfileMeta {
 		return fmt.Errorf("databackup: 非法 profile %q", m.Profile)
 	}
 	for _, r := range m.Roots {
@@ -378,10 +378,11 @@ func parseRootArchivePath(archivePath string) (rootID, rel string, err error) {
 	if i <= 0 || i == len(rest)-1 {
 		return "", "", fmt.Errorf("databackup: 缺 root/rel 的归档路径 %q", archivePath)
 	}
-	rootID, rel = rest[:i], rest[i+1:]
-	if strings.ContainsAny(rootID, ":*?\"<>|") {
-		return "", "", fmt.Errorf("databackup: 非法 root ID %q", rootID)
+	rootID, err = decodeRootArchiveSegment(rest[:i])
+	if err != nil {
+		return "", "", err
 	}
+	rel = rest[i+1:]
 	if err := validateRelEntryPath(rel); err != nil {
 		return "", "", err
 	}

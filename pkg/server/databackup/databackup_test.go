@@ -177,6 +177,91 @@ func TestCreateVerify_ConfigProfileAndSymlinkSafety(t *testing.T) {
 	}
 }
 
+func TestMetaProfile_IncludesMetadataOnlyAndLocalState(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "data")
+	outside := filepath.Join(base, "outvol")
+	stateDir := filepath.Join(base, "state")
+	cacheDir := filepath.Join(base, "cache")
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	mustMkdir(t, filepath.Join(root, "alice", "meta", "volume"))
+	mustMkdir(t, filepath.Join(root, "meta", "state"))
+	mustMkdir(t, filepath.Join(root, "state"))
+	mustWrite(t, filepath.Join(root, "alice", "user", "secret.txt"), []byte("user-content"))
+	mustWrite(t, filepath.Join(root, "alice", "meta", "volume", "v.json"), []byte(`{"root":"x"}`))
+	mustWrite(t, filepath.Join(root, "meta", "state", "pikpak-journal.log"), []byte("wal"))
+	mustWrite(t, filepath.Join(root, "state", "local.json"), []byte("{}"))
+	mustWrite(t, filepath.Join(root, "LAYOUT_VERSION"), []byte("2\n"))
+	mustMkdir(t, filepath.Join(outside, "bob", "user"))
+	mustMkdir(t, filepath.Join(outside, "bob", "meta"))
+	mustWrite(t, filepath.Join(outside, "bob", "user", "big.bin"), []byte("large"))
+	mustWrite(t, filepath.Join(outside, "bob", "meta", "checksums.json"), []byte("{}"))
+	mustMkdir(t, stateDir)
+	mustWrite(t, filepath.Join(stateDir, "cluster-state.json"), []byte("{}"))
+	mustMkdir(t, cacheDir)
+	mustWrite(t, filepath.Join(cacheDir, "cached.bin"), []byte("derived"))
+	cfg := &config.Config{
+		StorageRoot: root,
+		Volumes: []config.VolumeConfig{
+			{Name: "main", Root: root, Type: volume.TypeLocal},
+			{Name: "ext", Root: outside, Type: volume.TypeLocal},
+		},
+		StateStore: config.StateStoreConfig{Type: "local", Dir: stateDir},
+		CachePools: []config.CachePoolConfig{{Name: "pool", Storages: []config.CacheStorageConfig{{Path: cacheDir}}}},
+	}
+	plan, err := BuildPlan(cfg, ProfileMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Roots) < 2 {
+		t.Fatalf("meta root 图不完整: %+v", plan.Roots)
+	}
+	seenIDs := map[string]bool{}
+	for _, r := range plan.Roots {
+		seenIDs[r.ID] = true
+		if r.Kind == RootCache {
+			t.Fatalf("meta profile 不应包含缓存 root: %+v", r)
+		}
+	}
+	if !seenIDs["storage"] || !seenIDs["volume:ext"] || !seenIDs["state_store"] {
+		t.Fatalf("meta profile 应枚举 storage/本地卷/state_store: %+v", plan.Roots)
+	}
+	var buf bytes.Buffer
+	m, err := Create(context.Background(), plan, CreateOptions{
+		ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: []byte("storage_root: " + root + "\n"),
+	}, &buf)
+	if err != nil {
+		t.Fatalf("Create meta: %v", err)
+	}
+	got := map[string]bool{}
+	for _, e := range m.Entries {
+		got[e.Root+"|"+e.Type+"|"+e.Path] = true
+	}
+	wantIncluded := []string{
+		"storage|file|LAYOUT_VERSION",
+		"storage|file|alice/meta/volume/v.json",
+		"storage|file|meta/state/pikpak-journal.log",
+		"storage|file|state/local.json",
+		"volume:ext|file|bob/meta/checksums.json",
+		"state_store|file|cluster-state.json",
+	}
+	for _, k := range wantIncluded {
+		if !got[k] {
+			t.Fatalf("meta 归档缺少 %s; entries=%v", k, got)
+		}
+	}
+	for k := range got {
+		if strings.Contains(k, "user/") || strings.Contains(k, "secret.txt") || strings.Contains(k, "big.bin") || strings.Contains(k, "cached.bin") {
+			t.Fatalf("meta 归档不应包含用户/派生内容: %s", k)
+		}
+	}
+	rep, err := Verify(bytes.NewReader(buf.Bytes()))
+	if err != nil || rep.Profile != ProfileMeta || rep.Entries != len(m.Entries) {
+		t.Fatalf("verify meta: rep=%+v err=%v", rep, err)
+	}
+}
+
 func TestSidecarAndPathValidation(t *testing.T) {
 	t.Parallel()
 	archive := filepath.Join(t.TempDir(), "b.tar.gz")

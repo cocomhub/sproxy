@@ -63,7 +63,7 @@ func newCmdBackupPlan() *cobra.Command {
 			return runBackupPlan(cfgFile, opts, cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|config")
+	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|meta|config")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -79,7 +79,7 @@ func newCmdBackupCreate() *cobra.Command {
 			return runBackupCreate(cmd.Context(), cfgFile, opts, cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|config")
+	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|meta|config")
 	cmd.Flags().StringVar(&opts.Output, "output", "", "归档输出路径（不得位于任何被备份 root 内）")
 	cmd.Flags().BoolVar(&opts.Offline, "offline", false, "确认服务已停止（配合存储根进程锁校验）")
 	cmd.Flags().BoolVar(&opts.AllowPlaintext, "allow-plaintext", false, "显式允许未加密归档包含配置（0600 权限；Phase1 尚未实现归档加密）")

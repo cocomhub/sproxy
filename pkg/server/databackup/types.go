@@ -28,6 +28,7 @@ type Profile string
 const (
 	ProfileFull   Profile = "full"
 	ProfileConfig Profile = "config"
+	ProfileMeta   Profile = "meta"
 )
 
 // RootKind 是逻辑 root 类型。

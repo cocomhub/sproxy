@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 type archiveWriter struct {
@@ -59,7 +62,7 @@ func validateCreateInput(plan *Plan, opts CreateOptions) error {
 	if plan == nil {
 		return fmt.Errorf("databackup: plan 为空")
 	}
-	if plan.Profile != ProfileFull && plan.Profile != ProfileConfig {
+	if plan.Profile != ProfileFull && plan.Profile != ProfileConfig && plan.Profile != ProfileMeta {
 		return fmt.Errorf("databackup: 不支持的 profile %q", plan.Profile)
 	}
 	if len(plan.Blockers) > 0 && !opts.AcceptExternalState {
@@ -92,8 +95,11 @@ func (aw *archiveWriter) writeHeader(plan *Plan) error {
 }
 
 func (aw *archiveWriter) writeRoots(ctx context.Context, plan *Plan) error {
-	if plan.Profile != ProfileFull {
+	if plan.Profile == ProfileConfig {
 		return nil
+	}
+	if plan.Profile == ProfileMeta {
+		return aw.writeMetaRoots(ctx, plan)
 	}
 	for _, root := range plan.Roots {
 		if root.CoveredBy != "" {
@@ -121,7 +127,7 @@ func (aw *archiveWriter) writeConfigIfPresent(opts CreateOptions, createdAt stri
 }
 
 func physicalRootIDs(roots []RootSpec, profile Profile) []string {
-	if profile != ProfileFull {
+	if profile == ProfileConfig {
 		return nil
 	}
 	var ids []string
@@ -152,6 +158,92 @@ func (aw *archiveWriter) writeConfig(originalPath string, data []byte, mt time.T
 		OriginalPath: originalPath, ArchivePath: ConfigArchivePath, Size: int64(len(data)), SHA256: sum,
 	}
 	return nil
+}
+
+func (aw *archiveWriter) writeMetaRoots(ctx context.Context, plan *Plan) error {
+	for _, root := range plan.Roots {
+		if root.CoveredBy != "" {
+			continue
+		}
+		if !root.Exists {
+			return fmt.Errorf("databackup: 物理 root %s 不存在: %s", root.ID, root.OriginalPath)
+		}
+		if err := aw.walkMetaRoot(ctx, root); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (aw *archiveWriter) walkMetaRoot(ctx context.Context, root RootSpec) error {
+	if root.Kind == RootStateStore {
+		return aw.walkRoot(ctx, root)
+	}
+	base := root.OriginalPath
+	aw.hardLinks[root.ID] = map[string]string{}
+	return filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return aw.walkMetaEntry(ctx, root, base, p, d)
+	})
+}
+
+func (aw *archiveWriter) walkMetaEntry(ctx context.Context, root RootSpec, base, p string, d os.DirEntry) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	relOS, rerr := filepath.Rel(base, p)
+	if rerr != nil {
+		return rerr
+	}
+	if relOS == "." {
+		return nil
+	}
+	rel := filepath.ToSlash(relOS)
+	if d.IsDir() {
+		if skipMetaDir(rel) {
+			return filepath.SkipDir
+		}
+		return aw.addEntry(root, p, rel)
+	}
+	if !includeMetaFile(rel) {
+		return nil
+	}
+	return aw.addEntry(root, p, rel)
+}
+
+func skipMetaDir(rel string) bool {
+	parts := strings.Split(rel, "/")
+	if len(parts) == 1 {
+		name := parts[0]
+		if name == "meta" || name == "state" {
+			return false
+		}
+		if name == "__local_volumes" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "__") {
+			return true
+		}
+		return storage.IsReservedBucketName(name)
+	}
+	if len(parts) == 2 && parts[0] != "meta" && parts[0] != "state" {
+		return parts[1] != "meta"
+	}
+	return false
+}
+
+func includeMetaFile(rel string) bool {
+	if rel == "LAYOUT_VERSION" {
+		return true
+	}
+	parts := strings.Split(rel, "/")
+	switch {
+	case len(parts) >= 2 && (parts[0] == "meta" || parts[0] == "state"):
+		return true
+	case len(parts) >= 3 && parts[1] == "meta" && !storage.IsReservedBucketName(parts[0]):
+		return true
+	default:
+		return false
+	}
 }
 
 func (aw *archiveWriter) walkRoot(ctx context.Context, root RootSpec) error {
@@ -304,7 +396,49 @@ func entryFromInfo(rootID, rel, typ string, info os.FileInfo, sum string) Entry 
 }
 
 func archiveRootPath(rootID, rel string) string {
-	return ArchivePrefix + "roots/" + rootID + "/" + rel
+	return ArchivePrefix + "roots/" + archiveRootSegment(rootID) + "/" + rel
+}
+
+// archiveRootSegment 把逻辑 root ID 编码为跨平台安全的 path 段：
+// 安全字符（字母数字/._-）原样保留；含 ":" 等不安全字符时用 "~" + base64url
+// （"~" 不在安全字符集内，因此无碰撞，且可在读取时无损还原）。
+func archiveRootSegment(rootID string) string {
+	if isSafeRootSegment(rootID) {
+		return rootID
+	}
+	return "~" + base64.RawURLEncoding.EncodeToString([]byte(rootID))
+}
+
+func isSafeRootSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeRootArchiveSegment(seg string) (string, error) {
+	if !strings.HasPrefix(seg, "~") {
+		if !isSafeRootSegment(seg) {
+			return "", fmt.Errorf("databackup: 非法 root ID 段 %q", seg)
+		}
+		return seg, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(seg, "~"))
+	if err != nil || len(raw) == 0 {
+		return "", fmt.Errorf("databackup: 非法编码 root ID 段 %q", seg)
+	}
+	id := string(raw)
+	if id == "" || strings.ContainsAny(id, "/\\") || strings.IndexByte(id, 0) >= 0 {
+		return "", fmt.Errorf("databackup: 非法 root ID %q", id)
+	}
+	return id, nil
 }
 
 func writeJSONToTar(tw *tar.Writer, name string, v any, mt time.Time) error {

@@ -836,10 +836,10 @@ sproxy config migrate --config sproxy.yaml
 
 ```bash
 # 1) 只读计划：root 图（含嵌套覆盖）、外部依赖、排除项与警告
-sproxy backup plan --config sproxy.yaml [--profile full|config] [--json]
+sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--json]
 
 # 2) 离线创建（要求服务已停止 + 存储根进程锁；Phase 1 暂未实现归档加密，含配置需显式允许明文）
-sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline --allow-plaintext [--profile full|config] [--accept-external-state]
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline --allow-plaintext [--profile full|meta|config] [--accept-external-state]
 
 # 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定）
 sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
@@ -848,8 +848,12 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
 - 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
   末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系；
   `sproxy backup verify` 逐条复核 manifest 与内容哈希。
-- `full` 枚举 `storage_root`、静态本地卷 root、缓存池 storages；嵌套 root 由外层覆盖并记录
-  `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。
+- `full` 枚举 `storage_root`、静态本地卷 root、本地自定义 `state_store.dir`、缓存池 storages；嵌套 root 由外层覆盖并记录
+  `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。archive 内 root 路径段对含 `:` 等字符的逻辑 ID
+  （如 `volume:<name>`、`cache:<pool>:<i>`）使用 `~base64url` 安全编码，恢复时还原。
+- `meta` profile 只打包配置 + 小体积权威元数据（各 root 的 `<owner>/meta/**`、顶层 `meta/**`/`state/**`、
+  `LAYOUT_VERSION`，以及本地 `state_store.dir` 全部内容），不含用户数据桶与缓存盘内容；适用于配置升级/回滚快照。
+- `config` profile 只打包原始配置与 manifest。
 - 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内。
 - `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建，
   必须先用独立工具快照外部/集群状态，再显式传 `--accept-external-state` 确认。

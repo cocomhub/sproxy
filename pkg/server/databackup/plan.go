@@ -26,21 +26,25 @@ func BuildPlan(cfg *config.Config, profile Profile) (*Plan, error) {
 	if profile == "" {
 		profile = ProfileFull
 	}
-	if profile != ProfileFull && profile != ProfileConfig {
-		return nil, fmt.Errorf("databackup: 不支持的 profile %q（仅 full|config）", profile)
+	if profile != ProfileFull && profile != ProfileConfig && profile != ProfileMeta {
+		return nil, fmt.Errorf("databackup: 不支持的 profile %q（仅 full|meta|config）", profile)
 	}
 	plan := &Plan{Profile: profile, StorageRoot: canonicalRootPath(cfg.StorageRoot)}
 	if plan.StorageRoot == "" {
 		return nil, fmt.Errorf("databackup: storage_root 为空")
 	}
 	var candidates []RootSpec
-	if profile == ProfileFull {
+	if profile == ProfileFull || profile == ProfileMeta {
 		candidates = append(candidates, RootSpec{ID: "storage", Kind: RootStorage, OriginalPath: plan.StorageRoot})
-		candidates = append(candidates, discoverConfigRoots(cfg)...)
+		candidates = append(candidates, discoverConfigRoots(cfg, profile == ProfileFull)...)
+		candidates = append(candidates, discoverLocalStateStoreRoot(cfg)...)
 	}
 	plan.Roots = buildRootGraph(candidates)
-	if profile == ProfileFull {
+	if profile == ProfileFull || profile == ProfileMeta {
 		plan.Excluded = append(plan.Excluded, ExcludedRule{Root: "storage", Pattern: internalLockDir + "/**", Reason: "runtime_lock"})
+	}
+	if profile == ProfileMeta {
+		plan.Excluded = append(plan.Excluded, ExcludedRule{Root: "*", Pattern: "non-metadata paths (user/cloud/archive/chunk/version/trash/backup)", Reason: "meta_profile"})
 	}
 	plan.ExternalDependencies = discoverExternalDependencies(cfg)
 	plan.Warnings = append(plan.Warnings, planRootWarnings(plan)...)
@@ -53,7 +57,15 @@ func BuildPlan(cfg *config.Config, profile Profile) (*Plan, error) {
 	return plan, nil
 }
 
-func discoverConfigRoots(cfg *config.Config) []RootSpec {
+func discoverConfigRoots(cfg *config.Config, includeCache bool) []RootSpec {
+	out := discoverLocalVolumeRoots(cfg)
+	if includeCache {
+		out = append(out, discoverCacheRoots(cfg)...)
+	}
+	return out
+}
+
+func discoverLocalVolumeRoots(cfg *config.Config) []RootSpec {
 	var out []RootSpec
 	for i, vc := range cfg.Volumes {
 		if vc.Type != "" && vc.Type != volume.TypeLocal {
@@ -68,11 +80,14 @@ func discoverConfigRoots(cfg *config.Config) []RootSpec {
 			continue
 		}
 		out = append(out, RootSpec{
-			ID:           "volume:" + vc.Name,
-			Kind:         RootVolume,
-			OriginalPath: canonicalRootPath(rootPath),
+			ID: "volume:" + vc.Name, Kind: RootVolume, OriginalPath: canonicalRootPath(rootPath),
 		})
 	}
+	return out
+}
+
+func discoverCacheRoots(cfg *config.Config) []RootSpec {
+	var out []RootSpec
 	for i := range cfg.CachePools {
 		pool := &cfg.CachePools[i]
 		for j, st := range pool.Storages {
@@ -80,13 +95,24 @@ func discoverConfigRoots(cfg *config.Config) []RootSpec {
 				continue
 			}
 			out = append(out, RootSpec{
-				ID:           fmt.Sprintf("cache:%s:%d", pool.Name, j),
-				Kind:         RootCache,
-				OriginalPath: canonicalRootPath(st.Path),
+				ID: fmt.Sprintf("cache:%s:%d", pool.Name, j), Kind: RootCache, OriginalPath: canonicalRootPath(st.Path),
 			})
 		}
 	}
 	return out
+}
+
+// discoverLocalStateStoreRoot 枚举本地 StateStore 自定义目录（cluster/state_store 使用）。
+func discoverLocalStateStoreRoot(cfg *config.Config) []RootSpec {
+	stateType := strings.TrimSpace(cfg.StateStore.Type)
+	if stateType != "" && stateType != "local" {
+		return nil
+	}
+	dir := strings.TrimSpace(cfg.StateStore.Dir)
+	if dir == "" {
+		return nil
+	}
+	return []RootSpec{{ID: "state_store", Kind: RootStateStore, OriginalPath: canonicalRootPath(dir)}}
 }
 
 // buildRootGraph 规范化去重并建立嵌套覆盖关系（仅最外层物理 root 进入实际打包）。
