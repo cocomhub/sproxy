@@ -1119,3 +1119,51 @@ func TestSweepStaleMultipart_RemovesStaleCompleteTemp(t *testing.T) {
 		t.Fatal("未过期 complete 临时文件不得删除")
 	}
 }
+
+// TestMultipartComplete_LaterPartMismatchKeepsAllPartsAndRetries 锁定多 part complete 的
+// ETag 校验必须在**删除任何 part 之前**全部完成：
+// 旧实现边拷贝边删 part ⇒ part2 ETag 错时 part1 已被删除，客户端修正 part2 ETag 后重试
+// complete 仍报「part 1 缺失」，必须重传 part1（上传浪费）；正确语义：校验失败不动任何 part，
+// 修正后直接重试成功。
+func TestMultipartComplete_LaterPartMismatchKeepsAllPartsAndRetries(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	key := "retry-multi.bin"
+	uploadID := f.initiate(key)
+	for _, p := range []struct {
+		num  int
+		data []byte
+	}{{1, []byte("part-one-")}, {2, []byte("part-two")}} {
+		rec := f.putPart(key, uploadID, p.num, p.data)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("part%d = %d", p.num, rec.Code)
+		}
+	}
+	before := f.chunks().Usage()
+	bad := f.complete(key, uploadID, []CompletePart{
+		{PartNumber: 1, ETag: md5Hex([]byte("part-one-"))},
+		{PartNumber: 2, ETag: md5Hex([]byte("WRONG"))},
+	})
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("part2 ETag 错 complete = %d want 400 body=%q", bad.Code, bad.Body.String())
+	}
+	for _, num := range []int{1, 2} {
+		if !f.exists(f.partRel(uploadID, num)) {
+			t.Fatalf("ETag 校验失败不得删除 part%d（否则重试必须重传）", num)
+		}
+	}
+	if got := f.chunks().Usage(); got != before {
+		t.Fatalf("失败后 chunk 记账=%d want %d（全部保留）", got, before)
+	}
+	// 修正 part2 ETag 直接重试完整列表（不重传任何 part）。
+	ok := f.complete(key, uploadID, []CompletePart{
+		{PartNumber: 1, ETag: md5Hex([]byte("part-one-"))},
+		{PartNumber: 2, ETag: md5Hex([]byte("part-two"))},
+	})
+	if ok.Code != http.StatusOK {
+		t.Fatalf("修正后重试 complete = %d body=%q", ok.Code, ok.Body.String())
+	}
+	if got := f.readUserFile(t, key); got != "part-one-part-two" {
+		t.Fatalf("目标内容=%q", got)
+	}
+}

@@ -395,6 +395,36 @@ func s3CompleteTempRel(uploadID string) string {
 	return storage.ChunkPrefix + S3CompleteTempPrefix + uploadID + ".tmp"
 }
 
+// validateCompletePartETags 在写出/删除任何 part 之前预校验全部 part 的 ETag：
+// 优先读 part ETag sidecar（上传时落盘，零读取）；旧会话无 sidecar 时回退读 part 重算。
+// 返回 HTTP 状态码（0 = 通过）与错误。
+func (s *Service) validateCompletePartETags(plan *s3CompletePlan) (int, error) {
+	for _, p := range plan.parts {
+		numStr := strconv.Itoa(p.PartNumber)
+		actual := ""
+		if b, err := readRootFile(plan.root, MultipartPartETagRel(plan.uploadID, numStr)); err == nil && len(b) > 0 {
+			actual = string(b)
+		} else {
+			partRel := storage.ChunkPrefix + MultipartPartPrefix + plan.uploadID + storage.PartSuffix + numStr
+			rc, oerr := plan.root.Open(partRel)
+			if oerr != nil {
+				return http.StatusBadRequest, fmt.Errorf("part %d 缺失", p.PartNumber)
+			}
+			b, rerr := io.ReadAll(io.LimitReader(rc, size.DefaultChunkBodyLimit))
+			_ = rc.Close()
+			if rerr != nil {
+				return http.StatusInternalServerError, fmt.Errorf("part %d 读取失败", p.PartNumber)
+			}
+			actual = md5Hex(b)
+		}
+		if NormalizeETag(p.ETag) != actual {
+			return http.StatusBadRequest, fmt.Errorf("part %d ETag 不匹配（期望 %s 实际 %s）",
+				p.PartNumber, NormalizeETag(p.ETag), actual)
+		}
+	}
+	return 0, nil
+}
+
 // s3CompleteWriteParts 把各 part 顺序拼接到**临时文件**（逐 part 单遍拷贝+哈希+ETag 校验）；
 // 任一失败已回包并清理临时文件（**既有目标对象保持原样**，S3 语义：失败的 complete 不得
 // 破坏替换前的对象），返回 ok=false。
@@ -462,6 +492,12 @@ func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, ke
 	// 8. 配额**转移**测量（设计文档 2026-09-24-s3-complete-quota.md + 2026-10-11 §12.1）。
 	total, settle, ok := s.s3CompleteMeasure(w, plan)
 	if !ok {
+		return
+	}
+	// 8.5 ETag 预校验：必须在写出/删除任何 part 之前完成（后续 part ETag 错时不得删已拷贝 part，
+	// 否则客户端修正后重试仍报缺 part，必须重传）。
+	if status, verr := s.validateCompletePartETags(plan); verr != nil {
+		http.Error(w, "s3: "+verr.Error(), status)
 		return
 	}
 	// 9. 写临时拼接文件 + 逐 part 单遍拷贝+哈希（删除即释放该 part 的在途记账）。
