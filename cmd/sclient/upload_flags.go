@@ -26,11 +26,25 @@ func validateUploadFlagCombos(cmd *cobra.Command) error {
 			}
 		}
 	}
-	return nil
+	return validateJobsFlag(cmd)
 }
 
 // flagChanged 判断用户是否**显式**设置了某个 flag（区分「未指定」与「指定为默认值」）。
 func flagChanged(cmd *cobra.Command, name string) bool {
 	f := cmd.Flags().Lookup(name)
 	return f != nil && f.Changed
+}
+
+// validateJobsFlag 校验 `--jobs` 取值（显式设置时必须 >= 1）。
+//
+// `--jobs 0` / `-1` 此前静默按串行跑（还触发「可用 --jobs 4」的提示，自相矛盾）。
+func validateJobsFlag(cmd *cobra.Command) error {
+	if !flagChanged(cmd, "jobs") {
+		return nil
+	}
+	v, _ := cmd.Flags().GetInt("jobs")
+	if v < 1 {
+		return fmt.Errorf("--jobs 必须 >= 1（当前 %d）", v)
+	}
+	return nil
 }
