@@ -107,7 +107,7 @@ func isConflictError(err error) bool {
 
 // writePutPreconditionFailed 回 412（PreconditionFailed）。
 func writePutPreconditionFailed(w http.ResponseWriter) {
-	http.Error(w, "s3: 前置条件不满足（If-Match/If-None-Match）", http.StatusPreconditionFailed)
+	http.Error(w, "s3: 前置条件不满足（If-Match/If-None-Match/If-Unmodified-Since）", http.StatusPreconditionFailed)
 }
 
 // writeObjectWithMeta 写对象并在 `Exclusive` 模式下补 sidecar（含 `s3_etag`）。
