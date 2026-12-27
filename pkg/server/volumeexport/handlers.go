@@ -401,12 +401,13 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 		res.Errors = append(res.Errors, merr.Error())
 	}
 	manifestCS, manifestSize := manifestIndex(manifest)
+	manifestMT := manifestMTimeIndex(manifest)
 
 	for _, p := range pending {
 		ic := &importEntryCtx{
 			r: r, owner: owner, explicitVol: explicitVol, overwrite: overwrite,
-			name: p.name, content: p.content,
-			haveManifest: haveManifest, manifestCS: manifestCS, manifestSize: manifestSize,
+			name: p.name, content: p.content, mtime: p.mtime,
+			haveManifest: haveManifest, manifestCS: manifestCS, manifestSize: manifestSize, manifestMT: manifestMT,
 			res: &res,
 		}
 		if err := s.importOneFile(ic); err != nil {
@@ -432,6 +433,7 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 type importPendingEntry struct {
 	name    string
 	content []byte
+	mtime   int64
 }
 
 // collectImportEntries 先扫一遍 tar 流：收集 manifest.json 原始字节与全部普通文件条目到
@@ -461,7 +463,11 @@ func collectImportEntries(tr *tar.Reader) ([]byte, []importPendingEntry, []strin
 			manifestRaw = data
 			continue
 		}
-		pending = append(pending, importPendingEntry{name: hdr.Name, content: data})
+		mtime := int64(0)
+		if !hdr.ModTime.IsZero() {
+			mtime = hdr.ModTime.UnixNano()
+		}
+		pending = append(pending, importPendingEntry{name: hdr.Name, content: data, mtime: mtime})
 	}
 	return manifestRaw, pending, scanErrs
 }
@@ -489,6 +495,17 @@ func manifestIndex(manifest Manifest) (map[string]string, map[string]int64) {
 	return manifestCS, manifestSize
 }
 
+// manifestMTimeIndex 构建清单路径 → MTime（UnixNano）映射（导入恢复 mtime 用）。
+func manifestMTimeIndex(manifest Manifest) map[string]int64 {
+	out := map[string]int64{}
+	for _, f := range manifest.Files {
+		if f.MTime > 0 {
+			out[filepath.ToSlash(f.Path)] = f.MTime
+		}
+	}
+	return out
+}
+
 // importEntryCtx 是导入单个 tar 条目的完整上下文（由 importVolumeHandler 每个 pending 构造，
 // importOneFile 消费；写盘失败收尾经 importWriteCtx 交 resolveImportWriteError/retryImportOverwrite）。
 type importEntryCtx struct {
@@ -498,9 +515,11 @@ type importEntryCtx struct {
 	overwrite    bool
 	name         string // tar 条目名（user/<rel>）
 	content      []byte
+	mtime        int64
 	haveManifest bool
 	manifestCS   map[string]string
 	manifestSize map[string]int64
+	manifestMT   map[string]int64
 	res          *ImportResult
 }
 
@@ -581,12 +600,27 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 		ExplicitVol:      ic.explicitVol,
 		ExpectedChecksum: contentCS,
 		ClientSize:       int64(len(ic.content)),
+		Mtime:            importEntryMTime(ic),
 	}
 	if _, werr := s.fileService().WriteFile(ic.r.Context(), input, bytes.NewReader(ic.content)); werr != nil {
 		return s.resolveWriteError(wc, input, werr)
 	}
 	ic.res.Imported++
 	return nil
+}
+
+// importEntryMTime 返回导入条目要恢复的 mtime（manifest.MTime 优先，回落 tar header）。
+func importEntryMTime(ic *importEntryCtx) int64 {
+	mtime := ic.mtime
+	if ic.haveManifest {
+		if mt, ok := ic.manifestMT[filepath.ToSlash(ic.name)]; ok && mt > 0 {
+			mtime = mt
+		}
+	}
+	if mtime < 0 {
+		return 0
+	}
+	return mtime
 }
 
 // manifestMismatch 校验条目 checksum 与清单是否一致（无清单/无该条目/空期望 = 通过）。
