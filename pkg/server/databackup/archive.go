@@ -225,10 +225,20 @@ func skipMetaDir(rel string) bool {
 		}
 		return storage.IsReservedBucketName(name)
 	}
-	if len(parts) == 2 && parts[0] != "meta" && parts[0] != "state" {
-		return parts[1] != "meta"
+	if len(parts) == 2 {
+		if parts[0] == "state" && isOwnerStateDataBucket(parts[1]) {
+			// top-level state 同时可能是 owner=state 的租户根：跳过其数据桶，保护用户内容不被 meta 归档带入。
+			return true
+		}
+		if parts[0] != "meta" && parts[0] != "state" {
+			return parts[1] != "meta"
+		}
 	}
 	return false
+}
+
+func isOwnerStateDataBucket(seg string) bool {
+	return seg != "meta" && storage.IsReservedBucketName(seg)
 }
 
 func includeMetaFile(rel string) bool {
@@ -237,7 +247,9 @@ func includeMetaFile(rel string) bool {
 	}
 	parts := strings.Split(rel, "/")
 	switch {
-	case len(parts) >= 2 && (parts[0] == "meta" || parts[0] == "state"):
+	case len(parts) >= 2 && parts[0] == "state":
+		return len(parts) < 3 || !isOwnerStateDataBucket(parts[1])
+	case len(parts) >= 2 && parts[0] == "meta":
 		return true
 	case len(parts) >= 3 && parts[1] == "meta" && !storage.IsReservedBucketName(parts[0]):
 		return true

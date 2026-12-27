@@ -189,6 +189,10 @@ func TestMetaProfile_IncludesMetadataOnlyAndLocalState(t *testing.T) {
 	mustMkdir(t, filepath.Join(root, "alice", "meta", "volume"))
 	mustMkdir(t, filepath.Join(root, "meta", "state"))
 	mustMkdir(t, filepath.Join(root, "state"))
+	mustMkdir(t, filepath.Join(root, "state", "user"))
+	mustMkdir(t, filepath.Join(root, "state", "share"))
+	mustWrite(t, filepath.Join(root, "state", "user", "owner-state-data.txt"), []byte("must-not-backup"))
+	mustWrite(t, filepath.Join(root, "state", "share", "token.json"), []byte("{}"))
 	mustWrite(t, filepath.Join(root, "alice", "user", "secret.txt"), []byte("user-content"))
 	mustWrite(t, filepath.Join(root, "alice", "meta", "volume", "v.json"), []byte(`{"root":"x"}`))
 	mustWrite(t, filepath.Join(root, "meta", "state", "pikpak-journal.log"), []byte("wal"))
@@ -246,6 +250,7 @@ func TestMetaProfile_IncludesMetadataOnlyAndLocalState(t *testing.T) {
 		"storage|file|state/local.json",
 		"volume:ext|file|bob/meta/checksums.json",
 		"state_store|file|cluster-state.json",
+		"storage|file|state/share/token.json",
 	}
 	for _, k := range wantIncluded {
 		if !got[k] {
@@ -253,6 +258,9 @@ func TestMetaProfile_IncludesMetadataOnlyAndLocalState(t *testing.T) {
 		}
 	}
 	for k := range got {
+		if strings.Contains(k, "owner-state-data.txt") {
+			t.Fatalf("meta 归档不应包含 owner=state 的 user 桶数据: %s", k)
+		}
 		if strings.Contains(k, "user/") || strings.Contains(k, "secret.txt") || strings.Contains(k, "big.bin") || strings.Contains(k, "cached.bin") {
 			t.Fatalf("meta 归档不应包含用户/派生内容: %s", k)
 		}
