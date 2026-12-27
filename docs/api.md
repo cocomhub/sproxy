@@ -3542,7 +3542,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     源存在 `s3_etag` sidecar 时继承到目标（CopyObjectResult / 目标 HEAD / 条件请求同一校验器）；
     支持复制源条件头：`x-amz-copy-source-if-match` / `-if-none-match`（源 ETag）与
     `x-amz-copy-source-if-modified-since` / `-if-unmodified-since`（源 Last-Modified），不满足 ⇒ **412**
-    且不创建目标/part（CopyObject 与 UploadPartCopy 同语义）；
+    且不创建目标/part（CopyObject 与 UploadPartCopy 同语义）；源 `if-match` 存在时按 RFC/AWS 优先级
+    忽略 `if-unmodified-since`（匹配的 if-match 不因过期时间头被误拒）；
   - **分块服务端复制（UploadPartCopy）**：`PUT /s3/<bucket>/<key>?partNumber=<N>&uploadId=<id>` +
     `x-amz-copy-source: /<srcBucket>/<srcKey>`（可选 `x-amz-copy-source-range: bytes=<first>-<last>`）
     → 200 `<CopyPartResult>`（`<ETag>` + `<LastModified>`）；源区间作为该 part 落盘（复用 part 配额双账本

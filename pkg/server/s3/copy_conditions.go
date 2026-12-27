@@ -78,6 +78,11 @@ func (s *Service) checkCopySourceConditions(r *http.Request, srcRoot *storage.Ro
 	if err := checkCopySourceETag(im, inm, etag); err != nil {
 		return err
 	}
+	// AWS S3/RFC 7232 优先级：源 `if-match` 存在时忽略 `if-unmodified-since`
+	// （if-match 为真 + 时间条件为假 ⇒ 仍复制成功，不得误拒 412）。
+	if im != "" {
+		ius = ""
+	}
 	return checkCopySourceTime(ims, ius, fi.ModTime())
 }
 

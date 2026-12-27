@@ -43,6 +43,7 @@ func TestCopyObject_SourcePreconditions(t *testing.T) {
 	}{
 		{"if-match 失配", map[string]string{"x-amz-copy-source": "/src-cond.bin", "x-amz-copy-source-if-match": `"wrong"`}, http.StatusPreconditionFailed},
 		{"if-match 匹配", map[string]string{"x-amz-copy-source": "/src-cond.bin", "x-amz-copy-source-if-match": srcETag}, http.StatusOK},
+		{"if-match 匹配时忽略 if-unmodified-since", map[string]string{"x-amz-copy-source": "/src-cond.bin", "x-amz-copy-source-if-match": srcETag, "x-amz-copy-source-if-unmodified-since": time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)}, http.StatusOK},
 		{"if-none-match 命中", map[string]string{"x-amz-copy-source": "/src-cond.bin", "x-amz-copy-source-if-none-match": srcETag}, http.StatusPreconditionFailed},
 		{"if-none-match 不命中", map[string]string{"x-amz-copy-source": "/src-cond.bin", "x-amz-copy-source-if-none-match": `"other"`}, http.StatusOK},
 		{"if-modified-since 未修改", map[string]string{"x-amz-copy-source": "/src-cond.bin", "x-amz-copy-source-if-modified-since": time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}, http.StatusPreconditionFailed},
