@@ -380,16 +380,25 @@ func (s *Service) purgeTrashAt(owner, volumeName string, root *storage.Root, tra
 	if !strings.HasPrefix(trashRel, trashPrefix) || trashEntryOrigRel(trashRel) == "" {
 		return &HTTPError{Status: 400, Message: "无效的回收站路径"}
 	}
-	// 配额释放与 EmptyTrash 同口径（按原 rel，宁少放不多放）。
-	s.releaseTrashEntryQuota(owner, volumeName, root, trashRel)
+	// 配额释放与 EmptyTrash 同口径（按原 rel，宁少放不多放）；先算释放量再删除，
+	// 仅在主条目删除成功后应用（删除失败时入场仍占盘，不得先释放配额/重试双放）；
+	// 同代 meta sidecar 成功删除后同样释放其 meta 桶配额。
+	mainRelease := s.planTrashEntryQuotaRelease(owner, volumeName, root, trashRel)
+	metaRel := trashRelMetaSibling(trashRel)
+	metaRelease := func() {}
+	if metaRel != "" {
+		metaRelease = s.planTrashEntryQuotaRelease(owner, volumeName, root, metaRel)
+	}
 	if err := root.Remove(trashRel); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("删除回收站条目: %w", err)
 	}
-	// 同代 meta sidecar：由主条目名推出（<flat>.__deleted__<nano> → <flat>.meta.__deleted__<nano>）。
-	if metaRel := trashRelMetaSibling(trashRel); metaRel != "" {
+	mainRelease()
+	if metaRel != "" {
 		if merr := root.Remove(metaRel); merr != nil && !os.IsNotExist(merr) {
 			s.rt.logger().Warn("回收站条目已删，但同代 meta 删除失败（残留 meta 待重试）",
 				"trash_rel", trashRel, "meta_rel", metaRel, "error", merr.Error())
+		} else {
+			metaRelease()
 		}
 	}
 	// 用户标签：键是 `sha256(原 rel)`，与 trash 条目名（flattenRel + nano 后缀）不同源
@@ -578,11 +587,13 @@ func (s *Service) emptyOneTrashEntry(absPath string, d os.DirEntry, walkErr erro
 	entryRel := trashEntryRel(trashAbs, absPath)
 	origRel := trashEntryOrigRel(entryRel)
 	// 释放量必须与**预留量**同口径（用户可见逻辑长度，非磁盘密文长度）——见
-	// trashEntryReleaseSize；文件仍存在（下面才 Remove）故 LogicalSize 可取。
-	s.releaseTrashEntryQuota(owner, volumeName, root, entryRel)
+	// trashEntryReleaseSize；删除前先规划（文件仍在故 LogicalSize/足迹可取），
+	// 删除成功后再应用，失败不释放。
+	release := s.planTrashEntryQuotaRelease(owner, volumeName, root, entryRel)
 	if rmErr := root.Remove(entryRel); rmErr != nil && !os.IsNotExist(rmErr) {
 		return 0, fmt.Errorf("清空回收站条目 %q 失败: %w", entryRel, rmErr)
 	}
+	release()
 	counted := 0
 	if origRel != "" {
 		counted = 1 // 不存在也算「不在了」（删除幂等；且该条目已在 walk 快照里）
@@ -629,44 +640,50 @@ func trashEntryRel(trashAbs, absPath string) string {
 	return trashPrefix + filepath.ToSlash(rel)
 }
 
-// releaseTrashEntryQuota 按 trash 条目名还原原 rel 并释放对应配额（B-MAJOR-3）：
+// planTrashEntryQuotaRelease 按 trash 条目名还原原 rel 并**规划**配额释放量（B-MAJOR-3）：
 // 主条目 `trash/<flat>.__deleted__` → 原 rel=user/...（ReleaseUsage user 桶）；
 // meta 条目 `trash/<flat>.meta.__deleted__` → meta/<origRel>.meta（ReleaseUsage meta 桶）。
-// 解析失败（flat 编码异常）跳过——配额由 reconcile 自愈。
-// B-C1 修复：入参 entryName 是**含 trash/ 前缀的完整条目路径**（与软删命名一致）——
-// 原实现传裸 e.Name() 与 guard HasPrefix("trash/") 不匹配 → 恒早退（配额释放死代码）。
-// 调用方（EmptyTrash/CleanupTrash）传 `trashPrefix + e.Name()`。
-func (s *Service) releaseTrashEntryQuota(owner, volName string, root *storage.Root, entryName string) {
+//
+// 返回闭包**只在条目确实删除成功后调用**（删除失败不得先释放，否则重试双放/配额低估）。
+// 释放量必须在删除前算（条目此刻仍在 trash 路径：LogicalSize / PhysFootprint 按 rel 索引随迁）；
+// 解析失败（flat 编码异常）返回 no-op——配额由 reconcile 自愈。
+func (s *Service) planTrashEntryQuotaRelease(owner, volName string, root *storage.Root, entryName string) func() {
+	noop := func() {}
 	size := trashEntryReleaseSize(root, entryName)
-	if size <= 0 {
-		return
+	if size <= 0 || !strings.HasPrefix(entryName, trashPrefix) {
+		return noop
 	}
 	inner := strings.TrimPrefix(entryName, trashPrefix)
 	before, _, ok := strings.Cut(inner, trashDeletedSuffix)
 	if !ok {
-		return
+		return noop
 	}
-	// **释放金额与写入/结算同源**（独立复审「释放≠结算」类根治，2026-10-18）：条目此刻仍**存在于
-	// trash 路径**（下面才 Remove）⇒ 可对**其自身路径**取卷自报实测足迹（`PhysFootprint` 按 rel
-	// 查索引，软删改名后索引随迁）。此前只用公式折算 ⇒ 对 `footprint ≠ 公式` 的卷（secretdata 的
-	// parity + meta pad）**少释放** ⇒ 幽灵占用/假 507。能力缺失/条目不在索引 ⇒ 回落原公式。
-	// meta 条目（软删随迁命名 <flat>.meta.__deleted__）→ 释放 meta/<origRel>.meta。
+	// **释放金额与写入/结算同源**（独立复审「释放≠结算」类根治，2026-10-18）：
+	// 此前只用公式折算 ⇒ 对 `footprint ≠ 公式` 的卷（secretdata 的 parity + meta pad）
+	// **少释放** ⇒ 幽灵占用/假 507。能力缺失/条目不在索引 ⇒ 回落原公式。
 	if before0, ok0 := strings.CutSuffix(before, trashMetaMarker); ok0 {
-		flat := before0
-		origRel := unflattenRel(flat)
+		origRel := unflattenRel(before0)
 		mrel := meta.MetaPath(origRel)
-		if scope := s.rt.quotaScope(owner, mrel); scope != nil {
-			// meta 侧写入按 **Stat 物理长度**记账（见 write_ops.go 的 metaSize 注释）⇒ 回落值为
-			// 原始 size（**不再**折算），足迹能力可用时以实测为准。
-			scope.ReleaseUsage(s.releaseChargeFor(volName, owner, entryName, size))
+		scope := s.rt.quotaScope(owner, mrel)
+		if scope == nil {
+			return noop
 		}
-		return
+		charge := s.releaseChargeFor(volName, owner, entryName, size)
+		if charge <= 0 {
+			return noop
+		}
+		return func() { scope.ReleaseUsage(charge) }
 	}
-	// 主条目 → 释放 user 桶原 rel。
 	origRel := unflattenRel(before)
-	if scope := s.rt.quotaScope(owner, origRel); scope != nil {
-		scope.ReleaseUsage(s.releaseChargeFor(volName, owner, entryName, physicalCharge(root, size)))
+	scope := s.rt.quotaScope(owner, origRel)
+	if scope == nil {
+		return noop
 	}
+	charge := s.releaseChargeFor(volName, owner, entryName, physicalCharge(root, size))
+	if charge <= 0 {
+		return noop
+	}
+	return func() { scope.ReleaseUsage(charge) }
 }
 
 // trashEntryReleaseSize 返回回收站条目应按**用户可见逻辑长度**释放的字节数。
@@ -756,8 +773,9 @@ func (s *Service) cleanupTrashWalk(owner, volName string, root *storage.Root, tr
 			return nil // 未过期
 		}
 		entryRel := trashEntryRel(trashAbs, absPath)
-		s.releaseTrashEntryQuota(owner, volName, root, entryRel)
+		release := s.planTrashEntryQuotaRelease(owner, volName, root, entryRel)
 		if root.Remove(entryRel) == nil {
+			release()
 			*cleaned++
 		}
 		return nil

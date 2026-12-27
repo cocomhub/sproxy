@@ -909,8 +909,8 @@ n
 
 - `file`（必填）：`GET /api/trash` 返回的 `trash_rel`；缺省 ⇒ `400`
 - `volume`（可选）：缺省 = **跨卷定位**（条目只存在于软删时所在卷）
-- 行为：按原 rel 释放配额 → 删除主文件 → 删除**同代** meta sidecar（同代 = 同一 `__deleted__` 后缀
-  的 nano；多代软删不会误删别代 meta）
+- 行为：删除主文件 → 删除**同代** meta sidecar（同代 = 同一 `__deleted__` 后缀的 nano；多代软删不会误删别代 meta）；
+  **删除成功后**才按原 rel 释放主文件与已删 meta sidecar 的配额（主删除失败不释放、不双放；meta 删除失败保留其配额并打 WARN）
 - 响应：`{"success": true, "message": "已彻底删除"}`；审计动作 `trash_purge`
 - 错误：条目不存在 ⇒ `404`；卷无权限/不存在 ⇒ 状态直传；其它 `500`
 
