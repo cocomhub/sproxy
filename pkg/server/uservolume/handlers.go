@@ -254,6 +254,14 @@ func decodeCreateUserVolumeRequest(w http.ResponseWriter, r *http.Request) (crea
 		sendJSON(w, map[string]string{"error": "name/type 必填"}, http.StatusBadRequest)
 		return req, false
 	}
+	if req.Capacity < 0 {
+		sendJSON(w, map[string]string{"error": "capacity 不能为负数"}, http.StatusBadRequest)
+		return req, false
+	}
+	if req.Unlimited && req.Capacity > 0 {
+		sendJSON(w, map[string]string{"error": "unlimited 与正数 capacity 不能同时设置"}, http.StatusBadRequest)
+		return req, false
+	}
 	// enclosure 是**内部装配机制**，不是可建卷类型：本字段唯一合法形态是 wrapper 类型
 	// （secretdata/secrets…，经 extra.target 声明嵌套封装）。显式拒绝并提示正确写法——
 	// 否则会走到 registry.NewBackend 报「类型未注册后端」，客户端无从判断该怎么改。

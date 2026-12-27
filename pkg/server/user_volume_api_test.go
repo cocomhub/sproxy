@@ -798,3 +798,30 @@ func TestListUserVolumes_ReportsDisabledState(t *testing.T) {
 		t.Fatalf("清除后应为 active：%+v", v)
 	}
 }
+
+// TestUserVolumeAPI_CreateCapacityValidation 锁定用户卷创建容量校验：
+// capacity 负数必须 400（旧实现被 LoadVolumeLimit 当 0=不限静默接受）；
+// unlimited=true 与正数 capacity 互斥，显式 400（不得静默忽略 unlimited）。
+func TestUserVolumeAPI_CreateCapacityValidation(t *testing.T) {
+	t.Parallel()
+	h, store := newUserVolumeAPIHandlers(t, false)
+	mux := userVolWrap(h, "alice")
+
+	cases := []struct {
+		name string
+		body map[string]any
+	}{
+		{"negative", map[string]any{"name": "negcap", "type": userVolumeTestType, "capacity": -1}},
+		{"unlimited_with_positive", map[string]any{"name": "conflictcap", "type": userVolumeTestType, "capacity": 100, "unlimited": true}},
+	}
+	for _, tc := range cases {
+		rec := postUserVolume(t, mux, tc.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: POST = %d, want 400 (body: %s)", tc.name, rec.Code, rec.Body.String())
+		}
+		name, _ := tc.body["name"].(string)
+		if v, gerr := store.Get("alice", name); gerr != nil || v != nil {
+			t.Fatalf("%s: 400 不得落盘卷, got v=%v err=%v", tc.name, v, gerr)
+		}
+	}
+}
