@@ -67,11 +67,37 @@ func writeRestoreJournal(path string, j *RestoreJournal) error {
 	if err != nil {
 		return fmt.Errorf("databackup: 序列化 restore journal 失败: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("databackup: 创建 journal 目录失败: %w", err)
+	dir := filepath.Dir(path)
+	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+		return fmt.Errorf("databackup: 创建 journal 目录失败: %w", mkErr)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".sproxy-restore-journal-*.tmp")
+	if err != nil {
+		return fmt.Errorf("databackup: 创建 journal 临时文件失败: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("databackup: 设置 journal 权限失败: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
 		return fmt.Errorf("databackup: 写 restore journal 失败: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("databackup: 同步 restore journal 失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("databackup: 关闭 restore journal 失败: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("databackup: 提交 restore journal 失败: %w", err)
+	}
+	if d, derr := os.Open(dir); derr == nil {
+		_ = d.Sync() // 目录 fsync 为尽力而为（Windows 不支持；journal 文件本身已 fsync+rename）
+		_ = d.Close()
 	}
 	return nil
 }
@@ -89,11 +115,13 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 		return nil, fmt.Errorf("databackup: 不支持的 restore journal 格式 %q", j.Format)
 	}
 	for _, t := range j.Targets {
-		if !filepath.IsAbs(t.Target) || t.Staging == "" {
+		if t.RootID == "" || !filepath.IsAbs(t.Target) ||
+			!filepath.IsAbs(t.Staging) || (t.PreRestore != "" && !filepath.IsAbs(t.PreRestore)) {
 			return nil, fmt.Errorf("databackup: restore journal target 路径非法: %+v", t)
 		}
 	}
-	if j.Config != nil && !filepath.IsAbs(j.Config.Target) {
+	if j.Config != nil && (!filepath.IsAbs(j.Config.Target) || !filepath.IsAbs(j.Config.Staging) ||
+		(j.Config.PreRestore != "" && !filepath.IsAbs(j.Config.PreRestore))) {
 		return nil, fmt.Errorf("databackup: restore journal config 路径非法: %+v", j.Config)
 	}
 	return &j, nil

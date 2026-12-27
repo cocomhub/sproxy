@@ -57,6 +57,11 @@ func rewriteConfigRootPaths(root *yaml.Node, plan *RestorePlan) {
 	if n, ok := findYamlMapValue(root, "cache_pools"); ok {
 		rewriteCachePoolsNode(n, plan)
 	}
+	if n, ok := findYamlMapValue(root, "state_store"); ok {
+		if dir, dok := findYamlMapValue(n, "dir"); dok && dir.Kind == yaml.ScalarNode {
+			dir.Value = rewriteRestorePathValue(dir.Value, plan)
+		}
+	}
 }
 
 func rewriteStorageRootNode(root *yaml.Node, plan *RestorePlan) {
@@ -208,7 +213,10 @@ func rewriteVolumeRecordsUnderStaging(staging string, plan *RestorePlan) (int, e
 func rewriteOwnerVolumeRecords(dir string, plan *RestorePlan) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, nil
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("databackup: 读取用户卷记录目录 %q 失败: %w", dir, err)
 	}
 	count := 0
 	for _, e := range entries {
@@ -241,7 +249,7 @@ func rewriteVolumeRecordJSON(path string, plan *RestorePlan) (bool, error) {
 	}
 	var oldRoot string
 	if uerr := json.Unmarshal(raw, &oldRoot); uerr != nil {
-		return false, nil // 非字符串 root：保留原样
+		return false, fmt.Errorf("databackup: 用户卷记录 %q 的 root 不是字符串: %w", path, uerr)
 	}
 	newRoot, mapped := plan.MapOldPath(oldRoot)
 	if !mapped || newRoot == oldRoot {

@@ -876,7 +876,8 @@ sproxy restore recover --journal /tmp/restore.json
 ```
 
 - 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、
-  缓存池 storages 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写（保留 `extra_enc`/未知字段）；
+  `local_volume_roots`、`state_store.dir`、缓存池 storages 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写
+  （保留 `extra_enc`/未知字段）；用户卷记录解析失败/root 非字符串会 fail-closed 中止恢复并回滚；
   配置文件同时执行 `config_version` 迁移与校验。
 - 加密归档：`--encrypt-key-file` 接受 **32 字节原始 AES-256 密钥**（Unix 要求权限 0600，密钥文件不得位于被备份 root 内；
   不做 KDF/不写入归档）；外层格式 `SPBK1 ` + 版本/算法/块大小/随机前缀，分块 AES-256-GCM 的

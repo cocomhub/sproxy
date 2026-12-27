@@ -330,6 +330,9 @@ func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader) error
 }
 
 func extractSymlink(root *os.Root, rel string, hdr *tar.Header) error {
+	if err := validateSymlinkTarget(filepath.ToSlash(rel), hdr.Linkname); err != nil {
+		return fmt.Errorf("databackup: 符号链接 %s 目标 %q 不安全: %w", rel, hdr.Linkname, err)
+	}
 	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return err
 	}

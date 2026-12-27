@@ -245,3 +245,89 @@ func TestBuildRestorePlan_RejectsCrossLayoutVersion(t *testing.T) {
 		t.Fatalf("跨布局版本应拒绝，got %v", err)
 	}
 }
+
+func TestApplyRestore_RewritesStateStoreDir(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old-data")
+	oldState := filepath.Join(base, "old-state")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(oldState, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldState, "state.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		StorageRoot: oldRoot, ConfigVersion: 1,
+		StateStore: config.StateStoreConfig{Type: "local", Dir: oldState},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "state.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + oldRoot + "\nstate_store:\n  type: local\n  dir: " + oldState + "\n")
+	if _, cerr := Create(context.Background(), plan, CreateOptions{
+		ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData, CreatedAt: time.Unix(1700000000, 0),
+	}, f); cerr != nil {
+		_ = f.Close()
+		t.Fatal(cerr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	newRoot := filepath.Join(base, "new-data")
+	newState := filepath.Join(base, "new-state")
+	cfgOut := filepath.Join(base, "new.yaml")
+	journal := filepath.Join(base, "j.json")
+	if _, aerr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot, "state_store": newState},
+		ConfigOut:   cfgOut,
+		JournalPath: journal,
+	}); aerr != nil {
+		t.Fatalf("ApplyRestore: %v", aerr)
+	}
+	got, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), newState) || strings.Contains(string(got), oldState) {
+		t.Fatalf("state_store.dir 未重写: %s", got)
+	}
+	if data, err := os.ReadFile(filepath.Join(newState, "state.json")); err != nil || string(data) != "{}" {
+		t.Fatalf("state_store 数据未恢复: %v %q", err, data)
+	}
+}
+
+func TestRewriteOwnerVolumeRecords_FailsClosedOnReadOrBadRoot(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	plan := &RestorePlan{PathMap: []PathMapping{{OldRoot: filepath.Join(base, "old"), NewRoot: filepath.Join(base, "new")}}}
+	dir := filepath.Join(base, "b", "meta", "volume")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec := filepath.Join(dir, "v.json")
+	if err := os.WriteFile(rec, []byte(`{"root":123}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rewriteOwnerVolumeRecords(dir, plan); err == nil {
+		t.Fatal("root 非字符串记录应报错（不得静默保留旧路径）")
+	}
+	if err := os.WriteFile(rec, []byte(`{bad json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rewriteOwnerVolumeRecords(dir, plan); err == nil {
+		t.Fatal("损坏记录应报错（不得静默跳过 root 改写）")
+	}
+}
