@@ -83,6 +83,9 @@ func (h conditionalHandler) serveMoveCopy(w http.ResponseWriter, r *http.Request
 	case http.StatusConflict:
 		http.Error(w, "409 目标父集合不存在", http.StatusConflict)
 		return
+	case http.StatusForbidden:
+		http.Error(w, "403 目标位于源集合子树内", http.StatusForbidden)
+		return
 	}
 	h.next.ServeHTTP(w, r)
 }
@@ -110,7 +113,15 @@ func (h conditionalHandler) checkMoveCopy(r *http.Request) int {
 	if perr != nil {
 		return 0
 	}
-	parent := path.Dir(cleanRel(u.Path))
+	srcRel := cleanRel(r.URL.Path)
+	dstRel := cleanRel(u.Path)
+	// RFC 4918 §9.8.5/§9.9.4：集合 COPY/MOVE 到自身或自身子树必须拒绝（403）。
+	// 上游 x/net copyFiles 未防护（TODO），infinite-depth COPY /A → /A/B 会递归自复制到
+	// 1000 层后 500，并在源目录内留下多层脏目录；MOVE 也必须先拒绝而非落到底层 400。
+	if copyMoveTargetInsideSelf(entry, srcRel, dstRel) {
+		return http.StatusForbidden
+	}
+	parent := path.Dir(dstRel)
 	if parent == "." || parent == "" || parent == "/" {
 		return 0
 	}
@@ -125,6 +136,14 @@ func (h conditionalHandler) checkMoveCopy(r *http.Request) int {
 		return http.StatusConflict
 	}
 	return 0
+}
+
+// copyMoveTargetInsideSelf 判断集合 COPY/MOVE 目标是否为源自身或源子树。
+func copyMoveTargetInsideSelf(entry *sync.Entry, srcRel, dstRel string) bool {
+	if entry == nil || !entry.IsDir {
+		return false
+	}
+	return dstRel == srcRel || srcRel == "" || strings.HasPrefix(dstRel, srcRel+"/")
 }
 
 // isUnsafeMethod 判断方法是否可能修改资源（条件请求只对这些方法有意义）。
