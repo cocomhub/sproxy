@@ -46,6 +46,10 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, CreateResponse{Success: false, Message: "filename 不能为空"}, http.StatusBadRequest)
 		return
 	}
+	if req.MaxDownloads < 0 {
+		sendJSON(w, CreateResponse{Success: false, Message: "max_downloads 不能为负数"}, http.StatusBadRequest)
+		return
+	}
 	remotePath, err := pathguard.ValidateFilePath(req.Filename)
 	if err != nil {
 		sendJSON(w, CreateResponse{Success: false, Message: errMsgInvalidFilename}, http.StatusBadRequest)
@@ -59,7 +63,7 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.validateSourceFile(r.Context(), w, src) {
 		return
 	}
-	ttl, ok := resolveShareTTL(w, req.TTL)
+	ttl, ok := resolveShareTTL(w, string(req.TTL))
 	if !ok {
 		return
 	}
@@ -612,16 +616,42 @@ func (s *Service) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, CreateResponse{Success: true, Message: "分享链接已撤销"}, http.StatusOK)
 }
 
+// shareTTLString 接受 JSON 字符串或 JSON 数字（如 `"7"` / `7`，均表示 7 天）：
+// 文档约定 TTL 支持纯数字天数，但直接声明为 string 会让 JSON number 在解码阶段失败。
+type shareTTLString string
+
+func (t *shareTTLString) UnmarshalJSON(b []byte) error {
+	raw := strings.TrimSpace(string(b))
+	if raw == "" || raw == "null" {
+		*t = ""
+		return nil
+	}
+	if raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*t = shareTTLString(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*t = shareTTLString(n.String())
+	return nil
+}
+
 type shareCreateRequest struct {
 	Filename string `json:"filename"`
 	// Volume 是分享源的卷名（可选）。缺省 = 自动定位（本地卷优先，未命中再扫外部卷）；
 	// 多卷存在同名 rel 时应显式指定。外部卷/加密卷（如 secretdata vault）靠它或自动扫描命中。
-	Volume       string `json:"volume"`
-	TTL          string `json:"ttl"`
-	MaxDownloads int    `json:"max_downloads"`
-	OneTime      bool   `json:"one_time"`
-	ReadOnly     bool   `json:"readonly"`
-	Watermark    string `json:"watermark"`
+	Volume       string         `json:"volume"`
+	TTL          shareTTLString `json:"ttl"`
+	MaxDownloads int            `json:"max_downloads"`
+	OneTime      bool           `json:"one_time"`
+	ReadOnly     bool           `json:"readonly"`
+	Watermark    string         `json:"watermark"`
 	// Password 是访问口令（明文，仅本请求内使用；服务端只存 scrypt 哈希）。
 	Password string `json:"password"`
 }
