@@ -31,7 +31,6 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/size"
-	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -39,6 +38,10 @@ import (
 
 // MultipartPartPrefix 是 part 文件前缀（chunk 桶内）。
 const MultipartPartPrefix = "s3mp-"
+
+// S3CompleteTempPrefix 是 CompleteMultipartUpload 拼接临时文件前缀（chunk 桶内）：
+// 成功 AtomicRename 到目标，失败/崩溃残留由 SweepStaleMultipart 清理（不计账）。
+const S3CompleteTempPrefix = "s3complete-"
 
 // MultipartPartETagPrefix 是 **part ETag sidecar** 前缀（chunk 桶内，形如 `s3etag-<id>-<N>`）。
 //
@@ -386,38 +389,24 @@ func (s *Service) s3CompleteMeasure(w http.ResponseWriter, plan *s3CompletePlan)
 	}, true
 }
 
-// removePartialS3 删除半截目标 + 其旧 sidecar：multipart complete 失败清理若只删主文件，
-// 已有对象的旧 sidecar 成孤儿/陈旧（读校验固化失败、meta 桶配额虚高；P2 对抗评审）。
-// sidecar 删除成功后才释放其配额；删除失败时文件仍在盘上，释放会造成账本少算。
-func (s *Service) removePartialS3(owner string, root *storage.Root, rel string) {
-	_ = root.Remove(rel)
-	mrel := meta.MetaPath(rel)
-	metaSize := int64(0)
-	if fi, serr := root.Stat(mrel); serr == nil && fi != nil {
-		metaSize = fi.Size()
-	}
-	if rerr := root.Remove(mrel); rerr != nil && !os.IsNotExist(rerr) {
-		s.d.Logger.Warn("s3: 清理半截目标 meta 失败（配额保留）", "rel", rel, "meta", mrel, "error", rerr)
-		return
-	}
-	if metaSize > 0 {
-		if scope := s.d.QuotaScopeFor(owner, mrel); scope != nil {
-			scope.ReleaseUsage(metaSize)
-		}
-	}
+// s3CompleteTempRel 返回本次 complete 的拼接临时路径（chunk 桶内，成功后原子 rename 到目标）。
+func s3CompleteTempRel(uploadID string) string {
+	return storage.ChunkPrefix + S3CompleteTempPrefix + uploadID + ".tmp"
 }
 
-// s3CompleteWriteParts 打开目标文件并逐 part 单遍拷贝+哈希+ETag 校验；
-// 任一失败已回包并清理（关目标 + 删半截目标），返回 ok=false 与累积的 md5 字节。
-func (s *Service) s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) ([]byte, bool) {
-	// 9. 打开目标 + 逐 part 单遍拷贝+哈希。
+// s3CompleteWriteParts 把各 part 顺序拼接到**临时文件**（逐 part 单遍拷贝+哈希+ETag 校验）；
+// 任一失败已回包并清理临时文件（**既有目标对象保持原样**，S3 语义：失败的 complete 不得
+// 破坏替换前的对象），返回 ok=false。
+func (s *Service) s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) (string, []byte, bool) {
+	tempRel := s3CompleteTempRel(plan.uploadID)
+	removeTemp := func() { _ = plan.root.Remove(tempRel) }
 	// 目标写走**用户可见**入口：加密卷 transparent 加密落盘（raw OpenFile 会写明文 =
 	// at-rest 加密被绕过，评审 P0 的 multipart 面）。in-flight part 仍是明文暂存（分片
 	// 可续传，且 GCM 流不可拼接）——finalize 单遍加密。
-	f, err := rootfs.WriteUserVisible(plan.root, plan.rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := rootfs.WriteUserVisible(plan.root, tempRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		http.Error(w, "s3: 目标创建失败", http.StatusInternalServerError)
-		return nil, false
+		return "", nil, false
 	}
 	// 各 part 原始 md5 字节（复合 ETag 用：hex(md5(concat(md5(p1)...)))-N）。
 	var partMd5s []byte
@@ -425,38 +414,39 @@ func (s *Service) s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePl
 		partRel := storage.ChunkPrefix + MultipartPartPrefix + plan.uploadID + storage.PartSuffix + strconv.Itoa(p.PartNumber)
 		pf, perr := plan.root.Open(partRel)
 		if perr != nil {
-			f.Close()
-			s.removePartialS3(plan.owner, plan.root, plan.rel)
+			_ = f.Close()
+			removeTemp()
 			http.Error(w, fmt.Sprintf("s3: part %d 缺失", p.PartNumber), http.StatusBadRequest)
-			return nil, false
+			return "", nil, false
 		}
 		hasher := md5.New() //nolint:gosec // G401: S3 ETag 协议要求 MD5（内容校验标识，非安全用途）
 		_, cerr := io.Copy(io.MultiWriter(f, hasher), pf)
-		pf.Close()
+		_ = pf.Close()
 		if cerr != nil {
-			f.Close()
-			s.removePartialS3(plan.owner, plan.root, plan.rel)
+			_ = f.Close()
+			removeTemp()
 			http.Error(w, "s3: part 拼接失败", http.StatusInternalServerError)
-			return nil, false
+			return "", nil, false
 		}
 		actual := hex.EncodeToString(hasher.Sum(nil))
 		if NormalizeETag(p.ETag) != actual {
-			f.Close()
-			s.removePartialS3(plan.owner, plan.root, plan.rel)
+			_ = f.Close()
+			removeTemp()
 			http.Error(w, fmt.Sprintf("s3: part %d ETag 不匹配（期望 %s 实际 %s）", p.PartNumber, NormalizeETag(p.ETag), actual), http.StatusBadRequest)
-			return nil, false
+			return "", nil, false
 		}
 		partMd5s = append(partMd5s, hasher.Sum(nil)...)
 		// 删除即释放该 part 的记账（净账 = 目标文件；未删除的 part 保留记账，允许重试）。
 		plan.led.removePartReleasing(plan.root, partRel)
 	}
 	if f.Close() != nil {
-		s.removePartialS3(plan.owner, plan.root, plan.rel)
+		removeTemp()
 		http.Error(w, "s3: 目标关闭失败", http.StatusInternalServerError)
-		return nil, false
+		return "", nil, false
 	}
-	return partMd5s, true
+	return tempRel, partMd5s, true
 }
+
 func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, key string) {
 	// 1. body 有界（审查批次10 P1 姊妹面，OOM DoS）。
 	body, ok := s3CompleteReadBody(w, r)
@@ -473,12 +463,19 @@ func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, ke
 	if !ok {
 		return
 	}
-	// 9. OpenFile 目标 + 逐 part 单遍拷贝+哈希（删除即释放该 part 的在途记账）。
-	partMd5s, ok := s.s3CompleteWriteParts(w, plan)
+	// 9. 写临时拼接文件 + 逐 part 单遍拷贝+哈希（删除即释放该 part 的在途记账）。
+	tempRel, partMd5s, ok := s.s3CompleteWriteParts(w, plan)
 	if !ok {
 		return
 	}
-	// 10. 目标计入（parts → 目标，净账 = 目标大小；口径折算在 commitTarget 内，见其注释）。
+	// 10. 原子替换目标（临时文件 → 目标）：rename 失败（如封印/父路径被占）时旧对象保持原样，
+	// 只清临时文件；成功后旧对象才被新内容替换（失败不掉旧数据的 S3 语义）。
+	if rerr := plan.root.AtomicRename(tempRel, plan.rel); rerr != nil {
+		_ = plan.root.Remove(tempRel)
+		http.Error(w, "s3: 目标替换失败", http.StatusInternalServerError)
+		return
+	}
+	// 11. 目标计入（parts → 目标，净账 = 目标大小；口径折算在 commitTarget 内，见其注释）。
 	settle.CommitTarget(plan.root, plan.rel, total)
 
 	_ = plan.root.Remove(storage.ChunkPrefix + MultipartPartPrefix + plan.uploadID + ".meta")
@@ -518,10 +515,29 @@ func (s *Service) SweepStaleMultipart(root *storage.Root) int {
 		s.removeMultipartSession(root, entries, uploadID)
 		swept++
 	}
+	s.sweepStaleCompleteTemps(root, entries)
 	if swept > 0 {
 		s.d.Logger.Info("s3: 清扫过期孤儿分块会话", "sessions", swept)
 	}
 	return swept
+}
+
+// sweepStaleCompleteTemps 清理崩溃残留的 complete 拼接临时文件（chunk 桶内
+// `s3complete-*.tmp`，超过 MultipartOrphanTTL 才清；不计账——临时文件从未入账）。
+func (s *Service) sweepStaleCompleteTemps(root *storage.Root, entries []os.DirEntry) {
+	now := time.Now()
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), S3CompleteTempPrefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) < MultipartOrphanTTL {
+			continue
+		}
+		if rerr := root.Remove(storage.ChunkPrefix + e.Name()); rerr != nil {
+			s.d.Logger.Warn("s3: 清理过期 complete 临时文件失败", "entry", e.Name(), "error", rerr)
+		}
+	}
 }
 
 // staleMultipartSession 判定条目是否为**过期的**分块会话 meta（`s3mp-<id>.meta` 且 mtime

@@ -424,8 +424,8 @@ func TestMultipartComplete_RejectsBadRequests(t *testing.T) {
 	})
 }
 
-// TestMultipartComplete_ETagMismatchKeepsParts part ETag 不符：400 + 半截目标清理，
-// parts 与记账**保留**（允许重试，不得用失败兑换超额写入）。
+// TestMultipartComplete_ETagMismatchKeepsParts part ETag 不符：400，**既有目标原样保留**
+// （S3 语义：失败的 CompleteMultipartUpload 不得破坏替换前已存在的对象），parts 与记账保留。
 func TestMultipartComplete_ETagMismatchKeepsParts(t *testing.T) {
 	t.Parallel()
 	f := newTestFixture(t)
@@ -442,14 +442,52 @@ func TestMultipartComplete_ETagMismatchKeepsParts(t *testing.T) {
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("ETag 不符 complete = %d, want 400 body=%q", bad.Code, bad.Body.String())
 	}
-	if f.exists("user/" + key) {
-		t.Fatal("失败后不应留下半截目标文件")
+	if got := f.readUserFile(t, key); got != "stale-content" {
+		t.Fatalf("失败的 complete 必须保留既有目标内容, got %q", got)
 	}
 	if !f.exists(f.partRel(uploadID, 1)) {
 		t.Fatal("失败重试语义：part 必须保留")
 	}
 	if got := f.chunks().Usage(); got != int64(len(data)) {
 		t.Fatalf("失败后 part 记账=%d, want %d（保留）", got, len(data))
+	}
+}
+
+// TestMultipartComplete_OverwriteAtomic 失败的 complete（ETag 不符）不得破坏既有 S3 对象，
+// 成功的 complete 用新内容原子替换；临时拼接文件不得残留。
+func TestMultipartComplete_OverwriteAtomic(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	key := "overwrite-atomic.bin"
+	put := f.do(http.MethodPut, "/s3/"+key, []byte("OLD-OBJECT"), true)
+	if put.Code != http.StatusCreated {
+		t.Fatalf("PUT old = %d body=%q", put.Code, put.Body.String())
+	}
+	// 失败路径：错误 ETag ⇒ 400，旧对象内容仍在。
+	up1 := f.initiate(key)
+	if rec := f.putPart(key, up1, 1, []byte("NEW-PART")); rec.Code != http.StatusOK {
+		t.Fatalf("part = %d", rec.Code)
+	}
+	if rec := f.complete(key, up1, []CompletePart{{PartNumber: 1, ETag: `"wrong"`}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("错误 ETag complete = %d, want 400", rec.Code)
+	}
+	if got := f.do(http.MethodGet, "/s3/"+key, nil, true); got.Code != http.StatusOK || got.Body.String() != "OLD-OBJECT" {
+		t.Fatalf("失败 complete 不得破坏既有对象: status=%d body=%q", got.Code, got.Body.String())
+	}
+	// 成功路径：同一会话用正确 ETag 重试 ⇒ 200，目标替换为 part 内容，临时文件无残留。
+	etag := md5Hex([]byte("NEW-PART"))
+	if rec := f.complete(key, up1, []CompletePart{{PartNumber: 1, ETag: etag}}); rec.Code != http.StatusOK {
+		t.Fatalf("正确 ETag complete = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if got := f.do(http.MethodGet, "/s3/"+key, nil, true); got.Code != http.StatusOK || got.Body.String() != "NEW-PART" {
+		t.Fatalf("成功 complete 应替换目标: status=%d body=%q", got.Code, got.Body.String())
+	}
+	if entries, err := f.root.ReadDir("chunk"); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), S3CompleteTempPrefix) {
+				t.Fatalf("临时拼接文件残留: %s", e.Name())
+			}
+		}
 	}
 }
 
@@ -1060,5 +1098,24 @@ func TestMultipartBodyLimit_413(t *testing.T) {
 	}
 	if got := f.chunks().Usage(); got != 0 {
 		t.Fatalf("超限请求不得入账, usage=%d", got)
+	}
+}
+
+// TestSweepStaleMultipart_RemovesStaleCompleteTemp 崩溃残留的 complete 临时文件超过 TTL 被清扫；
+// 新鲜临时文件保留（可能正在 complete）。
+func TestSweepStaleMultipart_RemovesStaleCompleteTemp(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	stale := storage.ChunkPrefix + S3CompleteTempPrefix + "stale.tmp"
+	fresh := storage.ChunkPrefix + S3CompleteTempPrefix + "fresh.tmp"
+	f.writeRaw(stale, []byte("x"))
+	f.writeRaw(fresh, []byte("y"))
+	f.ageFile(stale, 25*time.Hour)
+	f.svc.SweepStaleMultipart(f.root)
+	if f.exists(stale) {
+		t.Fatal("过期 complete 临时文件应被清扫")
+	}
+	if !f.exists(fresh) {
+		t.Fatal("未过期 complete 临时文件不得删除")
 	}
 }
