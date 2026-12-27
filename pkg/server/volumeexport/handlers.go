@@ -391,7 +391,14 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 	res := ImportResult{Success: true, Message: "导入完成"}
 
 	// 先扫一遍收集 manifest.json（tar 条目可能乱序；manifest 通常尾部）。
-	manifestRaw, pending, scanErrs := collectImportEntries(tar.NewReader(r.Body))
+	// 普通文件条目落临时目录（spool），不整批驻留内存；结束统一清理。
+	spoolDir, serr := os.MkdirTemp("", "sproxy-import-*")
+	if serr != nil {
+		sendJSON(w, ImportResult{Success: false, Message: "导入暂存目录创建失败"}, http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = os.RemoveAll(spoolDir) }()
+	manifestRaw, pending, scanErrs := collectImportEntries(tar.NewReader(r.Body), spoolDir)
 	res.Failed += len(scanErrs)
 	res.Errors = append(res.Errors, scanErrs...)
 
@@ -406,7 +413,7 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 	for _, p := range pending {
 		ic := &importEntryCtx{
 			r: r, owner: owner, explicitVol: explicitVol, overwrite: overwrite,
-			name: p.name, content: p.content, mtime: p.mtime,
+			name: p.name, blob: p.blob, mtime: p.mtime,
 			haveManifest: haveManifest, manifestCS: manifestCS, manifestSize: manifestSize, manifestMT: manifestMT,
 			res: &res,
 		}
@@ -429,16 +436,37 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, res, http.StatusOK)
 }
 
+// maxImportEntryBytes 是导入单条目上限（超过拒绝，不截断）。
+const maxImportEntryBytes int64 = 1 << 30
+
+// importBlob 是导入条目在临时目录中的落盘内容（流式校验/写盘时按需重开）。
+type importBlob struct {
+	path string
+	size int64
+}
+
+func (b importBlob) open() (*os.File, error) { return os.Open(b.path) }
+
+func (b importBlob) checksum() (string, error) {
+	f, err := b.open()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	return checksum.Reader(f)
+}
+
 // importPendingEntry 是导入扫描阶段暂存的单个 tar 文件条目。
 type importPendingEntry struct {
-	name    string
-	content []byte
-	mtime   int64
+	name  string
+	blob  importBlob
+	mtime int64
 }
 
 // collectImportEntries 先扫一遍 tar 流：收集 manifest.json 原始字节与全部普通文件条目到
-// pending。返回 (manifestRaw, pending, 扫描阶段错误列表)；tar 损坏即中止扫描（返回已收集部分）。
-func collectImportEntries(tr *tar.Reader) ([]byte, []importPendingEntry, []string) {
+// pending（条目内容流式落 spool 临时文件，不驻留内存）。返回 (manifestRaw, pending,
+// 扫描阶段错误列表)；tar 损坏即中止扫描（返回已收集部分）。
+func collectImportEntries(tr *tar.Reader, spoolDir string) ([]byte, []importPendingEntry, []string) {
 	var manifestRaw []byte
 	var pending []importPendingEntry
 	var scanErrs []string
@@ -454,22 +482,80 @@ func collectImportEntries(tr *tar.Reader) ([]byte, []importPendingEntry, []strin
 		if hdr.Typeflag != tar.TypeReg {
 			continue // 目录/符号链接等非普通文件条目忽略
 		}
-		data, rerr := io.ReadAll(io.LimitReader(tr, 1<<30)) // 单文件上限 1 GiB（超大走分块上传）
-		if rerr != nil {
-			scanErrs = append(scanErrs, fmt.Sprintf("读条目 %s 失败: %v", hdr.Name, rerr))
+		raw, entry, serr := scanImportEntry(tr, hdr, spoolDir)
+		if serr != nil {
+			scanErrs = append(scanErrs, fmt.Sprintf("条目 %s 处理失败: %v", hdr.Name, serr))
 			continue
 		}
-		if hdr.Name == "manifest.json" {
-			manifestRaw = data
-			continue
+		if entry != nil {
+			pending = append(pending, *entry)
+		} else {
+			manifestRaw = raw
 		}
-		mtime := int64(0)
-		if !hdr.ModTime.IsZero() {
-			mtime = hdr.ModTime.UnixNano()
-		}
-		pending = append(pending, importPendingEntry{name: hdr.Name, content: data, mtime: mtime})
 	}
 	return manifestRaw, pending, scanErrs
+}
+
+// scanImportEntry 处理单个普通条目：manifest.json 读入内存（尾部清单需先解析），
+// 其余条目流式落 spool 文件。非 manifest 返回 raw=nil、entry!=nil；manifest 返回 raw、
+// entry=nil。
+func scanImportEntry(tr *tar.Reader, hdr *tar.Header, spoolDir string) ([]byte, *importPendingEntry, error) {
+	if hdr.Name == "manifest.json" {
+		raw, err := readImportManifest(tr, hdr.Size)
+		return raw, nil, err
+	}
+	blob, err := spoolImportEntry(tr, hdr.Size, spoolDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	mtime := int64(0)
+	if !hdr.ModTime.IsZero() {
+		mtime = hdr.ModTime.UnixNano()
+	}
+	return nil, &importPendingEntry{name: hdr.Name, blob: blob, mtime: mtime}, nil
+}
+
+// readImportManifest 读取 manifest.json 原始字节（单文件上限同条目上限，不静默截断）。
+func readImportManifest(tr *tar.Reader, size int64) ([]byte, error) {
+	if size < 0 || size > maxImportEntryBytes {
+		return nil, fmt.Errorf("条目大小 %d 超过单文件上限 %d 字节", size, maxImportEntryBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(tr, size))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != size {
+		return nil, fmt.Errorf("条目数据不完整: 期望 %d 字节，实际 %d", size, len(data))
+	}
+	return data, nil
+}
+
+// spoolImportEntry 把单个 tar 条目流式写入 spoolDir 临时文件；超限直接拒绝（不截断），
+// 失败清理残文件。
+func spoolImportEntry(src io.Reader, size int64, spoolDir string) (importBlob, error) {
+	if size < 0 || size > maxImportEntryBytes {
+		return importBlob{}, fmt.Errorf("条目大小 %d 超过单文件上限 %d 字节", size, maxImportEntryBytes)
+	}
+	f, err := os.CreateTemp(spoolDir, "entry-*")
+	if err != nil {
+		return importBlob{}, fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	path := f.Name()
+	n, copyErr := io.Copy(f, io.LimitReader(src, size))
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(path)
+		return importBlob{}, fmt.Errorf("读取条目失败: %w", copyErr)
+	}
+	if n != size {
+		_ = os.Remove(path)
+		return importBlob{}, fmt.Errorf("条目数据不完整: 期望 %d 字节，实际 %d", size, n)
+	}
+	if closeErr != nil {
+		_ = os.Remove(path)
+		return importBlob{}, fmt.Errorf("写临时文件失败: %w", closeErr)
+	}
+	return importBlob{path: path, size: size}, nil
 }
 
 // parseImportManifest 解析 manifest 字节流；无字节 = 无清单（返回 haveManifest=false）。
@@ -514,7 +600,7 @@ type importEntryCtx struct {
 	explicitVol  string
 	overwrite    bool
 	name         string // tar 条目名（user/<rel>）
-	content      []byte
+	blob         importBlob
 	mtime        int64
 	haveManifest bool
 	manifestCS   map[string]string
@@ -532,7 +618,7 @@ type importWriteCtx struct {
 	probeVol    string
 	explicitVol string
 	userRel     string // 写盘用户相对路径（不含 user/ 前缀）
-	content     []byte
+	blob        importBlob
 	overwrite   bool
 	exists      bool
 	res         *ImportResult
@@ -554,9 +640,11 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 	userRel, _ := strings.CutPrefix(filepath.ToSlash(ic.name), "user/")
 
 	// manifest 校验：条目 checksum 与清单不一致 → 该条目标记失败并跳过（设计文档）。
-	if mismatch, merr := manifestMismatch(ic.name, ic.content, ic.haveManifest, ic.manifestCS); merr != nil {
-		return merr
-	} else if mismatch {
+	contentCS, cerr := ic.blob.checksum()
+	if cerr != nil {
+		return cerr
+	}
+	if manifestChecksumMismatch(ic.name, contentCS, ic.haveManifest, ic.manifestCS) {
 		ic.res.Skipped++
 		ic.res.Errors = append(ic.res.Errors, fmt.Sprintf("%s: checksum 与 manifest 不符（跳过）", ic.name))
 		return nil
@@ -571,10 +659,6 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 	probeVol := ic.explicitVol
 	if probeVol == "" && s.volSet != nil {
 		probeVol = s.set().Default().Name
-	}
-	contentCS, cerr := checksum.Reader(bytes.NewReader(ic.content))
-	if cerr != nil {
-		return cerr
 	}
 	if s.localFileExists == nil {
 		return errNotWired // 未注入（零值 Service）：显式报错而非 panic
@@ -591,7 +675,7 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 
 	wc := &importWriteCtx{
 		r: ic.r, name: ic.name, owner: ic.owner, probeVol: probeVol,
-		explicitVol: ic.explicitVol, userRel: userRel, content: ic.content,
+		explicitVol: ic.explicitVol, userRel: userRel, blob: ic.blob,
 		overwrite: ic.overwrite, exists: exists, res: ic.res,
 	}
 	input := files.WriteFileInput{
@@ -599,10 +683,10 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 		RemotePath:       userRel,
 		ExplicitVol:      ic.explicitVol,
 		ExpectedChecksum: contentCS,
-		ClientSize:       int64(len(ic.content)),
+		ClientSize:       ic.blob.size,
 		Mtime:            importEntryMTime(ic),
 	}
-	if _, werr := s.fileService().WriteFile(ic.r.Context(), input, bytes.NewReader(ic.content)); werr != nil {
+	if werr := s.writeImportBlob(ic.r.Context(), ic.blob, input); werr != nil {
 		return s.resolveWriteError(wc, input, werr)
 	}
 	ic.res.Imported++
@@ -625,18 +709,34 @@ func importEntryMTime(ic *importEntryCtx) int64 {
 
 // manifestMismatch 校验条目 checksum 与清单是否一致（无清单/无该条目/空期望 = 通过）。
 func manifestMismatch(name string, content []byte, haveManifest bool, manifestCS map[string]string) (bool, error) {
-	if !haveManifest {
-		return false, nil
-	}
-	wantCS, ok := manifestCS[filepath.ToSlash(name)]
-	if !ok || wantCS == "" {
-		return false, nil
-	}
 	gotCS, gerr := checksum.Reader(bytes.NewReader(content))
 	if gerr != nil {
 		return false, gerr
 	}
-	return gotCS != wantCS, nil
+	return manifestChecksumMismatch(name, gotCS, haveManifest, manifestCS), nil
+}
+
+// manifestChecksumMismatch 用已计算摘要判定 manifest 一致性（宽松语义：无清单/无条目/空期望通过）。
+func manifestChecksumMismatch(name, gotCS string, haveManifest bool, manifestCS map[string]string) bool {
+	if !haveManifest {
+		return false
+	}
+	wantCS, ok := manifestCS[filepath.ToSlash(name)]
+	if !ok || wantCS == "" {
+		return false
+	}
+	return gotCS != wantCS
+}
+
+// writeImportBlob 按需重开 spool 文件作为 WriteFile 请求体（流式，不整文件入内存）。
+func (s *Service) writeImportBlob(ctx context.Context, blob importBlob, input files.WriteFileInput) error {
+	f, err := blob.open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, err = s.fileService().WriteFile(ctx, input, f)
+	return err
 }
 
 // resolveImportWriteError 处理 WriteFile 首次失败的收尾：overwrite 冲突 → 删旧重建；
@@ -676,7 +776,7 @@ func (s *Service) retryOverwrite(wc *importWriteCtx, input files.WriteFileInput,
 		return true, derr
 	}
 	input.ExplicitVol = wc.explicitVol
-	if _, werr2 := s.fileService().WriteFile(wc.r.Context(), input, bytes.NewReader(wc.content)); werr2 != nil {
+	if werr2 := s.writeImportBlob(wc.r.Context(), wc.blob, input); werr2 != nil {
 		if isQuotaError(werr2) {
 			return true, importQuotaSkip(wc.name, wc.res)
 		}
