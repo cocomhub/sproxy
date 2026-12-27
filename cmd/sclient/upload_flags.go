@@ -26,13 +26,38 @@ func validateUploadFlagCombos(cmd *cobra.Command) error {
 			}
 		}
 	}
-	return validateJobsFlag(cmd)
+	return validateCommonNumericFlags(cmd)
+}
+
+// rejectNegativeChunkFlags 拒绝分块参数的负数取值。
+//
+// 0 是它们的「用默认」哨兵值（`--chunk-size` 0 = 自动、`--concurrency` 0 = 默认 4），
+// 但负数没有意义——此前 `> 0` 判断会静默回落到默认（用户以为设了值）。
+func rejectNegativeChunkFlags(cmd *cobra.Command) error {
+	if flagChanged(cmd, "chunk-size") && flagInt64(cmd, "chunk-size") < 0 {
+		return fmt.Errorf("--chunk-size 不能为负数（当前 %d）", flagInt64(cmd, "chunk-size"))
+	}
+	if flagChanged(cmd, "concurrency") {
+		if v, _ := cmd.Flags().GetInt("concurrency"); v < 0 {
+			return fmt.Errorf("--concurrency 不能为负数（当前 %d）", v)
+		}
+	}
+	return nil
 }
 
 // flagChanged 判断用户是否**显式**设置了某个 flag（区分「未指定」与「指定为默认值」）。
 func flagChanged(cmd *cobra.Command, name string) bool {
 	f := cmd.Flags().Lookup(name)
 	return f != nil && f.Changed
+}
+
+// validateCommonNumericFlags 是上传/下载共用的数值 flag 校验入口：
+// `--jobs` 显式取值 >= 1；分块参数（chunk-size/concurrency）不得为负。
+func validateCommonNumericFlags(cmd *cobra.Command) error {
+	if jerr := validateJobsFlag(cmd); jerr != nil {
+		return jerr
+	}
+	return rejectNegativeChunkFlags(cmd)
 }
 
 // validateJobsFlag 校验 `--jobs` 取值（显式设置时必须 >= 1）。

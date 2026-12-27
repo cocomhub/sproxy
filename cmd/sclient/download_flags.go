@@ -50,8 +50,8 @@ func validateDownloadFlagCombos(cmd *cobra.Command) error {
 	if cerr := validateChunkOnlyFlags(cmd); cerr != nil {
 		return cerr
 	}
-	if jerr := validateJobsFlag(cmd); jerr != nil {
-		return jerr
+	if nerr := validateCommonNumericFlags(cmd); nerr != nil {
+		return nerr
 	}
 	if serr := validateSkipExistingCombos(cmd, recursive); serr != nil {
 		return serr

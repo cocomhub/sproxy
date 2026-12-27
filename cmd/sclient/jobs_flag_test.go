@@ -41,3 +41,30 @@ func TestJobsFlag_MustBePositive(t *testing.T) {
 		t.Fatalf("--jobs 1 应合法：%v", err)
 	}
 }
+
+// TestNegativeChunkFlagsRejected 锁定分块参数的负数取值被拒：
+// 0 是「用默认」哨兵（`--chunk-size 0` 自动、`--concurrency 0` 默认 4），但负数此前被 `>0`
+// 判断静默回落到默认（用户以为设了值）。
+func TestNegativeChunkFlagsRejected(t *testing.T) {
+	t.Parallel()
+	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
+	st := &state.State{}
+	up := NewCmdUpload(nil, ios, st)
+	up.SetArgs([]string{"--chunked", "--chunk-size", "-1", "somefile.bin"})
+	if err := up.Execute(); err == nil || !strings.Contains(err.Error(), "chunk-size") {
+		t.Fatalf("upload --chunk-size -1 应被拒：%v", err)
+	}
+	dn := NewCmdDownload(nil, ios, &state.State{})
+	dn.SetArgs([]string{"--chunked", "--concurrency", "-2", "a.bin", "out.bin"})
+	if err := dn.Execute(); err == nil || !strings.Contains(err.Error(), "concurrency") {
+		t.Fatalf("download --concurrency -2 应被拒：%v", err)
+	}
+	// 0 仍合法（= 默认），不应报负数错。
+	dn2 := NewCmdDownload(nil, ios, &state.State{})
+	dn2.SetArgs([]string{"--concurrency", "0", "a.bin", "out.bin"})
+	if err := dn2.Execute(); err == nil {
+		t.Fatal("缺 --chunked 应报错（chunk-only）")
+	} else if strings.Contains(err.Error(), "不能为负数") {
+		t.Fatalf("0 不应被判为负数：%v", err)
+	}
+}
