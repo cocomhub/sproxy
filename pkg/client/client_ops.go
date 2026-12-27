@@ -431,7 +431,8 @@ func (c *FileClient) singleStreamDownload(ctx context.Context, filename, outputP
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return fmt.Errorf("下载失败 (状态码: %d): %s", resp.StatusCode, string(body))
+		// 与 streamOnce 用同一类型：4xx 可判致命（isFatalDownloadError）+ 404 ⇒ ErrNotFound。
+		return &downloadStatusError{code: resp.StatusCode, msg: string(body)}
 	}
 	serverCS := resp.Header.Get(headerFileChecksum)
 	// **原子提交（2026-12-03，与分块下载同口径）**：先写 `<output>.part`，校验通过才
@@ -663,6 +664,15 @@ type downloadStatusError struct {
 
 func (e *downloadStatusError) Error() string {
 	return fmt.Sprintf("下载失败 (状态码: %d): %s", e.code, e.msg)
+}
+
+// Unwrap 把 404 映射到 ErrNotFound（供调用方 errors.Is 判断并给出可操作提示，
+// 例如「远端是目录，请用 -r」）。
+func (e *downloadStatusError) Unwrap() error {
+	if e.code == http.StatusNotFound {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // isFatalDownloadError 报告是否不应重试（4xx 客户端错误）。
