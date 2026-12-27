@@ -88,7 +88,44 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if err := finalizeRestorePaths(plan, manifest, opts); err != nil {
 		return nil, err
 	}
+	if err := validateRestorePathSafety(plan); err != nil {
+		return nil, err
+	}
 	return plan, nil
+}
+
+// validateRestorePathSafety 拒绝归档/config 输出/journal 位于任何恢复目标 root 内，
+// 避免 staging 提前创建目标父目录或切换时把归档/journal 一起移走。
+func validateRestorePathSafety(plan *RestorePlan) error {
+	check := func(label, p string) error {
+		if strings.TrimSpace(p) == "" {
+			return nil
+		}
+		cand := canonicalRootPath(p)
+		for _, r := range plan.Roots {
+			if r.Target == "" {
+				continue
+			}
+			if _, ok := pathWithin(cand, r.Target); ok {
+				return fmt.Errorf("databackup: %s %q 位于恢复目标 root %s（%s）内，拒绝", label, p, r.RootID, r.Target)
+			}
+		}
+		return nil
+	}
+	if err := check("归档", plan.ArchivePath); err != nil {
+		return err
+	}
+	if err := check("配置文件输出", plan.ConfigOut); err != nil {
+		return err
+	}
+	if err := check("恢复 journal", plan.JournalPath); err != nil {
+		return err
+	}
+	if plan.ConfigOut != "" && plan.JournalPath != "" &&
+		canonicalRootPath(plan.ConfigOut) == canonicalRootPath(plan.JournalPath) {
+		return errors.New("databackup: 配置文件输出不能与恢复 journal 使用同一路径")
+	}
+	return nil
 }
 
 // validateRestoreLayoutVersions 拒绝跨 LAYOUT_VERSION 恢复（Phase 1 不静默降级；

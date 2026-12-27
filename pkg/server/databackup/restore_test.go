@@ -331,3 +331,55 @@ func TestRewriteOwnerVolumeRecords_FailsClosedOnReadOrBadRoot(t *testing.T) {
 		t.Fatal("损坏记录应报错（不得静默跳过 root 改写）")
 	}
 }
+
+func TestBuildRestorePlan_RejectsPathsInsideTargets(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "new-data")
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileFull,
+		Roots:   []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true}},
+	}
+	cases := []struct {
+		name string
+		opts RestoreOptions
+	}{
+		{
+			name: "config-out inside target",
+			opts: RestoreOptions{
+				TargetMap: map[string]string{"storage": target},
+				ConfigOut: filepath.Join(target, "sproxy.yaml"),
+			},
+		},
+		{
+			name: "config-out equals target",
+			opts: RestoreOptions{
+				TargetMap: map[string]string{"storage": target},
+				ConfigOut: target,
+			},
+		},
+		{
+			name: "journal inside target",
+			opts: RestoreOptions{
+				TargetMap:   map[string]string{"storage": target},
+				JournalPath: filepath.Join(target, "restore.json"),
+			},
+		},
+		{
+			name: "archive inside target",
+			opts: RestoreOptions{
+				TargetMap: map[string]string{"storage": target},
+			},
+		},
+	}
+	for _, tc := range cases {
+		archive := "a.tar.gz"
+		if tc.name == "archive inside target" {
+			archive = filepath.Join(target, "a.tar.gz")
+		}
+		if _, err := BuildRestorePlan(archive, manifest, tc.opts); err == nil {
+			t.Errorf("%s 应拒绝", tc.name)
+		}
+	}
+}
