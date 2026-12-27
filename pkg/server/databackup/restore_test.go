@@ -227,3 +227,21 @@ func TestRecoverRestoreJournal_RestoresOldTarget(t *testing.T) {
 	}
 	_ = bytes.MinRead
 }
+
+func TestBuildRestorePlan_RejectsCrossLayoutVersion(t *testing.T) {
+	t.Parallel()
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileFull,
+		Roots: []RootSpec{{
+			ID: "storage", Kind: RootStorage, OriginalPath: "/old/data",
+			LayoutVer: "1", Exists: true,
+		}},
+	}
+	_, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{"storage": filepath.Join(t.TempDir(), "new")},
+	})
+	if err == nil || !strings.Contains(err.Error(), "布局版本") {
+		t.Fatalf("跨布局版本应拒绝，got %v", err)
+	}
+}

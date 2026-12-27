@@ -21,18 +21,20 @@ import (
 )
 
 type backupPlanOptions struct {
-	Profile string
-	JSON    bool
+	Profile               string
+	ExternalStateSnapshot string
+	JSON                  bool
 }
 
 type backupCreateOptions struct {
-	Profile             string
-	Output              string
-	Offline             bool
-	AllowPlaintext      bool
-	AcceptExternalState bool
-	EncryptKeyFile      string
-	JSON                bool
+	Profile               string
+	Output                string
+	Offline               bool
+	AllowPlaintext        bool
+	AcceptExternalState   bool
+	ExternalStateSnapshot string
+	EncryptKeyFile        string
+	JSON                  bool
 }
 
 type backupVerifyOptions struct {
@@ -66,6 +68,7 @@ func newCmdBackupPlan() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|meta|config")
+	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（如 mongodump 输出目录；纳入归档并豁免 state_store 阻断项）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -86,6 +89,7 @@ func newCmdBackupCreate() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.Offline, "offline", false, "确认服务已停止（配合存储根进程锁校验）")
 	cmd.Flags().BoolVar(&opts.AllowPlaintext, "allow-plaintext", false, "显式允许未加密归档包含配置（0600 权限；Phase1 尚未实现归档加密）")
 	cmd.Flags().BoolVar(&opts.AcceptExternalState, "accept-external-state", false, "确认外部 StateStore/集群状态已独立快照（仅豁免 full 备份阻断项）")
+	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（纳入归档并豁免 state_store 阻断项）")
 	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "32B 原始 AES-256 归档加密密钥文件（0600，须在备份 root 外；替代 --allow-plaintext）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
 	return cmd
@@ -115,7 +119,9 @@ func runBackupPlan(configPath string, opts backupPlanOptions, out io.Writer) err
 	if err != nil {
 		return err
 	}
-	plan, err := databackup.BuildPlan(cfg, databackup.Profile(opts.Profile))
+	plan, err := databackup.BuildPlanWithOptions(cfg, databackup.Profile(opts.Profile), databackup.PlanOptions{
+		ExternalStateSnapshot: opts.ExternalStateSnapshot,
+	})
 	if err != nil {
 		return err
 	}
@@ -166,7 +172,9 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 		return fmt.Errorf("无法确认服务已停止: %w", err)
 	}
 	defer func() { _ = lock.Release() }()
-	plan, err := databackup.BuildPlan(cfg, databackup.Profile(opts.Profile))
+	plan, err := databackup.BuildPlanWithOptions(cfg, databackup.Profile(opts.Profile), databackup.PlanOptions{
+		ExternalStateSnapshot: opts.ExternalStateSnapshot,
+	})
 	if err != nil {
 		return err
 	}

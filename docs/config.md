@@ -836,10 +836,10 @@ sproxy config migrate --config sproxy.yaml
 
 ```bash
 # 1) 只读计划：root 图（含嵌套覆盖）、外部依赖、排除项与警告
-sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--json]
+sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--external-state-snapshot /path/to/dump] [--json]
 
 # 2) 离线创建（要求服务已停止 + 存储根进程锁；Phase 1 暂未实现归档加密，含配置需显式允许明文）
-sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config] [--accept-external-state]
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config]    [--external-state-snapshot /path/to/dump] [--accept-external-state]
 
 # 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定；加密归档需 --encrypt-key-file）
 sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure/archive.key] [--json]
@@ -855,8 +855,11 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
   `LAYOUT_VERSION`，以及本地 `state_store.dir` 全部内容），不含用户数据桶与缓存盘内容；适用于配置升级/回滚快照。
 - `config` profile 只打包原始配置与 manifest。
 - 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内。
-- `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建，
-  必须先用独立工具快照外部/集群状态，再显式传 `--accept-external-state` 确认。
+- `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建；
+  可传 `--external-state-snapshot <目录>`（如 mongodump 输出目录）将快照作为 `RootStateStore` 纳入归档并自动豁免
+  state_store 阻断项，或先用独立工具快照后显式 `--accept-external-state` 确认（cluster 仍建议显式确认）。
+- 归档创建对每个普通文件复制后复查 size/mtime，备份期间文件被并发修改即失败（不静默产出不一致归档）；
+  恢复计划拒绝 `LAYOUT_VERSION` 与当前支持版本不一致的归档（Phase 1 不做跨布局静默降级）。
 - 缓存池存在 `awaiting_upload`（唯一本地副本）时计划/告警会列出计数与样例；当前 `full` 保守包含整个缓存
   root 以免静默丢失这些条目（`plan.cache_pending` 同时写入 manifest 供审计）。
 - 离线恢复到新路径（事务 staging + journal；目标/配置已存在需 `--force`，旧目标先备份 `.pre-restore-*`）：

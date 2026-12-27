@@ -144,3 +144,33 @@ func TestBackupCLI_ExternalStateRequiresExplicitAccept(t *testing.T) {
 		t.Fatalf("--accept-external-state 后应成功: %v", err)
 	}
 }
+
+func TestBackupCLI_ExternalStateSnapshotIncluded(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	cfgData, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData = append(cfgData, []byte("state_store:\n  type: mongo\n  mongo:\n    uri: mongodb://127.0.0.1:27017\n")...)
+	if err := os.WriteFile(cfgPath, cfgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(filepath.Dir(root), "snapshot")
+	if err := os.MkdirAll(snapshot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshot, "dump.json"), []byte("{\"ok\":true}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(filepath.Dir(root), "with-snapshot.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, ExternalStateSnapshot: snapshot,
+	}, &out); err != nil {
+		t.Fatalf("with external snapshot create: %v", err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+}

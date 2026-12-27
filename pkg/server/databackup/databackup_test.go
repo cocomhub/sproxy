@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -388,5 +389,100 @@ func mustWrite(t *testing.T, p string, data []byte) {
 	t.Helper()
 	if err := os.WriteFile(p, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckFileUnchanged_DetectsSizeAndMtimeDrift(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "f.bin")
+	mustWrite(t, path, []byte("abc"))
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cerr := checkFileUnchanged(path, before, before); cerr != nil {
+		t.Fatalf("未变化应通过: %v", cerr)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if werr := os.WriteFile(path, []byte("abcd"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	sizeAfter, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cerr := checkFileUnchanged(path, after, sizeAfter); cerr == nil || !strings.Contains(cerr.Error(), "大小") {
+		t.Fatalf("大小变化应拒绝: %v", cerr)
+	}
+	if werr := os.WriteFile(path, []byte("abcd"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	newMtime := time.Unix(1800000000, 0)
+	if cerr := os.Chtimes(path, newMtime, newMtime); cerr != nil {
+		t.Fatal(cerr)
+	}
+	mtimeAfter, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cerr := checkFileUnchanged(path, sizeAfter, mtimeAfter); cerr == nil || !strings.Contains(cerr.Error(), "mtime") {
+		t.Fatalf("mtime 变化应拒绝: %v", cerr)
+	}
+}
+
+func TestBuildPlanWithOptions_ExternalSnapshotRootClearsStateBlocker(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "data")
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	mustWrite(t, filepath.Join(root, "alice", "user", "a.txt"), []byte("x"))
+	snapshot := filepath.Join(base, "mongodump")
+	mustMkdir(t, snapshot)
+	mustWrite(t, filepath.Join(snapshot, "state.json"), []byte("{}"))
+	cfg := &config.Config{
+		StorageRoot: root,
+		StateStore:  config.StateStoreConfig{Type: "mongo", Mongo: config.MongoConfig{URI: "mongodb://127.0.0.1:27017"}},
+	}
+	plan, err := BuildPlanWithOptions(cfg, ProfileFull, PlanOptions{ExternalStateSnapshot: snapshot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range plan.Blockers {
+		if strings.Contains(b, "state_store") {
+			t.Fatalf("提供外部快照后不应再阻断 state_store: %+v", plan.Blockers)
+		}
+	}
+	found := false
+	for _, r := range plan.Roots {
+		if r.ID == "external_state_snapshot" && r.Kind == RootStateStore {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("外部快照应作为 RootStateStore 纳入 root 图: %+v", plan.Roots)
+	}
+	var buf bytes.Buffer
+	m, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf)
+	if err != nil {
+		t.Fatalf("Create with snapshot: %v", err)
+	}
+	hasEntry := false
+	for _, e := range m.Entries {
+		if e.Root == "external_state_snapshot" && e.Path == "state.json" {
+			hasEntry = true
+		}
+	}
+	if !hasEntry {
+		t.Fatalf("manifest 应包含外部快照条目: %+v", m.Entries)
+	}
+	if _, verr := Verify(bytes.NewReader(buf.Bytes())); verr != nil {
+		t.Fatalf("Verify: %v", verr)
+	}
+	// config profile 不允许
+	if _, err := BuildPlanWithOptions(cfg, ProfileConfig, PlanOptions{ExternalStateSnapshot: snapshot}); err == nil {
+		t.Fatal("config profile 不应接受外部快照")
 	}
 }

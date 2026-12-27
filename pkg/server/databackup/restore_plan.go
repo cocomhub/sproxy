@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 // RestoreOptions 控制恢复计划/执行。
@@ -67,6 +69,9 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if manifest.Format != Format {
 		return nil, fmt.Errorf("databackup: 不支持的 manifest 格式 %q", manifest.Format)
 	}
+	if err := validateRestoreLayoutVersions(manifest); err != nil {
+		return nil, err
+	}
 	plan := &RestorePlan{
 		ArchivePath: archivePath, Profile: manifest.Profile, Manifest: manifest,
 		JournalPath: strings.TrimSpace(opts.JournalPath), External: manifest.ExternalDependencies,
@@ -84,6 +89,22 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 		return nil, err
 	}
 	return plan, nil
+}
+
+// validateRestoreLayoutVersions 拒绝跨 LAYOUT_VERSION 恢复（Phase 1 不静默降级；
+// 旧布局迁移由后续独立工具完成）。
+func validateRestoreLayoutVersions(manifest Manifest) error {
+	if manifest.Profile == ProfileConfig {
+		return nil
+	}
+	for _, r := range manifest.Roots {
+		if r.LayoutVer == "" || r.LayoutVer == storage.LayoutVersion {
+			continue
+		}
+		return fmt.Errorf("databackup: root %s 布局版本 %s 与当前支持的布局版本 %s 不兼容（拒绝跨布局版本恢复）",
+			r.ID, r.LayoutVer, storage.LayoutVersion)
+	}
+	return nil
 }
 
 func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]string, error) {

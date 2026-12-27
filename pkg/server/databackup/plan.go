@@ -18,43 +18,93 @@ import (
 
 const internalLockDir = ".__locks"
 
+// PlanOptions 是 BuildPlanWithOptions 的可选输入。
+type PlanOptions struct {
+	// ExternalStateSnapshot 是运维独立生成的外部 StateStore/集群状态快照目录
+	// （目录会被作为 RootStateStore 打包，并要求 --accept-external-state 之外可自动豁免对应阻断项）。
+	ExternalStateSnapshot string
+}
+
 // BuildPlan 根据当前配置构建备份计划（只读，不启动服务、不读取凭据）。
 func BuildPlan(cfg *config.Config, profile Profile) (*Plan, error) {
+	return BuildPlanWithOptions(cfg, profile, PlanOptions{})
+}
+
+// BuildPlanWithOptions 是 BuildPlan 的带选项版本。
+func BuildPlanWithOptions(cfg *config.Config, profile Profile, opts PlanOptions) (*Plan, error) {
+	plan, profile, err := initBackupPlan(cfg, profile)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := collectPlanRoots(cfg, profile, opts)
+	if err != nil {
+		return nil, err
+	}
+	plan.Roots = buildRootGraph(candidates)
+	plan.Excluded = append(plan.Excluded, planExcludedRules(profile)...)
+	plan.ExternalDependencies = discoverExternalDependencies(cfg)
+	plan.Warnings = append(plan.Warnings, planRootWarnings(plan)...)
+	appendProfilePlanDetails(plan, cfg, profile, opts)
+	return plan, nil
+}
+
+func initBackupPlan(cfg *config.Config, profile Profile) (*Plan, Profile, error) {
 	if cfg == nil {
-		return nil, fmt.Errorf("databackup: 配置为空")
+		return nil, "", fmt.Errorf("databackup: 配置为空")
 	}
 	if profile == "" {
 		profile = ProfileFull
 	}
 	if profile != ProfileFull && profile != ProfileConfig && profile != ProfileMeta {
-		return nil, fmt.Errorf("databackup: 不支持的 profile %q（仅 full|meta|config）", profile)
+		return nil, "", fmt.Errorf("databackup: 不支持的 profile %q（仅 full|meta|config）", profile)
 	}
-	plan := &Plan{Profile: profile, StorageRoot: canonicalRootPath(cfg.StorageRoot)}
-	if plan.StorageRoot == "" {
-		return nil, fmt.Errorf("databackup: storage_root 为空")
+	storageRoot := canonicalRootPath(cfg.StorageRoot)
+	if storageRoot == "" {
+		return nil, "", fmt.Errorf("databackup: storage_root 为空")
 	}
-	var candidates []RootSpec
-	if profile == ProfileFull || profile == ProfileMeta {
-		candidates = append(candidates, RootSpec{ID: "storage", Kind: RootStorage, OriginalPath: plan.StorageRoot})
-		candidates = append(candidates, discoverConfigRoots(cfg, profile == ProfileFull)...)
-		candidates = append(candidates, discoverLocalStateStoreRoot(cfg)...)
+	return &Plan{Profile: profile, StorageRoot: storageRoot}, profile, nil
+}
+
+func collectPlanRoots(cfg *config.Config, profile Profile, opts PlanOptions) ([]RootSpec, error) {
+	snapshot := strings.TrimSpace(opts.ExternalStateSnapshot)
+	if profile != ProfileFull && profile != ProfileMeta {
+		if snapshot != "" {
+			return nil, fmt.Errorf("databackup: --external-state-snapshot 仅支持 full/meta profile")
+		}
+		return nil, nil
 	}
-	plan.Roots = buildRootGraph(candidates)
-	if profile == ProfileFull || profile == ProfileMeta {
-		plan.Excluded = append(plan.Excluded, ExcludedRule{Root: "storage", Pattern: internalLockDir + "/**", Reason: "runtime_lock"})
+	candidates := []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: canonicalRootPath(cfg.StorageRoot)}}
+	candidates = append(candidates, discoverConfigRoots(cfg, profile == ProfileFull)...)
+	candidates = append(candidates, discoverLocalStateStoreRoot(cfg)...)
+	if snapshot != "" {
+		snap, err := externalSnapshotRoot(snapshot)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, snap)
 	}
+	return candidates, nil
+}
+
+func planExcludedRules(profile Profile) []ExcludedRule {
+	if profile != ProfileFull && profile != ProfileMeta {
+		return nil
+	}
+	out := []ExcludedRule{{Root: "storage", Pattern: internalLockDir + "/**", Reason: "runtime_lock"}}
 	if profile == ProfileMeta {
-		plan.Excluded = append(plan.Excluded, ExcludedRule{Root: "*", Pattern: "non-metadata paths (user/cloud/archive/chunk/version/trash/backup)", Reason: "meta_profile"})
+		out = append(out, ExcludedRule{Root: "*", Pattern: "non-metadata paths (user/cloud/archive/chunk/version/trash/backup)", Reason: "meta_profile"})
 	}
-	plan.ExternalDependencies = discoverExternalDependencies(cfg)
-	plan.Warnings = append(plan.Warnings, planRootWarnings(plan)...)
-	if profile == ProfileFull {
-		plan.Blockers = append(plan.Blockers, discoverExternalBlockers(cfg)...)
-		pending, warnings := scanCachePending(cfg)
-		plan.CachePending = pending
-		plan.Warnings = append(plan.Warnings, warnings...)
+	return out
+}
+
+func appendProfilePlanDetails(plan *Plan, cfg *config.Config, profile Profile, opts PlanOptions) {
+	if profile != ProfileFull {
+		return
 	}
-	return plan, nil
+	plan.Blockers = append(plan.Blockers, discoverExternalBlockers(cfg, strings.TrimSpace(opts.ExternalStateSnapshot) != "")...)
+	pending, warnings := scanCachePending(cfg)
+	plan.CachePending = pending
+	plan.Warnings = append(plan.Warnings, warnings...)
 }
 
 func discoverConfigRoots(cfg *config.Config, includeCache bool) []RootSpec {
@@ -113,6 +163,18 @@ func discoverLocalStateStoreRoot(cfg *config.Config) []RootSpec {
 		return nil
 	}
 	return []RootSpec{{ID: "state_store", Kind: RootStateStore, OriginalPath: canonicalRootPath(dir)}}
+}
+
+func externalSnapshotRoot(path string) (RootSpec, error) {
+	abs := canonicalRootPath(path)
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return RootSpec{}, fmt.Errorf("databackup: 外部状态快照目录 %q 不可用: %w", path, err)
+	}
+	if !fi.IsDir() {
+		return RootSpec{}, fmt.Errorf("databackup: 外部状态快照必须为目录（如 mongodump 输出目录）: %q", path)
+	}
+	return RootSpec{ID: "external_state_snapshot", Kind: RootStateStore, OriginalPath: abs}, nil
 }
 
 // buildRootGraph 规范化去重并建立嵌套覆盖关系（仅最外层物理 root 进入实际打包）。
@@ -313,10 +375,10 @@ func (p *Plan) CheckPathOutsideRoots(path, label string) error {
 
 // discoverExternalBlockers 返回 full 备份的阻断项：外部 StateStore/集群状态无法由本机归档
 // 自证一致，必须由运维独立快照并在 create 时显式确认。
-func discoverExternalBlockers(cfg *config.Config) []string {
+func discoverExternalBlockers(cfg *config.Config, hasExternalSnapshot bool) []string {
 	var out []string
 	stateType := strings.TrimSpace(cfg.StateStore.Type)
-	if stateType != "" && stateType != "local" {
+	if stateType != "" && stateType != "local" && !hasExternalSnapshot {
 		out = append(out, fmt.Sprintf("state_store.type=%s 属外部状态：请独立快照（如 mongodump）后以 --accept-external-state 确认", stateType))
 	}
 	if cfg.Cluster.Enabled {

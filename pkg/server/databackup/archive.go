@@ -360,6 +360,13 @@ func (aw *archiveWriter) addRegular(root RootSpec, fullPath, rel string, info os
 	if n != info.Size() {
 		return fmt.Errorf("databackup: 文件在备份中被修改（%s 预期 %d 实际 %d）", fullPath, info.Size(), n)
 	}
+	post, serr := f.Stat()
+	if serr != nil {
+		return fmt.Errorf("databackup: 复查文件状态 %s 失败: %w", fullPath, serr)
+	}
+	if cerr := checkFileUnchanged(fullPath, info, post); cerr != nil {
+		return cerr
+	}
 	e := entryFromInfo(root.ID, rel, "file", info, hex.EncodeToString(h.Sum(nil)))
 	aw.manifest.Entries = append(aw.manifest.Entries, e)
 	return nil
@@ -381,6 +388,17 @@ func (aw *archiveWriter) addHardlink(root RootSpec, rel, targetRel string, info 
 	e.Target = targetRel
 	e.Size = 0
 	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	return nil
+}
+
+func checkFileUnchanged(fullPath string, before, after os.FileInfo) error {
+	if after.Size() != before.Size() {
+		return fmt.Errorf("databackup: 文件在备份中被修改（%s 大小 %d -> %d）", fullPath, before.Size(), after.Size())
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		return fmt.Errorf("databackup: 文件在备份中被修改（%s mtime %s -> %s）",
+			fullPath, before.ModTime().Format(time.RFC3339Nano), after.ModTime().Format(time.RFC3339Nano))
+	}
 	return nil
 }
 
