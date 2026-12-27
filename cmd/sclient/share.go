@@ -48,6 +48,11 @@ func NewCmdShareCreate(factory clientfactory.Factory, ios cli.IOStreams, st *sta
 			if err := applyVolumeContext(cmd, st, args); err != nil {
 				return err
 			}
+			filename, ferr := resolveShareCreateFilename(st, args[0])
+			if ferr != nil {
+				ios.WriteErrLine("无效的路径: %v", ferr)
+				return fmt.Errorf("无效的路径: %w", ferr)
+			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
 				return err
@@ -60,7 +65,7 @@ func NewCmdShareCreate(factory clientfactory.Factory, ios cli.IOStreams, st *sta
 			if vol, ok := volumectx.From(cmd.Context()); ok && vol != "" {
 				shareOpts = append(shareOpts, client.WithShareVolume(vol))
 			}
-			link, serr := svc.CreateShare(cmd.Context(), args[0], shareOpts...)
+			link, serr := svc.CreateShare(cmd.Context(), filename, shareOpts...)
 			if serr != nil {
 				ios.WriteErrLine("创建分享链接失败: %v", serr)
 				return fmt.Errorf("创建分享链接失败: %w", serr)
@@ -78,6 +83,17 @@ func NewCmdShareCreate(factory clientfactory.Factory, ios cli.IOStreams, st *sta
 	cmd.Flags().Int("max-downloads", 0, "最大下载次数（0=不限）")
 	cmd.Flags().Bool("one-time", false, "一次性分享（下载一次后自动失效）")
 	return cmd
+}
+
+// resolveShareCreateFilename 把用户位置参数解析为**卷内相对路径**（服务端 ValidateFilePath
+// 拒绝前导 `/`）。卷 URI `vault:/docs/x.txt` 经 applyVolumeContext 后为 `/docs/x.txt` ⇒
+// ResolveRemotePath 去 `/` 得 `docs/x.txt`（忽略 cwd）；普通相对路径拼 `cd` 当前目录
+// （与 delete/download/meta 同一解析）。st 为 nil（测试/无状态）时只去前导 `/`。
+func resolveShareCreateFilename(st *state.State, arg string) (string, error) {
+	if st == nil {
+		return strings.TrimPrefix(arg, "/"), nil
+	}
+	return st.ResolveRemotePath(arg)
 }
 
 // shareCreateOptions 从 flag 解析分享选项（ttl/max-downloads/one-time）：

@@ -1553,6 +1553,9 @@ sclient share revoke <token>
 ```
 
 - 卷优先级：**位置参数卷 URI** > **`cd` 工作目录卷** > 服务端自动定位（不带 `volume` 字段）。
+- 路径解析与 delete/download/meta 同口径：卷 URI 的路径是卷根起算绝对路径（请求体置为卷内相对路径，
+  不带前导 `/`）；不带 URI 的相对路径拼 `cd` 当前目录（如 `cd vault:/docs` 后 `share create x.txt`
+  ⇒ 分享 `docs/x.txt`）。
 - 分享记录**固化源卷**：创建后即使同名文件出现在别的卷，链接仍指向创建时的卷。
 - 外部/加密卷分享访问时由服务端**透明解密**返回明文，`Content-Length` 为明文长度。
 

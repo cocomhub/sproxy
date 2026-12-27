@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 )
@@ -180,13 +181,44 @@ func TestShareCreate_VolumeURI(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("share create vault:/docs/x.txt: %v", err)
 	}
-	if got, _ := gotBody["filename"].(string); got != "/docs/x.txt" {
-		t.Fatalf("filename 应为剥掉卷前缀后的路径, got %q（请求体 %v）", got, gotBody)
+	if got, _ := gotBody["filename"].(string); got != "docs/x.txt" {
+		t.Fatalf("filename 应为卷内相对路径 docs/x.txt（服务端 ValidateFilePath 拒绝前导 /）, got %q（请求体 %v）", got, gotBody)
 	}
 	if got, _ := gotBody["volume"].(string); got != "vault" {
 		t.Fatalf("请求体 volume = %q, want vault（外部/加密卷分享必须带卷名）", got)
 	}
 	if !strings.Contains(buf.String(), "vault") {
 		t.Fatalf("输出应显示源卷, got %q", buf.String())
+	}
+}
+
+// TestShareCreate_ResolvesCurrentDir 锁定相对路径按 `cd` 当前目录解析（与 delete/download/meta 同口径）：
+// 此前 share create 直接把 args[0] 当卷内相对路径发给服务端 ⇒ 在子目录里 `share create x.txt`
+// 会被解析成卷根 x.txt（或 404「文件不存在」）。
+func TestShareCreate_ResolvesCurrentDir(t *testing.T) {
+	t.Parallel()
+	var gotBody map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/shares" || r.Method != http.MethodPost {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":"tok","filename":"docs/x.txt"}`))
+	}))
+	defer ts.Close()
+
+	svc := client.NewFileClient(ts.URL)
+	factory := clientfactory.NewMock(svc, nil)
+	st := &state.State{CurrentDir: "docs"}
+	var buf strings.Builder
+	cmd := NewCmdShareCreate(factory, cli.IOStreams{Out: &buf, ErrOut: io.Discard}, st)
+	cmd.SetArgs([]string{"x.txt"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("share create x.txt (cwd=docs): %v", err)
+	}
+	if got, _ := gotBody["filename"].(string); got != "docs/x.txt" {
+		t.Fatalf("相对路径应拼当前目录 docs/x.txt, got %q", got)
 	}
 }
