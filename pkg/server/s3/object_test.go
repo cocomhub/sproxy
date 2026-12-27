@@ -376,7 +376,7 @@ func TestPutObject(t *testing.T) {
 	})
 }
 
-// TestDeleteObject 删面：204 删除、缺失 404、方法不支持 405。
+// TestDeleteObject 删面：204 删除、缺失也 204（S3 DeleteObject 幂等）、方法不支持 405。
 func TestDeleteObject(t *testing.T) {
 	t.Parallel()
 
@@ -392,11 +392,13 @@ func TestDeleteObject(t *testing.T) {
 		}
 	})
 
-	t.Run("缺失 404", func(t *testing.T) {
+	t.Run("缺失幂等 204", func(t *testing.T) {
 		t.Parallel()
 		f := newTestFixture(t)
-		if rec := f.do(http.MethodDelete, "/s3/EXAMPLE-none.txt", nil, true); rec.Code != http.StatusNotFound {
-			t.Fatalf("DELETE 缺失 = %d, want 404 body=%q", rec.Code, rec.Body.String())
+		for i := range 2 {
+			if rec := f.do(http.MethodDelete, "/s3/EXAMPLE-none.txt", nil, true); rec.Code != http.StatusNoContent {
+				t.Fatalf("第 %d 次 DELETE 缺失 = %d, want 204 body=%q", i+1, rec.Code, rec.Body.String())
+			}
 		}
 	})
 
