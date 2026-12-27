@@ -1,0 +1,215 @@
+// state-write-exempt: 备份恢复的原始配置/卷记录/journal staging 写盘，不属 StateStore 状态存储。
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package databackup
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+const RestoreJournalFormat = "sproxy-restore-journal/v1"
+
+const (
+	JournalStateStaged     = "staged"
+	JournalStateOldMoved   = "old_moved"
+	JournalStatePromoted   = "promoted"
+	JournalStateRolledBack = "rolled_back"
+)
+
+// RestoreJournal 是恢复切换事务日志（崩溃后可 rollback/recover）。
+type RestoreJournal struct {
+	Format        string          `json:"format"`
+	StartedAt     string          `json:"started_at"`
+	ArchivePath   string          `json:"archive_path"`
+	ArchiveSHA256 string          `json:"archive_sha256,omitempty"`
+	Targets       []JournalTarget `json:"targets"`
+	Config        *JournalFile    `json:"config,omitempty"`
+}
+
+// JournalTarget 是单个物理 root 的切换状态。
+type JournalTarget struct {
+	RootID        string `json:"root_id"`
+	Target        string `json:"target"`
+	Staging       string `json:"staging"`
+	PreRestore    string `json:"pre_restore,omitempty"`
+	TargetExisted bool   `json:"target_existed"`
+	State         string `json:"state"`
+}
+
+// JournalFile 是配置文件切换状态。
+type JournalFile struct {
+	Target     string `json:"target"`
+	Staging    string `json:"staging"`
+	PreRestore string `json:"pre_restore,omitempty"`
+	Existed    bool   `json:"existed"`
+	State      string `json:"state"`
+}
+
+// RestoreReport 是恢复成功报告。
+type RestoreReport struct {
+	JournalPath            string        `json:"journal_path"`
+	ArchivePath            string        `json:"archive_path"`
+	Profile                Profile       `json:"profile"`
+	Roots                  []RestoreRoot `json:"roots"`
+	ConfigOut              string        `json:"config_out,omitempty"`
+	VolumeRecordsRewritten int           `json:"volume_records_rewritten"`
+	PreRestoreBackups      []string      `json:"pre_restore_backups,omitempty"`
+	Warnings               []string      `json:"warnings,omitempty"`
+}
+
+func writeRestoreJournal(path string, j *RestoreJournal) error {
+	data, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return fmt.Errorf("databackup: 序列化 restore journal 失败: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("databackup: 创建 journal 目录失败: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("databackup: 写 restore journal 失败: %w", err)
+	}
+	return nil
+}
+
+func readRestoreJournal(path string) (*RestoreJournal, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("databackup: 读取 restore journal %q 失败: %w", path, err)
+	}
+	var j RestoreJournal
+	if err := json.Unmarshal(data, &j); err != nil {
+		return nil, fmt.Errorf("databackup: 解析 restore journal: %w", err)
+	}
+	if j.Format != RestoreJournalFormat {
+		return nil, fmt.Errorf("databackup: 不支持的 restore journal 格式 %q", j.Format)
+	}
+	for _, t := range j.Targets {
+		if !filepath.IsAbs(t.Target) || t.Staging == "" {
+			return nil, fmt.Errorf("databackup: restore journal target 路径非法: %+v", t)
+		}
+	}
+	if j.Config != nil && !filepath.IsAbs(j.Config.Target) {
+		return nil, fmt.Errorf("databackup: restore journal config 路径非法: %+v", j.Config)
+	}
+	return &j, nil
+}
+
+// rollbackRestoreJournal 逆序撤销已发生的切换，清理 staging 并恢复 pre-restore 备份。
+func rollbackRestoreJournal(j *RestoreJournal) error {
+	if j == nil {
+		return nil
+	}
+	var errs []error
+	if j.Config != nil {
+		if err := rollbackJournalFile(j.Config); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for i := len(j.Targets) - 1; i >= 0; i-- {
+		if err := rollbackJournalTarget(&j.Targets[i]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func rollbackJournalTarget(t *JournalTarget) error {
+	if t == nil {
+		return nil
+	}
+	switch t.State {
+	case JournalStateStaged:
+		if err := os.RemoveAll(t.Staging); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("databackup: 清理 staging %q 失败: %w", t.Staging, err)
+		}
+		t.State = JournalStateRolledBack
+	case JournalStateOldMoved:
+		if err := restorePreRestore(t.Target, t.PreRestore); err != nil {
+			return err
+		}
+		t.State = JournalStateRolledBack
+	case JournalStatePromoted:
+		if err := os.RemoveAll(t.Target); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("databackup: 回滚移除新目标 %q 失败: %w", t.Target, err)
+		}
+		if t.Staging != "" {
+			_ = os.RemoveAll(t.Staging)
+		}
+		if err := restorePreRestore(t.Target, t.PreRestore); err != nil {
+			return err
+		}
+		t.State = JournalStateRolledBack
+	case "", JournalStateRolledBack:
+		return nil
+	default:
+		return fmt.Errorf("databackup: 未知 journal state %q", t.State)
+	}
+	return nil
+}
+
+func rollbackJournalFile(f *JournalFile) error {
+	if f == nil {
+		return nil
+	}
+	switch f.State {
+	case JournalStateStaged:
+		if err := os.Remove(f.Staging); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("databackup: 清理 config staging %q 失败: %w", f.Staging, err)
+		}
+	case JournalStateOldMoved:
+		if err := restorePreRestore(f.Target, f.PreRestore); err != nil {
+			return err
+		}
+	case JournalStatePromoted:
+		if err := os.Remove(f.Target); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("databackup: 回滚移除新配置 %q 失败: %w", f.Target, err)
+		}
+		if f.Staging != "" {
+			_ = os.Remove(f.Staging)
+		}
+		if err := restorePreRestore(f.Target, f.PreRestore); err != nil {
+			return err
+		}
+	default:
+		return nil
+	}
+	f.State = JournalStateRolledBack
+	return nil
+}
+
+func restorePreRestore(target, preRestore string) error {
+	if preRestore == "" {
+		return nil
+	}
+	if _, err := os.Stat(preRestore); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("databackup: 检查 pre-restore 备份 %q 失败: %w", preRestore, err)
+	}
+	if err := os.Rename(preRestore, target); err != nil {
+		return fmt.Errorf("databackup: 恢复 pre-restore 备份 %q -> %q 失败: %w", preRestore, target, err)
+	}
+	return nil
+}
+
+// RecoverRestoreJournal 读取 journal 并执行回滚清理（restore recover CLI 入口）。
+func RecoverRestoreJournal(journalPath string) error {
+	j, err := readRestoreJournal(journalPath)
+	if err != nil {
+		return err
+	}
+	if err := rollbackRestoreJournal(j); err != nil {
+		_ = writeRestoreJournal(journalPath, j)
+		return fmt.Errorf("databackup: journal 回滚失败（保留 journal 供人工处理）: %w", err)
+	}
+	if err := os.Remove(journalPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("databackup: 删除已回滚 journal 失败: %w", err)
+	}
+	return nil
+}

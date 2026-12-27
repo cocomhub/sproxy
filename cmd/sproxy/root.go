@@ -141,6 +141,7 @@ func init() {
 	rootCmd.AddCommand(newCmdDav())
 	rootCmd.AddCommand(newCmdConfig())
 	rootCmd.AddCommand(newCmdBackup())
+	rootCmd.AddCommand(newCmdRestore())
 	rootCmd.AddCommand(newCmdBaidupcs())
 	rootCmd.AddCommand(newCmdPikpak(cli.SystemIOStreams()))
 }

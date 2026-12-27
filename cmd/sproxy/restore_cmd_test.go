@@ -1,0 +1,111 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/databackup"
+)
+
+func TestRestoreCLI_PlanApplyAndConfigRewrite(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(root), "b.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	newRoot := filepath.Join(filepath.Dir(root), "restored")
+	cfgOut := filepath.Join(filepath.Dir(root), "restored.yaml")
+	journal := filepath.Join(filepath.Dir(root), "restore.json")
+	targets := []string{"storage=" + newRoot}
+	// plan 不触碰目标
+	if err := runRestorePlan(restorePlanOptions{
+		Archive: archive, TargetMap: targets, ConfigOut: cfgOut, Journal: journal,
+	}, &out); err != nil {
+		t.Fatalf("restore plan: %v", err)
+	}
+	if _, err := os.Stat(newRoot); !os.IsNotExist(err) {
+		t.Fatalf("plan 不应创建目标: %v", err)
+	}
+	// 缺 --offline 拒绝
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetMap: targets, ConfigOut: cfgOut, Journal: journal,
+	}, &out); err == nil {
+		t.Fatal("缺 --offline 应拒绝")
+	}
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetMap: targets, ConfigOut: cfgOut, Journal: journal, Offline: true,
+	}, &out); err != nil {
+		t.Fatalf("restore apply: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(newRoot, "alice", "user", "a.txt")); err != nil || string(data) != "backup-content" {
+		t.Fatalf("恢复内容不符: %v %q", err, data)
+	}
+	cfgData, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgData), newRoot) || strings.Contains(string(cfgData), root) {
+		t.Fatalf("恢复配置未重写路径: %s", cfgData)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("成功后 journal 应删除: %v", err)
+	}
+}
+
+func TestRestoreCLI_RejectsRunningTarget(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "src")
+	if err := os.MkdirAll(filepath.Join(root, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(base, "sproxy.yaml")
+	if err := os.WriteFile(cfgPath, []byte("storage_root: "+root+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "b.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquireServerProcessLock(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	manifest, err := loadArchiveManifest(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := databackup.BuildRestorePlan(archive, manifest, databackup.RestoreOptions{
+		TargetMap:   map[string]string{"storage": target},
+		ConfigOut:   filepath.Join(base, "cfg.yaml"),
+		JournalPath: filepath.Join(base, "j.json"), Force: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRestoreStorageNotRunning(plan); err == nil || !strings.Contains(err.Error(), "占用") {
+		t.Fatalf("目标有服务持锁应拒绝，got %v", err)
+	}
+}

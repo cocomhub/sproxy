@@ -72,7 +72,7 @@ func buildManifest(plan *Plan, opts CreateOptions) Manifest {
 	}
 	return Manifest{
 		Format: Format, Profile: plan.Profile, CreatedAt: created.UTC().Format(time.RFC3339),
-		ToolVersion: opts.ToolVersion, ConfigVersion: opts.ConfigVersion,
+		ToolVersion: opts.ToolVersion, WorkDir: opts.WorkDir, ConfigVersion: opts.ConfigVersion,
 		Roots:                append([]RootSpec(nil), plan.Roots...),
 		Excluded:             append([]ExcludedRule(nil), plan.Excluded...),
 		ExternalDependencies: append([]ExternalDependency(nil), plan.ExternalDependencies...),

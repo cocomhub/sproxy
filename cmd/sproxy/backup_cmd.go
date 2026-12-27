@@ -187,8 +187,9 @@ func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, c
 		return "", "", cerr
 	}
 	h := sha256.New()
+	workDir, _ := os.Getwd()
 	_, err = databackup.Create(ctx, plan, databackup.CreateOptions{
-		ToolVersion: Version, ConfigVersion: cfg.ConfigVersion, ConfigPath: configPath, ConfigData: rawCfg,
+		ToolVersion: Version, WorkDir: workDir, ConfigVersion: cfg.ConfigVersion, ConfigPath: configPath, ConfigData: rawCfg,
 	}, io.MultiWriter(tmp, h))
 	if err != nil {
 		_ = tmp.Close()
@@ -212,24 +213,8 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
 		return errors.New("--archive 必填")
 	}
 	archive := filepath.Clean(opts.Archive)
-	expected := strings.TrimSpace(opts.SHA256)
-	if expected == "" {
-		sd, ok, err := databackup.ReadSHA256Sidecar(archive)
-		if err != nil {
-			return err
-		}
-		if ok {
-			expected = sd
-		} else if !opts.AllowNoSHA256 {
-			return errors.New("缺少 sha256 sidecar（用 --sha256 指定期望摘要，或 --allow-no-sha256 降级仅校验内容）")
-		}
-	}
-	actual, err := databackup.SHA256File(archive)
-	if err != nil {
-		return fmt.Errorf("计算归档 sha256 失败: %w", err)
-	}
-	if expected != "" && !strings.EqualFold(expected, actual) {
-		return fmt.Errorf("归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
+	if err := verifyArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256); err != nil {
+		return err
 	}
 	f, err := os.Open(archive)
 	if err != nil {
@@ -245,6 +230,29 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "校验通过：%s（format=%s profile=%s entries=%d roots=%d）\n",
 		archive, rep.Format, rep.Profile, rep.Entries, rep.Roots)
+	return nil
+}
+
+func verifyArchiveDigest(archive, expected string, allowNoSHA256 bool) error {
+	expected = strings.TrimSpace(expected)
+	if expected == "" {
+		sd, ok, err := databackup.ReadSHA256Sidecar(archive)
+		if err != nil {
+			return err
+		}
+		if ok {
+			expected = sd
+		} else if !allowNoSHA256 {
+			return errors.New("缺少 sha256 sidecar（用 --sha256 指定期望摘要，或 --allow-no-sha256 降级仅校验内容）")
+		}
+	}
+	actual, err := databackup.SHA256File(archive)
+	if err != nil {
+		return fmt.Errorf("计算归档 sha256 失败: %w", err)
+	}
+	if expected != "" && !strings.EqualFold(expected, actual) {
+		return fmt.Errorf("归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
+	}
 	return nil
 }
 

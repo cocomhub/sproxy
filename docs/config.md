@@ -851,8 +851,23 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
 - `full` 枚举 `storage_root`、静态本地卷 root、缓存池 storages；嵌套 root 由外层覆盖并记录
   `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。
 - 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内。
-- **当前切片尚不含 `sproxy restore`（多 root 事务恢复/路径映射/配置迁移联合恢复在后续切片）**；
-  新归档格式与旧 `scripts/sproxy-restore.sh` 不兼容，暂勿用旧脚本恢复新归档。
+- 离线恢复到新路径（事务 staging + journal；目标/配置已存在需 `--force`，旧目标先备份 `.pre-restore-*`）：
+
+```bash
+# 恢复计划（只读；校验归档/映射/冲突）
+sproxy restore plan --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml --journal /tmp/restore.json
+
+# 执行恢复（要求 --offline；失败自动回滚；多 root 通过 journal 两阶段切换）
+sproxy restore apply --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml   --journal /tmp/restore.json --offline [--force] [--keep-unknown]
+
+# 崩溃后按 journal 回滚/清理
+sproxy restore recover --journal /tmp/restore.json
+```
+
+- 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、
+  缓存池 storages 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写（保留 `extra_enc`/未知字段）；
+  配置文件同时执行 `config_version` 迁移与校验。
+- 新归档格式与旧 `scripts/sproxy-restore.sh` 不兼容，勿用旧脚本恢复新归档。
 
 ### 传统脚本文档（旧归档格式）
 

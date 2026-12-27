@@ -22,24 +22,30 @@ const maxMetaEntryBytes = 32 << 20 // header/config/manifest 单条元数据上�
 
 // Verify 流式校验 tar.gz 归档：header、条目哈希/结构、末尾 manifest 与 config 一致性。
 func Verify(r io.Reader) (VerifyReport, error) {
+	_, report, err := VerifyArchive(r)
+	return report, err
+}
+
+// VerifyArchive 与 Verify 相同，但额外返回解析出的 Manifest（供 restore 使用）。
+func VerifyArchive(r io.Reader) (Manifest, VerifyReport, error) {
 	var report VerifyReport
 	gz, err := gzip.NewReader(r)
 	if err != nil {
-		return report, fmt.Errorf("databackup: 非有效 gzip 归档: %w", err)
+		return Manifest{}, report, fmt.Errorf("databackup: 非有效 gzip 归档: %w", err)
 	}
 	defer gz.Close()
 	v := &archiveVerifier{tr: tar.NewReader(gz), actual: map[string]Entry{}, roots: map[string]RootSpec{}}
 	if err := v.run(); err != nil {
-		return report, err
+		return Manifest{}, report, err
 	}
 	if v.manifest == nil {
-		return report, errors.New("databackup: 归档缺少 manifest.json")
+		return Manifest{}, report, errors.New("databackup: 归档缺少 manifest.json")
 	}
 	if v.header == nil {
-		return report, errors.New("databackup: 归档缺少 header.json")
+		return Manifest{}, report, errors.New("databackup: 归档缺少 header.json")
 	}
 	if err := v.checkHeaderAndManifest(); err != nil {
-		return report, err
+		return Manifest{}, report, err
 	}
 	report = VerifyReport{
 		Format: v.manifest.Format, Profile: v.manifest.Profile, Entries: len(v.manifest.Entries),
@@ -48,7 +54,7 @@ func Verify(r io.Reader) (VerifyReport, error) {
 	if v.manifest.Config != nil {
 		report.ConfigSHA256 = v.manifest.Config.SHA256
 	}
-	return report, nil
+	return *v.manifest, report, nil
 }
 
 type archiveVerifier struct {

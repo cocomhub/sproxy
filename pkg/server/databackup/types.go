@@ -84,6 +84,7 @@ type Manifest struct {
 	Profile              Profile              `json:"profile"`
 	CreatedAt            string               `json:"created_at"`
 	ToolVersion          string               `json:"tool_version,omitempty"`
+	WorkDir              string               `json:"work_dir,omitempty"`
 	ConfigVersion        int                  `json:"config_version"`
 	Roots                []RootSpec           `json:"roots"`
 	Entries              []Entry              `json:"entries"`
@@ -124,6 +125,7 @@ type Header struct {
 // CreateOptions 控制归档创建。
 type CreateOptions struct {
 	ToolVersion   string
+	WorkDir       string
 	ConfigVersion int
 	ConfigPath    string
 	ConfigData    []byte

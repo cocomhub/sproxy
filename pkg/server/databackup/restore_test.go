@@ -1,0 +1,229 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package databackup
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cocomhub/sproxy/pkg/server/config"
+)
+
+func buildTestArchive(t *testing.T, root string, cfgData []byte) string {
+	t.Helper()
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	archive := filepath.Join(filepath.Dir(root), "src.tar.gz")
+	f, err := os.OpenFile(archive, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData,
+		CreatedAt: time.Unix(1700000000, 0),
+	}, f); err != nil {
+		_ = f.Close()
+		t.Fatalf("Create: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archive
+}
+
+func TestApplyRestore_FullRoundTripAndPathRewrite(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old-data")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("restore-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 用户卷记录：root 位于旧 storage_root 内，恢复后应随路径映射改写，且保留 extra_enc/未知字段。
+	volDir := filepath.Join(oldRoot, "alice", "meta", "volume")
+	if err := os.MkdirAll(volDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldVolRoot := filepath.Join(oldRoot, "__local_volumes", "localv")
+	recBody := map[string]any{
+		"name": "localv", "type": "local", "owner": "alice", "root": oldVolRoot,
+		"extra_enc": "opaque-cipher-bytes", "future_field": map[string]any{"k": "v"},
+	}
+	recBytes, _ := json.MarshalIndent(recBody, "", "  ")
+	if err := os.WriteFile(filepath.Join(volDir, "localv.json"), recBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + oldRoot + "\n")
+	archive := buildTestArchive(t, oldRoot, cfgData)
+
+	newRoot := filepath.Join(base, "new-data")
+	cfgOut := filepath.Join(base, "new-sproxy.yaml")
+	journal := filepath.Join(base, "restore.json")
+	report, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   cfgOut,
+		JournalPath: journal,
+	})
+	if err != nil {
+		t.Fatalf("ApplyRestore: %v", err)
+	}
+	if report.VolumeRecordsRewritten != 1 {
+		t.Fatalf("应改写 1 条用户卷记录，got %d", report.VolumeRecordsRewritten)
+	}
+	if data, rerr := os.ReadFile(filepath.Join(newRoot, "alice", "user", "a.txt")); rerr != nil || string(data) != "restore-me" {
+		t.Fatalf("恢复内容不符: %v %q", rerr, data)
+	}
+	gotCfg, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotCfg), newRoot) || strings.Contains(string(gotCfg), oldRoot) {
+		t.Fatalf("配置未重写路径: %s", gotCfg)
+	}
+	if _, lerr := config.LoadConfig(cfgOut); lerr != nil {
+		t.Fatalf("恢复配置应可加载: %v", lerr)
+	}
+	gotRecRaw, err := os.ReadFile(filepath.Join(newRoot, "alice", "meta", "volume", "localv.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotRec map[string]any
+	if err := json.Unmarshal(gotRecRaw, &gotRec); err != nil {
+		t.Fatal(err)
+	}
+	wantRoot := filepath.Join(newRoot, "__local_volumes", "localv")
+	if gotRec["root"] != wantRoot {
+		t.Fatalf("用户卷 root 未重写: got %v want %v", gotRec["root"], wantRoot)
+	}
+	if gotRec["extra_enc"] != "opaque-cipher-bytes" || gotRec["future_field"] == nil {
+		t.Fatalf("用户卷记录未知字段/extra_enc 丢失: %s", gotRecRaw)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("成功后 journal 应删除: %v", err)
+	}
+}
+
+func TestApplyRestore_ForceBacksUpExistingTarget(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "new.txt"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "existing")
+	if err := os.MkdirAll(newRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newRoot, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 未 --force 拒绝
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap: map[string]string{"storage": newRoot},
+	}); err == nil {
+		t.Fatal("目标已存在且未 --force 应拒绝")
+	}
+	report, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "cfg.yaml"),
+		JournalPath: filepath.Join(base, "j.json"),
+		Force:       true,
+	})
+	if err != nil {
+		t.Fatalf("ApplyRestore force: %v", err)
+	}
+	if len(report.PreRestoreBackups) != 1 {
+		t.Fatalf("应记录 pre-restore 备份: %+v", report.PreRestoreBackups)
+	}
+	if data, err := os.ReadFile(filepath.Join(report.PreRestoreBackups[0], "old.txt")); err != nil || string(data) != "old" {
+		t.Fatalf("旧目标备份内容不符: %v %q", err, data)
+	}
+	if data, err := os.ReadFile(filepath.Join(newRoot, "alice", "user", "new.txt")); err != nil || string(data) != "new" {
+		t.Fatalf("新目标内容不符: %v %q", err, data)
+	}
+}
+
+func TestApplyRestore_ConfigInvalidRollsBackStaging(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("config_version: 99\nstorage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "new")
+	journal := filepath.Join(base, "j.json")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "out.yaml"),
+		JournalPath: journal,
+	}); err == nil {
+		t.Fatal("未来 config_version 应导致恢复失败")
+	}
+	if _, err := os.Stat(newRoot); !os.IsNotExist(err) {
+		t.Fatalf("失败恢复不得触碰目标: %v", err)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("失败回滚后 journal 应清理: %v", err)
+	}
+}
+
+func TestRecoverRestoreJournal_RestoresOldTarget(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "data")
+	pre := target + ".pre-restore-x"
+	staging := filepath.Join(base, ".staging")
+	if err := os.MkdirAll(pre, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pre, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "new.txt"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(base, ".sproxy-restore-journal.json")
+	j := &RestoreJournal{
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Targets: []JournalTarget{{RootID: "storage", Target: target, Staging: staging, PreRestore: pre, TargetExisted: true, State: JournalStatePromoted}},
+	}
+	if err := writeRestoreJournal(journalPath, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverRestoreJournal(journalPath); err != nil {
+		t.Fatalf("RecoverRestoreJournal: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "old.txt")); err != nil || string(data) != "old" {
+		t.Fatalf("旧目标应恢复: %v %q", err, data)
+	}
+	if _, err := os.Stat(filepath.Join(target, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("新目标应移除: %v", err)
+	}
+	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
+		t.Fatalf("journal 应删除: %v", err)
+	}
+	_ = bytes.MinRead
+}
