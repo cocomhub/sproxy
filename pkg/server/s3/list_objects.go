@@ -313,7 +313,9 @@ func (s *Service) writeListObjectsResult(w http.ResponseWriter, q listObjectsQue
 		fmt.Fprintf(&b, `<Delimiter>%s</Delimiter>`, enc(q.Delimiter))
 	}
 	if q.V1 {
-		fmt.Fprintf(&b, `<Marker>%s</Marker>`, XMLEscapeText(q.Marker))
+		// Marker/NextMarker 是「键值」：`encoding-type=url` 时与 Key/Prefix 同口径编码
+		// （boto3/aws-cli v1 paginator 会 unquote NextMarker 再回传；原始键含 `%20` 会错位）。
+		fmt.Fprintf(&b, `<Marker>%s</Marker>`, enc(q.Marker))
 	} else if q.Token != "" {
 		fmt.Fprintf(&b, `<ContinuationToken>%s</ContinuationToken>`, XMLEscapeText(q.Token))
 	}
@@ -322,7 +324,7 @@ func (s *Service) writeListObjectsResult(w http.ResponseWriter, q listObjectsQue
 	b.WriteString(`</IsTruncated>`)
 	if page.NextToken != "" {
 		if q.V1 {
-			fmt.Fprintf(&b, `<NextMarker>%s</NextMarker>`, XMLEscapeText(page.NextToken))
+			fmt.Fprintf(&b, `<NextMarker>%s</NextMarker>`, enc(page.NextToken))
 		} else {
 			fmt.Fprintf(&b, `<NextContinuationToken>%s</NextContinuationToken>`, XMLEscapeText(page.NextToken))
 		}
