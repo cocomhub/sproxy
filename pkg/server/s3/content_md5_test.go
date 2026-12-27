@@ -122,3 +122,40 @@ func TestUploadPart_ContentMD5(t *testing.T) {
 		t.Fatal("正确摘要 part 应落盘")
 	}
 }
+
+// TestDeleteObjects_ContentMD5 锁定 DeleteObjects 的 Content-MD5 校验：
+// 摘要不匹配/非法 ⇒ 400 且不删除任何对象；正确摘要 ⇒ 200 正常删除；无头保持兼容。
+func TestDeleteObjects_ContentMD5(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	put := f.do(http.MethodPut, "/s3/del-md5.bin", []byte("keep-until-good-md5"), true)
+	if put.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d body=%q", put.Code, put.Body.String())
+	}
+	xmlBody := []byte(`<Delete><Object><Key>del-md5.bin</Key></Object></Delete>`)
+	delReq := func(hdr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/s3/?delete", bytes.NewReader(xmlBody))
+		signRequest(req, xmlBody, time.Now(), testS3SKHex())
+		if hdr != "" {
+			req.Header.Set("Content-MD5", hdr)
+		}
+		rec := httptest.NewRecorder()
+		f.svc.Handler(rec, req)
+		return rec
+	}
+
+	for _, hdr := range []string{contentMD5([]byte("different")), "!!!bad"} {
+		if rec := delReq(hdr); rec.Code != http.StatusBadRequest {
+			t.Fatalf("错误 Content-MD5=%q 应 400, got %d body=%q", hdr, rec.Code, rec.Body.String())
+		}
+		if !f.exists("user/del-md5.bin") {
+			t.Fatalf("Content-MD5=%q 失败不得删除对象", hdr)
+		}
+	}
+	if rec := delReq(contentMD5(xmlBody)); rec.Code != http.StatusOK {
+		t.Fatalf("正确 Content-MD5 应 200, got %d body=%q", rec.Code, rec.Body.String())
+	}
+	if f.exists("user/del-md5.bin") {
+		t.Fatal("正确摘要后对象应已删除")
+	}
+}
