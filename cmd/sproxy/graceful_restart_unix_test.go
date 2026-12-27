@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/leader"
 	"github.com/cocomhub/sproxy/pkg/server"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
@@ -359,5 +360,39 @@ func TestGracefulRestart_NoListenerNoSpawn(t *testing.T) {
 	}
 	if cancelCalls.Load() != 0 {
 		t.Errorf("spawn 失败不应 drain")
+	}
+}
+
+// TestGracefulRestart_StartChildPassesProcessLock 校验优雅重启将进程锁 fd 传给子进程
+// （父进程退出释放自身 fd 后，子进程继续持有同一时机锁，避免被 storage 锁拒绝启动）。
+func TestGracefulRestart_StartChildPassesProcessLock(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	procLock, err := leader.AcquireFileLockNonBlocking(filepath.Join(t.TempDir(), ".__locks", "server.lock"))
+	if err != nil {
+		t.Fatalf("processlock: %v", err)
+	}
+	defer procLock.Release()
+	cmd, err := startRestartChildWithLock(ln, procLock)
+	if err != nil {
+		t.Fatalf("startRestartChildWithLock: %v", err)
+	}
+	if len(cmd.ExtraFiles) != 2 || cmd.ExtraFiles[1] != procLock.File() {
+		t.Fatalf("ExtraFiles 应含 listener + 进程锁，got %d", len(cmd.ExtraFiles))
+	}
+	wantEnv := envProcessLockFD + "=" + strconv.Itoa(restartLockFD)
+	found := false
+	for _, e := range cmd.Env {
+		if e == wantEnv {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("子进程环境缺少 %s", wantEnv)
 	}
 }

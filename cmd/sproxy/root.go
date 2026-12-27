@@ -139,6 +139,7 @@ func init() {
 
 	rootCmd.AddCommand(NewVersionSubcommand())
 	rootCmd.AddCommand(newCmdDav())
+	rootCmd.AddCommand(newCmdConfig())
 	rootCmd.AddCommand(newCmdBaidupcs())
 	rootCmd.AddCommand(newCmdPikpak(cli.SystemIOStreams()))
 }
@@ -938,6 +939,19 @@ func runServerMain(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	cfgPtr.Store(cfg)
+	// 存储根进程排他锁：防止同一存储根被两个服务实例并发写（离线备份/迁移依赖此锁判定服务已停止）。
+	// 优雅重启时子进程接管父进程继承的锁 fd；正常退出时 release 关闭本端 fd 即释放锁。
+	procLock, lerr := acquireServerProcessLock(cfg.StorageRoot)
+	if lerr != nil {
+		return fmt.Errorf("获取存储根进程锁失败: %w", lerr)
+	}
+	setActiveProcessLock(procLock)
+	defer func() {
+		setActiveProcessLock(nil)
+		if rerr := procLock.Release(); rerr != nil {
+			slog.Warn("释放存储根进程锁失败", "error", rerr)
+		}
+	}()
 	// 启动期日志管线：失败 ⇒ 拒绝启动（fail-closed；见 initLoggerStrict）。
 	logger, logErr := initLoggerStrict(cfg)
 	if logErr != nil {

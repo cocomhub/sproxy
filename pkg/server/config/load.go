@@ -24,6 +24,9 @@ func LoadFromProvider(p provider.Provider) (*Config, error) {
 	if err := p.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("配置解码失败: %w", err)
 	}
+	if verr := checkConfigVersion(cfg.ConfigVersion); verr != nil {
+		return nil, fmt.Errorf("配置校验失败: %w", verr)
+	}
 	cfg.SetDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -55,6 +58,9 @@ func LoadConfig(path string) (*Config, error) {
 
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("解析配置文件失败: %w", err)
+	}
+	if verr := checkConfigVersion(cfg.ConfigVersion); verr != nil {
+		return nil, fmt.Errorf("配置校验失败: %w", verr)
 	}
 
 	cfg.SetDefaults()

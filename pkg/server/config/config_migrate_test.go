@@ -1,0 +1,92 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMigrateRawYAML_AddsConfigVersionPreservesComment(t *testing.T) {
+	t.Parallel()
+	raw := []byte("# keep this comment\nstorage_root: /data\naddr: \":18084\"\n")
+	out, report, err := MigrateRawYAML(raw, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("MigrateRawYAML: %v", err)
+	}
+	if report.FromVersion != 1 || report.ToVersion != ConfigVersionCurrent {
+		t.Fatalf("report version = %d→%d, want 1→%d", report.FromVersion, report.ToVersion, ConfigVersionCurrent)
+	}
+	txt := string(out)
+	if !strings.Contains(txt, "config_version: 1") {
+		t.Fatalf("输出缺少 config_version: %s", txt)
+	}
+	if !strings.Contains(txt, "# keep this comment") {
+		t.Fatalf("输出丢失注释: %s", txt)
+	}
+	cfg, err := LoadConfig(writeTempConfig(t, txt))
+	if err != nil {
+		t.Fatalf("迁移输出应可加载: %v", err)
+	}
+	if cfg.ConfigVersion != ConfigVersionCurrent || cfg.Addr != ":18084" {
+		t.Fatalf("迁移配置字段不保真: %+v", cfg)
+	}
+}
+
+func TestMigrateRawYAML_RejectsFutureAndInvalidVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"future", "config_version: 2\n"},
+		{"zero", "config_version: 0\n"},
+		{"negative", "config_version: -1\n"},
+		{"non-int", "config_version: abc\n"},
+	} {
+		if _, _, err := MigrateRawYAML([]byte(tc.raw), MigrateOptions{}); err == nil {
+			t.Errorf("%s: 应拒绝", tc.name)
+		}
+	}
+	if _, err := LoadConfig(writeTempConfig(t, "config_version: 2\n")); err == nil || !strings.Contains(err.Error(), "高于当前") {
+		t.Fatalf("LoadConfig 应拒绝未来版本配置，got %v", err)
+	}
+}
+
+func TestMigrateRawYAML_UnknownFieldFailClosedUnlessOptIn(t *testing.T) {
+	t.Parallel()
+	raw := []byte("storage_root: /data\nunknown_future_key: 123\n")
+	if _, _, err := MigrateRawYAML(raw, MigrateOptions{}); err == nil {
+		t.Fatal("未知键默认应拒绝")
+	}
+	out, _, err := MigrateRawYAML(raw, MigrateOptions{KeepUnknown: true})
+	if err != nil {
+		t.Fatalf("KeepUnknown: %v", err)
+	}
+	if !strings.Contains(string(out), "unknown_future_key: 123") {
+		t.Fatalf("KeepUnknown 应保留未知键: %s", out)
+	}
+}
+
+func TestMigrateRawYAML_EmptyConfig(t *testing.T) {
+	t.Parallel()
+	out, _, err := MigrateRawYAML(nil, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("空配置迁移: %v", err)
+	}
+	if !strings.Contains(string(out), "config_version: 1") {
+		t.Fatalf("应写入 config_version: %s", out)
+	}
+}
+
+func writeTempConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sproxy.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

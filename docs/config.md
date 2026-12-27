@@ -30,7 +30,8 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `addr` | string | `:18083` | HTTP 监听地址（`host:port` 或 `:port`） |
-| `storage_root` | string | `./storage` | 多租户存储根目录，自动创建 |
+| `config_version` | int | `1` | 配置 schema 版本（缺省/历史无此键 = 1）；高于当前二进制支持版本时拒绝启动；升级用 `sproxy config migrate` |
+| `storage_root` | string | `./storage` | 多租户存储根目录，自动创建。同一 `storage_root` 同一时刻仅允许一个服务实例：启动时持有 `<storage_root>/.__locks/server.lock` 排他进程锁（`.__` 内部目录不参与租户扫描；优雅重启经 fd 继承锁） |
 | `owner_quotas` | map[string]ByteSize | (空) | 按 owner 配额上限：显式 owner > `"*"` 默认 > 0（不限制）。值支持人类可读大小（`"5GiB"`/`"2GB"`）或纯数字字节 |
 | `meta_audit_interval` | duration | `0`（关闭） | **周期元数据审计**间隔：>0 时调度器按周期对每个支持 `MetaAuditor` 的卷跑 `meta-audit`，把 `missing_chunks`（数据分块在远端丢失）/`unreadable` 结论登记为事项（`blob_chunk_missing`，`needs_human`）。**默认关闭**：全卷审计要遍历所有容器 meta，外部网盘上有分钟级成本。典型值 `24h` |
 | `max_upload_bytes` | ByteSize | `1 GiB` | 普通（非分块）上传请求体上限（roadmap P0 恢复可配；`0`/缺省 = 1 GiB 默认，超过 413） |
@@ -807,6 +808,27 @@ SIGHUP 与凭据无关；轮换/管理凭据请用 `sclient trust renew` / `/api
   `source=checksum_mismatch` 挂点（需 `alerts.enabled` 且配置对应规则）。
 - 台账损坏/缺失的租户记 `skipped` 跳过（不因单租户失败中止全卷巡检）；
   巡检进行中并发上传可能瞬时不一致（报告标注 `concurrent` 提示重跑）。
+
+## 配置 schema 版本与迁移
+
+- `config_version` 当前为 `1`；历史配置未写该键按 `1` 处理。新版本二进制遇到更高的
+  `config_version` 拒绝启动（fail-closed，防止旧/新 schema 静默混用）。
+- `sproxy config migrate` 只操作**原始配置文件 YAML**（保留注释/格式），不读取/写回
+  CLI 旗标、环境变量或 Viper 生效后的覆盖值：
+
+```bash
+# 只检查并输出迁移报告（不写文件）
+sproxy config migrate --config sproxy.yaml --check
+# 输出到新文件（已有目标会先写备份 <target>.bak-<timestamp>）
+sproxy config migrate --config sproxy.yaml --output sproxy.upgraded.yaml
+# 就地升级（原文件自动备份 .bak-<timestamp>）
+sproxy config migrate --config sproxy.yaml
+```
+
+- 默认遇到当前配置模型不认识的 YAML 键会 fail-closed（避免迁移写回时静默丢配置）；
+  确认需要保留时显式 `--keep-unknown`。
+- 需要数据动作的升级（例如此前静态 `volumes[]` 废弃迁移）不会由 `config migrate` 自动执行，
+  应在迁移链中输出 blocker 并交由专用数据迁移命令处理。
 
 ## 备份与恢复
 

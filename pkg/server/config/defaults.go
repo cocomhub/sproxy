@@ -39,8 +39,9 @@ func OrDefault(fn func() *Config) *Config {
 
 func Default() *Config {
 	return &Config{
-		Addr:        ":18083",
-		StorageRoot: DefaultStorageRoot,
+		ConfigVersion: ConfigVersionCurrent,
+		Addr:          ":18083",
+		StorageRoot:   DefaultStorageRoot,
 		// StateStore：type 空 = local 单节点零回归（dir 装配期回退 <storage_root>/state）。
 		StateStore: StateStoreConfig{Type: "local"},
 		// OwnerQuotas/BucketLimits 默认空 map（非 nil，便于 map 判断/访问复用）。

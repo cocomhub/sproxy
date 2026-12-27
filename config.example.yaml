@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 addr: ":18083"
+# 配置 schema 版本（缺省 = 1；升级后可用 `sproxy config migrate` 迁移旧配置）
+# config_version: 1
 # 多租户存储根（<storage_root>/<tenant>/{user,cloud,archive,chunk,version,meta}/）。
 storage_root: "./storage"
 
