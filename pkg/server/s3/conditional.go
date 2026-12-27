@@ -74,7 +74,7 @@ func (s *Service) checkIfNoneMatch(r *http.Request, tnt *storage.Tenant, rel str
 	}
 	current := s.s3ObjectETag(r.Context(), tnt.Root(), rel)
 	exists := s.s3ObjectExists(tnt.Root(), rel)
-	if strings.Contains(raw, "*") {
+	if headerHasWildcard(raw) {
 		if exists {
 			return false, errPreconditionFailed
 		}
@@ -88,6 +88,18 @@ func (s *Service) checkIfNoneMatch(r *http.Request, tnt *storage.Tenant, rel str
 		}
 	}
 	return false, nil
+}
+
+// headerHasWildcard 判断 If-None-Match 列表里是否有独立 `*` 通配符 token。
+// 不能直接 strings.Contains(raw,"*")：引号内 ETag 合法字符允许含 `*`（如 `"abc*def"`），
+// 误判通配符会对「不匹配的特定 ETag」错误回 412。
+func headerHasWildcard(raw string) bool {
+	for cand := range strings.SplitSeq(raw, ",") {
+		if strings.TrimSpace(cand) == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 // s3ObjectExists 判断 bucket 内对象是否存在（目录不算对象）。

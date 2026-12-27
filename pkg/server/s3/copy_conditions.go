@@ -83,6 +83,10 @@ func (s *Service) checkCopySourceConditions(r *http.Request, srcRoot *storage.Ro
 	if im != "" {
 		ius = ""
 	}
+	// RFC 7232 §6：If-None-Match 存在时忽略 If-Modified-Since（同理防误拒）。
+	if inm != "" {
+		ims = ""
+	}
 	return checkCopySourceTime(ims, ius, fi.ModTime())
 }
 

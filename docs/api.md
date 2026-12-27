@@ -3557,7 +3557,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     支持复制源条件头：`x-amz-copy-source-if-match` / `-if-none-match`（源 ETag）与
     `x-amz-copy-source-if-modified-since` / `-if-unmodified-since`（源 Last-Modified），不满足 ⇒ **412**
     且不创建目标/part（CopyObject 与 UploadPartCopy 同语义）；源 `if-match` 存在时按 RFC/AWS 优先级
-    忽略 `if-unmodified-since`（匹配的 if-match 不因过期时间头被误拒）；
+    忽略 `if-unmodified-since`；源 `if-none-match` 存在时忽略 `if-modified-since`；
+    目标条件头 `If-Match` / `If-None-Match: *` 同样在 CopyObject 生效（不满足/目标已存在 ⇒ 412 不覆盖）；
   - **分块服务端复制（UploadPartCopy）**：`PUT /s3/<bucket>/<key>?partNumber=<N>&uploadId=<id>` +
     `x-amz-copy-source: /<srcBucket>/<srcKey>`（可选 `x-amz-copy-source-range: bytes=<first>-<last>`）
     → 200 `<CopyPartResult>`（`<ETag>` + `<LastModified>`）；源区间作为该 part 落盘（复用 part 配额双账本
@@ -3587,7 +3588,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 | 读校验失败 | 连接中断（`http.ErrAbortHandler`）—— 避免 `200` + 静默截断对象 |
 | `HEAD` 对象 | `200` + `Content-Length` + **`Last-Modified`** + `Accept-Ranges: bytes` + `ETag`（仅当写过 sidecar `s3_etag`） |
 | 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变（按对象 Last-Modified 判定）⇒ **`304`**（无 body）；`If-Match` 不匹配/无可信 ETag ⇒ **`412`**；`If-Unmodified-Since` 显示对象已修改 ⇒ **`412`**（`If-Match` 存在时按 RFC 忽略该时间条件；非法日期头忽略） |
-| 条件写（PUT） | `If-None-Match: *` ⇒ **仅当对象不存在时创建**（原子 O_EXCL；已存在 ⇒ **412**）；`If-Match: "<etag>"` 不匹配 ⇒ **412** |
+| 条件写（PUT，含 CopyObject） | `If-None-Match: *` ⇒ **仅当对象不存在时创建**（已存在 ⇒ **412**，不覆盖）；`If-Match: "<etag>"` 不匹配/不可知 ⇒ **412** |
 | 条件删除（DELETE） | `If-Match: "<etag>"` 不匹配 ⇒ **412**（不静默删掉别人刚写的新版本） |
 | 请求体摘要（PUT / UploadPart / DeleteObjects） | 携带 `Content-MD5` 时写/删前校验：非 base64/长度非 16 字节 ⇒ **400**（`Content-MD5 非法`）；摘要不匹配 ⇒ **400**（`Content-MD5 不一致`），不落盘/不覆盖/不删除；未携带头则跳过（兼容既有客户端） |
 
