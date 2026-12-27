@@ -191,7 +191,13 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 		printPartialStats(cmd, ios, stats)
 		return derr
 	}
-	fmt.Fprintf(progressWriter(cmd, ios), "已下载 %d 个文件（清单 %s）\n", ok, manifestPath)
+	if ok == 0 && stats.Skipped > 0 {
+		// 全部被 `--skip-existing` 跳过：与 `-r` 对称输出「无需下载」（否则「已下载 0 个文件」易误读）。
+		fmt.Fprintf(progressWriter(cmd, ios), "无需下载：%d 个文件已是最新（本地已存在且大小一致；清单 %s）\n",
+			stats.Skipped, manifestPath)
+	} else {
+		fmt.Fprintf(progressWriter(cmd, ios), "已下载 %d 个文件（清单 %s）\n", ok, manifestPath)
+	}
 	printTransferStats(cmd, ios, stats)
 	return nil
 }
