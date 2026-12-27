@@ -16,6 +16,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 const maxMetaEntryBytes = 32 << 20 // header/config/manifest 单条元数据上限（防畸形归档 OOM）
@@ -455,7 +457,7 @@ func SHA256File(path string) (string, error) {
 func WriteSHA256Sidecar(archivePath, digest string) error {
 	sidecar := archivePath + ".sha256"
 	line := fmt.Sprintf("%s  %s\n", digest, filepath.Base(archivePath))
-	if err := os.WriteFile(sidecar, []byte(line), 0o600); err != nil {
+	if err := atomicfile.WriteFile(sidecar, []byte(line), 0o600); err != nil {
 		return fmt.Errorf("databackup: 写 sha256 sidecar 失败: %w", err)
 	}
 	return nil

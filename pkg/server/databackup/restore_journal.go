@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 const RestoreJournalFormat = "sproxy-restore-journal/v1"
@@ -71,33 +73,8 @@ func writeRestoreJournal(path string, j *RestoreJournal) error {
 	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 		return fmt.Errorf("databackup: 创建 journal 目录失败: %w", mkErr)
 	}
-	tmp, err := os.CreateTemp(dir, ".sproxy-restore-journal-*.tmp")
-	if err != nil {
-		return fmt.Errorf("databackup: 创建 journal 临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("databackup: 设置 journal 权限失败: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("databackup: 写 restore journal 失败: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("databackup: 同步 restore journal 失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("databackup: 关闭 restore journal 失败: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("databackup: 提交 restore journal 失败: %w", err)
-	}
-	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync() // 目录 fsync 为尽力而为（Windows 不支持；journal 文件本身已 fsync+rename）
-		_ = d.Close()
+	if werr := atomicfile.WriteFile(path, data, 0o600); werr != nil {
+		return fmt.Errorf("databackup: 写 restore journal 失败: %w", werr)
 	}
 	return nil
 }
