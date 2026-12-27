@@ -169,11 +169,7 @@ func fileResponsePath(p string) bool {
 		return true
 	case strings.HasPrefix(p, "/s3/"):
 		return true
-	case p == "/dav", strings.HasPrefix(p, "/dav/"):
-		return true
-	case strings.HasPrefix(p, "/s/"):
-		// 分享文件响应同样可能是二进制/大文件且依赖 Content-Length/Range；gzip 会把
-		// HEAD 的 Content-Length 改成空 gzip 流长度（20）并破坏 GET 长度语义。
+	case p == "/dav", strings.HasPrefix(p, "/dav/"), strings.HasPrefix(p, "/s/"): // /s/ 分享文件响应跳过 gzip（二进制/Range/Content-Length）
 		return true
 	}
 	return false
