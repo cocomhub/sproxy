@@ -1557,6 +1557,8 @@ sclient share revoke <token>
   不带前导 `/`）；不带 URI 的相对路径拼 `cd` 当前目录（如 `cd vault:/docs` 后 `share create x.txt`
   ⇒ 分享 `docs/x.txt`）。
 - 分享记录**固化源卷**：创建后即使同名文件出现在别的卷，链接仍指向创建时的卷。
+- `--ttl` 非法/非正（如 `7d`、`0`、拼写错误）⇒ **报错**（不再静默回落 24h；请用 Go duration 如 `168h`）；
+  `--max-downloads` 为负 ⇒ **报错**（0 = 不限）。
 - 外部/加密卷分享访问时由服务端**透明解密**返回明文，`Content-Length` 为明文长度。
 
 ### trash

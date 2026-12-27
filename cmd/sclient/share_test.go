@@ -222,3 +222,49 @@ func TestShareCreate_ResolvesCurrentDir(t *testing.T) {
 		t.Fatalf("相对路径应拼当前目录 docs/x.txt, got %q", got)
 	}
 }
+
+// TestShareCreate_RejectsInvalidTTL 锁定 `--ttl` 非法/非正必须报错：
+// 旧实现 ParseDuration 失败/<=0 时静默回落默认 24h（`--ttl 7d`、笔误、`--ttl 0` 都悄悄变 24h）。
+func TestShareCreate_RejectsInvalidTTL(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":"tok"}`))
+	}))
+	defer ts.Close()
+	factory := clientfactory.NewMock(client.NewFileClient(ts.URL), nil)
+	for _, ttl := range []string{"7d", "abc", "0", "-1h"} {
+		cmd := NewCmdShareCreate(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+		cmd.SetArgs([]string{"file.txt", "--ttl", ttl})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--ttl") {
+			t.Fatalf("--ttl %q 应报错并提及 --ttl, got %v", ttl, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("非法 --ttl 不应发起请求, calls=%d", calls)
+	}
+}
+
+// TestShareCreate_RejectsNegativeMaxDownloads 锁定 `--max-downloads <0` 必须报错：
+// 旧实现 `>0` 判断会把负数静默变 0（= 不限），与服务端 #2603 拒绝负数的契约不一致。
+func TestShareCreate_RejectsNegativeMaxDownloads(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":"tok"}`))
+	}))
+	defer ts.Close()
+	factory := clientfactory.NewMock(client.NewFileClient(ts.URL), nil)
+	cmd := NewCmdShareCreate(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	cmd.SetArgs([]string{"file.txt", "--max-downloads", "-1"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "max-downloads") {
+		t.Fatalf("--max-downloads -1 应报错, got %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("负数 --max-downloads 不应发起请求, calls=%d", calls)
+	}
+}
