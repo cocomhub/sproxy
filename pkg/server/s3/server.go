@@ -483,8 +483,13 @@ func (s *Service) s3HeadObject(w http.ResponseWriter, r *http.Request, root *sto
 	if etag != "" {
 		w.Header().Set("ETag", etag)
 	}
-	// 条件请求：If-Match 不匹配 ⇒ 412；If-None-Match 命中 / If-Modified-Since 未变 ⇒ 304。
+	// 条件请求：If-Match 不匹配 ⇒ 412；If-Unmodified-Since 已修改 ⇒ 412（If-Match 优先）；
+	// If-None-Match 命中 / If-Modified-Since 未变 ⇒ 304。
 	if ifMatchNotSatisfied(r.Header.Get("If-Match"), etag) {
+		writePutPreconditionFailed(w)
+		return
+	}
+	if ifUnmodifiedSinceFailed(r, modtime) {
 		writePutPreconditionFailed(w)
 		return
 	}
@@ -505,6 +510,23 @@ func (s *Service) s3ObjectETag(ctx context.Context, root *storage.Root, rel stri
 		return ""
 	}
 	return v
+}
+
+// ifUnmodifiedSinceFailed 判断 If-Unmodified-Since 是否失败（对象在给定时间之后修改过）。
+// RFC 7232：`If-Match` 存在时忽略 If-Unmodified-Since；非法日期头忽略（宽松处理）。
+func ifUnmodifiedSinceFailed(r *http.Request, modtime time.Time) bool {
+	if modtime.IsZero() || strings.TrimSpace(r.Header.Get("If-Match")) != "" {
+		return false
+	}
+	raw := strings.TrimSpace(r.Header.Get("If-Unmodified-Since"))
+	if raw == "" {
+		return false
+	}
+	t, err := http.ParseTime(raw)
+	if err != nil {
+		return false
+	}
+	return modtime.Truncate(time.Second).After(t)
 }
 
 // notModified 判断条件请求是否应回 304（`If-None-Match` 优先于 `If-Modified-Since`，同 RFC 7232）。
@@ -600,6 +622,11 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 		if _, cerr := io.Copy(w, rc); cerr != nil {
 			panic(http.ErrAbortHandler)
 		}
+		return
+	}
+	// If-Unmodified-Since：在 Range/ServeContent 之前校验（已修改 ⇒ 412，不得下发 200/206）。
+	if ifUnmodifiedSinceFailed(r, st.ModTime()) {
+		writePutPreconditionFailed(w)
 		return
 	}
 	// 空对象 + 任何 Range ⇒ 416（`bytes */0`）：ServeContent 对 size=0 会直接 200 全量，

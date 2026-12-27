@@ -3556,7 +3556,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     这是 `aws s3 rm --recursive` / `rclone purge` / `mc rm --recursive` 的必需入口。
 - 语义：写路径经统一写内核（配额双账本 + 元数据/台账）；加密卷透明加解密，`HEAD`/`GET` 的 size 为
   **用户可见（明文）长度**；加密卷 `GET` 与明文卷共用 `ServeContent` 出口（`Range` 206/416、
-  `Content-Length`、`ETag`、`If-None-Match`/`If-Modified-Since` 304、`If-Match` 412 语义一致）；
+  `Content-Length`、`ETag`、`If-None-Match`/`If-Modified-Since` 304、`If-Match`/`If-Unmodified-Since` 412 语义一致）；
   不支持 CreateBucket / DeleteBucket
 - 错误：`400` key 为空 / 卷不可用；`403` 验签失败；`500` 列目录/读写失败
 
@@ -3571,7 +3571,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 | `GET` 空对象 + 任意 `Range` | **`416`** + `Content-Range: bytes */0`（0 字节对象没有可满足区间） |
 | 读校验失败 | 连接中断（`http.ErrAbortHandler`）—— 避免 `200` + 静默截断对象 |
 | `HEAD` 对象 | `200` + `Content-Length` + **`Last-Modified`** + `Accept-Ranges: bytes` + `ETag`（仅当写过 sidecar `s3_etag`） |
-| 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变（按对象 Last-Modified 判定）⇒ **`304`**（无 body）；`If-Match` 不匹配/无可信 ETag ⇒ **`412`** |
+| 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变（按对象 Last-Modified 判定）⇒ **`304`**（无 body）；`If-Match` 不匹配/无可信 ETag ⇒ **`412`**；`If-Unmodified-Since` 显示对象已修改 ⇒ **`412`**（`If-Match` 存在时按 RFC 忽略该时间条件；非法日期头忽略） |
 | 条件写（PUT） | `If-None-Match: *` ⇒ **仅当对象不存在时创建**（原子 O_EXCL；已存在 ⇒ **412**）；`If-Match: "<etag>"` 不匹配 ⇒ **412** |
 | 条件删除（DELETE） | `If-Match: "<etag>"` 不匹配 ⇒ **412**（不静默删掉别人刚写的新版本） |
 

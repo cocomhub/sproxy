@@ -61,3 +61,39 @@ func TestConditionalHeadGet(t *testing.T) {
 		t.Fatalf("GET If-Match 匹配应 200 内容一致, got %d %q", ok.Code, ok.Body.String())
 	}
 }
+
+// TestConditionalIfUnmodifiedSince 锁定 GetObject/HeadObject 的 If-Unmodified-Since：
+// 对象在给定时间之后被修改 ⇒ 412；未修改 ⇒ 200；If-Match 存在时忽略该时间条件（RFC/S3）；
+// 非法日期头忽略（按 RFC 宽松处理）。
+func TestConditionalIfUnmodifiedSince(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	put := f.do(http.MethodPut, "/s3/ius.bin", []byte("if-unmodified-body"), true)
+	if put.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d body=%q", put.Code, put.Body.String())
+	}
+	etag := put.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("PUT 应返回 ETag")
+	}
+	future := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	past := time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		if got := f.doHeaders(method, "/s3/ius.bin", nil, map[string]string{"If-Unmodified-Since": future}); got.Code != http.StatusOK {
+			t.Fatalf("%s 未修改（future）应 200, got %d", method, got.Code)
+		}
+		if got := f.doHeaders(method, "/s3/ius.bin", nil, map[string]string{"If-Unmodified-Since": past}); got.Code != http.StatusPreconditionFailed {
+			t.Fatalf("%s 已修改（past）应 412, got %d body=%q", method, got.Code, got.Body.String())
+		}
+		if got := f.doHeaders(method, "/s3/ius.bin", nil, map[string]string{"If-Unmodified-Since": "not-a-date"}); got.Code != http.StatusOK {
+			t.Fatalf("%s 非法日期应忽略, got %d", method, got.Code)
+		}
+		// If-Match 优先：匹配时忽略 If-Unmodified-Since（不得仍因 past 拒绝）。
+		if got := f.doHeaders(method, "/s3/ius.bin", nil, map[string]string{
+			"If-Match": etag, "If-Unmodified-Since": past,
+		}); got.Code != http.StatusOK {
+			t.Fatalf("%s If-Match 匹配应忽略 If-Unmodified-Since, got %d", method, got.Code)
+		}
+	}
+}
