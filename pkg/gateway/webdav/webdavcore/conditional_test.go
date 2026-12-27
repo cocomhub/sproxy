@@ -191,3 +191,30 @@ func TestConditionalGET_HandledByServeContent(t *testing.T) {
 		t.Fatalf("GET If-Match 匹配应 200 + 全量, got %d %q", rec.Code, body)
 	}
 }
+
+// TestConditionalPut_IfMatchIgnoresIfUnmodifiedSince 锁定 RFC 7232 优先级：
+// 请求同时携带 If-Match 与 If-Unmodified-Since 时忽略时间条件（If-Match 优先），
+// 匹配的 If-Match 不得因过期时间头被误拒 412；单独 IUS 仍须生效。
+func TestConditionalPut_IfMatchIgnoresIfUnmodifiedSince(t *testing.T) {
+	t.Parallel()
+	fs := newETagFS()
+	fs.files["prec.txt"] = []byte("v1")
+	fs.sums["prec.txt"] = "sum-prec"
+	h := NewHandler(fs)
+
+	early := time.Unix(0, 0).Add(-time.Hour).UTC().Format(http.TimeFormat)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/prec.txt", strings.NewReader("v2"))
+	req.Header.Set("If-Match", `"sum-prec"`)
+	req.Header.Set("If-Unmodified-Since", early)
+	h.ServeHTTP(rec, req)
+	if rec.Code/100 != 2 {
+		t.Fatalf("If-Match 匹配时应忽略 IUS 并成功, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := string(fs.files["prec.txt"]); got != "v2" {
+		t.Fatalf("内容应更新为 v2, got %q", got)
+	}
+	if rec2 := putWith(h, "/prec.txt", "v3", "If-Unmodified-Since", early); rec2.Code != http.StatusPreconditionFailed {
+		t.Fatalf("单独 IUS 过期仍应 412, got %d", rec2.Code)
+	}
+}
