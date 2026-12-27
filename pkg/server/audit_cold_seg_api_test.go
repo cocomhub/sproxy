@@ -111,6 +111,21 @@ func TestAuditColdSeg_RangeRead(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("越界应夹紧为 200 空区间, got %d", rec2.Code)
 	}
+	if got := rec2.Header().Get("Content-Range"); got != "" {
+		t.Fatalf("空区间不得输出倒置 Content-Range, got %q", got)
+	}
+	if got := rec2.Header().Get("Content-Length"); got != "0" {
+		t.Fatalf("空区间 Content-Length = %q, want 0", got)
+	}
+
+	// length=0 显式请求同样空区间（不得输出 bytes off-(off-1)）。
+	zero := httptest.NewRequest(http.MethodGet, "/api/audit/cold/seg?path="+path+"&offset=0&length=0", nil)
+	zero = zero.WithContext(permCtxPrincipal(&Principal{AK: "", Role: "admin"}))
+	rec3 := httptest.NewRecorder()
+	h.auditColdSegHandler(rec3, zero)
+	if rec3.Code != http.StatusOK || rec3.Body.Len() != 0 || rec3.Header().Get("Content-Range") != "" {
+		t.Fatalf("length=0 应 200 空区间且无 Content-Range: code=%d len=%d cr=%q", rec3.Code, rec3.Body.Len(), rec3.Header().Get("Content-Range"))
+	}
 }
 
 // TestAuditColdSeg_RejectsUnknownPath 非白名单路径 ⇒ 404（不区分不存在/无权）。
