@@ -141,6 +141,9 @@ func (s *Service) writeObjectWithMeta(r *http.Request, owner string, tnt *storag
 	if !exclusive {
 		return nil // 普通写由写内核落 sidecar
 	}
+	if s.d.Meta == nil {
+		return nil
+	}
 	if mErr := s.d.Meta.WriteMeta(r.Context(), owner, tnt.Root(), rel, map[string]any{MetaETagKey: etag}); mErr != nil {
 		// 与 multipart complete 同口径：meta 失败不阻断成功响应（读侧将不校验）。
 		s.d.Logger.Warn("s3: 条件创建后 sidecar 落盘失败（读侧将不校验）", "rel", rel, "error", mErr)

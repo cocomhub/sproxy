@@ -594,18 +594,12 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 		http.Error(w, "s3: 流不支持 Range", http.StatusInternalServerError)
 		return
 	}
-	rc := srf
-	if !root.IsEncrypted() {
-		vf, verr := s.d.Meta.VerifyDownload(context.Background(), root, rel, srf)
-		if verr != nil {
-			// 鉴柄已开但校验器装配失败（如畸形 sidecar）：不得下发半截内容。
-			_ = f.Close()
-			http.Error(w, "s3: 校验装配失败", http.StatusInternalServerError)
-			return
-		}
-		if vf != nil {
-			rc = vf // 逐分块校验包装（Close 透传底层）
-		}
+	rc, verr := s.verifyS3ObjectRead(root, rel, srf)
+	if verr != nil {
+		// 鉴柄已开但校验器装配失败（如畸形 sidecar）：不得下发半截内容。
+		_ = f.Close()
+		http.Error(w, "s3: 校验装配失败", http.StatusInternalServerError)
+		return
 	}
 	defer rc.Close()
 	w.Header().Set(headerContentType, "application/octet-stream")
@@ -648,6 +642,22 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 	// ⇒ 客户端只收到短包（200 + 静默截断对象）。包一层「非 EOF 即 panic(ErrAbortHandler)」，
 	// 与 /download 的 firstErrReadSeeker 同语义（测试 TestGetObject_VerifyFailureAbortsConnection）。
 	http.ServeContent(w, r, st.Name(), st.ModTime(), abortOnReadError{inner: rc, size: logicalSize})
+}
+
+// verifyS3ObjectRead 给明文卷读流套逐分块校验包装（加密卷由卷内 GCM 认证；Meta 未装配时
+// 按 Deps.Meta 文档契约「nil = 不校验零回归」直通）。
+func (s *Service) verifyS3ObjectRead(root *storage.Root, rel string, srf files.SeekReadCloser) (files.SeekReadCloser, error) {
+	if root.IsEncrypted() || s.d.Meta == nil {
+		return srf, nil
+	}
+	vf, verr := s.d.Meta.VerifyDownload(context.Background(), root, rel, srf)
+	if verr != nil {
+		return nil, verr
+	}
+	if vf != nil {
+		return vf, nil // 逐分块校验包装（Close 透传底层）
+	}
+	return srf, nil
 }
 
 // normalizeS3RangeHeader 将零长度后缀 Range 归一化为不可满足区间（ServeContent → 416）。
