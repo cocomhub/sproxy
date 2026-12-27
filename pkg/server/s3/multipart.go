@@ -169,6 +169,9 @@ func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key strin
 		s.s3UploadPartCopy(w, r, owner, tnt, uploadID, partNum)
 		return
 	}
+	if rejectBadContentMD5(w, r, body) {
+		return
+	}
 	etag, ok := s.storeS3Part(w, tnt, owner, uploadID, partNum, body)
 	if !ok {
 		return
