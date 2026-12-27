@@ -90,3 +90,15 @@ func writeTempConfig(t *testing.T, body string) string {
 	}
 	return path
 }
+
+func TestLoadConfigBytes_MatchesSingleSnapshot(t *testing.T) {
+	t.Parallel()
+	data := []byte("config_version: 1\nstorage_root: ./snap-data\n")
+	cfg, err := LoadConfigBytes(data)
+	if err != nil {
+		t.Fatalf("LoadConfigBytes: %v", err)
+	}
+	if cfg.ConfigVersion != ConfigVersionCurrent || cfg.StorageRoot != "./snap-data" {
+		t.Fatalf("解析结果不符: version=%d root=%q", cfg.ConfigVersion, cfg.StorageRoot)
+	}
+}

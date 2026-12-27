@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -174,6 +175,9 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	if serr := stageRestoreConfig(plan, journal, configRaw, opts); serr != nil {
 		return nil, serr
 	}
+	if synErr := syncRestoreStaging(journal); synErr != nil {
+		return nil, synErr
+	}
 	if werr := writeRestoreJournal(plan.JournalPath, journal); werr != nil {
 		return nil, werr
 	}
@@ -186,6 +190,67 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		report.Warnings = append(report.Warnings, "清理 restore journal 失败: "+err.Error())
 	}
 	return report, nil
+}
+
+// syncRestoreStaging 在切换前对 staging 目录树与配置 staging 父目录做目录 fsync（Unix），
+// 配合逐文件 Sync 保证 rename 前目录项已持久化；Windows 目录 fsync 不支持（数据文件已 Sync）。
+func syncRestoreStaging(journal *RestoreJournal) error {
+	if journal == nil {
+		return nil
+	}
+	for _, t := range journal.Targets {
+		if t.Staging == "" {
+			continue
+		}
+		if err := syncTreeDirs(t.Staging); err != nil {
+			return fmt.Errorf("databackup: 同步 staging 目录 %q 失败: %w", t.Staging, err)
+		}
+	}
+	if journal.Config != nil && journal.Config.Staging != "" {
+		if err := syncDir(filepath.Dir(journal.Config.Staging)); err != nil {
+			return fmt.Errorf("databackup: 同步配置 staging 目录失败: %w", err)
+		}
+	}
+	return nil
+}
+
+func syncTreeDirs(root string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	var dirs []string
+	if err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := syncDir(dirs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncDir(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if serr := d.Sync(); serr != nil {
+		_ = d.Close()
+		return serr
+	}
+	return d.Close()
 }
 
 func failRestoreWithRollback(journalPath string, j *RestoreJournal, cause error) error {
