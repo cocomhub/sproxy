@@ -3216,7 +3216,9 @@ query 参数：
 - `length`：读取长度（默认 `64KiB`，上限 `4MiB`；超出自动夹紧）
 
 响应：`200` + `application/x-ndjson` 原始字节，带 `X-Audit-Segment-Size` 与
-`Content-Range: bytes <off>-<end>-1/<size>`（便于客户端续读）。归档未启用 ⇒ `404`。
+`Content-Range: bytes <off>-<end>-1/<size>`（便于客户端续读）；空区间（`offset` 超出大小或
+`length=0`）⇒ `200` + `Content-Length: 0`，**不设** `Content-Range`（避免倒置区间）。
+归档未启用 ⇒ `404`。
 
 ## 计量报告（usage）
 

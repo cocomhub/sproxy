@@ -232,7 +232,6 @@ func (h *Handlers) auditHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-
 	limit := defaultAuditListLimit
 	if s := q.Get("limit"); s != "" {
 		if n, err := strconv.Atoi(s); err == nil && n > 0 {
@@ -313,6 +312,13 @@ func (h *Handlers) auditColdSegHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "offset/length 非法", http.StatusBadRequest)
 		return
 	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("X-Audit-Segment-Size", strconv.FormatInt(seg.Size, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+	if n == 0 { // 空区间：不调用 OpenRange（0=整段）/不设倒置 Content-Range，直接 200 空体
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	rc, oerr := audit.OpenRange(ctx, coldFS, seg, off, n)
 	if oerr != nil {
 		h.auditWarn("审计冷段区间读失败", oerr)
@@ -320,10 +326,7 @@ func (h *Handlers) auditColdSegHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rc.Close()
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("X-Audit-Segment-Size", strconv.FormatInt(seg.Size, 10))
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", off, off+n-1, seg.Size))
-	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, rc)
 }
