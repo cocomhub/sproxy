@@ -205,6 +205,21 @@ func (s *Service) listOwnerUploads(root *storage.Root, owner string) []uploadInf
 	return out
 }
 
+// listUploadsStart 按 (Key, UploadID) 复合游标定位续页起点（AWS ListMultipartUploads）。
+// 仅有 key-marker 时严格从「键更大」开始（不重复同键已返回页；旧行为）；同时给出
+// upload-id-marker 时可继续同键的后续会话，否则同键多会话跨页会被整段跳过。
+func listUploadsStart(uploads []uploadInfo, keyMarker, uploadIDMarker string) int {
+	return sort.Search(len(uploads), func(i int) bool {
+		if uploads[i].Key != keyMarker {
+			return uploads[i].Key > keyMarker
+		}
+		if uploadIDMarker == "" {
+			return false // 仅 key-marker：跳过同键（严格大于），保持既有续页语义
+		}
+		return uploads[i].UploadID > uploadIDMarker
+	})
+}
+
 // writeListUploadsResult 渲染 `<ListMultipartUploadsResult>`。
 func (s *Service) writeListUploadsResult(w http.ResponseWriter, r *http.Request, uploads []uploadInfo) {
 	maxUploads := s3ListUploadsDefaultMax
@@ -217,16 +232,19 @@ func (s *Service) writeListUploadsResult(w http.ResponseWriter, r *http.Request,
 		maxUploads = s3ListUploadsDefaultMax
 	}
 	keyMarker := r.URL.Query().Get("key-marker")
-	start := sort.Search(len(uploads), func(i int) bool { return uploads[i].Key > keyMarker })
+	uploadIDMarker := r.URL.Query().Get("upload-id-marker")
+	start := listUploadsStart(uploads, keyMarker, uploadIDMarker)
 	end := min(start+maxUploads, len(uploads))
 	truncated := end < len(uploads)
 
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
-	fmt.Fprintf(&b, `<Bucket>%s</Bucket><KeyMarker>%s</KeyMarker><MaxUploads>%d</MaxUploads><IsTruncated>%t</IsTruncated>`,
-		XMLEscapeText(bucketNameOf(r)), XMLEscapeText(keyMarker), maxUploads, truncated)
+	fmt.Fprintf(&b, `<Bucket>%s</Bucket><KeyMarker>%s</KeyMarker><UploadIdMarker>%s</UploadIdMarker><MaxUploads>%d</MaxUploads><IsTruncated>%t</IsTruncated>`,
+		XMLEscapeText(bucketNameOf(r)), XMLEscapeText(keyMarker), XMLEscapeText(uploadIDMarker), maxUploads, truncated)
 	if truncated && end > start {
-		fmt.Fprintf(&b, `<NextKeyMarker>%s</NextKeyMarker>`, XMLEscapeText(uploads[end-1].Key))
+		last := uploads[end-1]
+		fmt.Fprintf(&b, `<NextKeyMarker>%s</NextKeyMarker><NextUploadIdMarker>%s</NextUploadIdMarker>`,
+			XMLEscapeText(last.Key), XMLEscapeText(last.UploadID))
 	}
 	for _, u := range uploads[start:end] {
 		fmt.Fprintf(&b, `<Upload><Key>%s</Key><UploadId>%s</UploadId><Initiated>%s</Initiated></Upload>`,
