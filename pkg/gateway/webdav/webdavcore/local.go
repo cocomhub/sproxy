@@ -158,7 +158,7 @@ func (w *webdavFS) OpenFile(ctx context.Context, name string, flag int, _ os.Fil
 	}
 
 	// 写路径：内存缓冲，Stat()/Close() 时落盘。
-	return &writeFile{ctx: ctx, fs: w.fs, rel: rel, info: entry}, nil
+	return &writeFile{ctx: ctx, fs: w.fs, rel: rel}, nil
 }
 
 // openStream 以**流式**方式返回可读文件（2026-12-04 审计修复）。
@@ -356,11 +356,10 @@ const davWriteMemLimit = 1 << 20
 type writeFile struct {
 	flushed bool
 	//nolint:containedctx // S8242 已评估：同 dirFile——webdav.File 无 ctx 参数，双抑制
-	ctx  context.Context // NOSONAR: S8242 — webdav.File 接口方法无 ctx 参数，存储请求 ctx 是实现该接口的唯一途径
-	fs   sync.FS
-	rel  string
-	info *sync.Entry // 已存在条目（nil = 新建）
-	buf  bytes.Buffer
+	ctx context.Context // NOSONAR: S8242 — webdav.File 接口方法无 ctx 参数，存储请求 ctx 是实现该接口的唯一途径
+	fs  sync.FS
+	rel string
+	buf bytes.Buffer
 	// spool 非 nil 表示已溢出到临时文件（此时 buf 已被清空，唯一副本在 spool）。
 	spool *os.File
 	size  int64
@@ -431,12 +430,10 @@ func (w *writeFile) flush() error {
 		return nil
 	}
 	w.flushed = true
-	var mtime int64
-	if w.info != nil {
-		mtime = w.info.MTime
-	}
+	// mtime 传 0：PUT 覆盖写应刷新为当前时间（不得沿用旧条目 MTime，否则
+	// Last-Modified / mtime+size 回退 ETag / If-Unmodified-Since 停留在旧版本）。
 	if w.spool == nil {
-		return w.fs.WriteFile(w.ctx, sync.LogicalKey{}, w.rel, bytes.NewReader(w.buf.Bytes()), w.size, mtime)
+		return w.fs.WriteFile(w.ctx, sync.LogicalKey{}, w.rel, bytes.NewReader(w.buf.Bytes()), w.size, 0)
 	}
 	// 大对象：从临时文件流式转写（内存恒定）。
 	name := w.spool.Name()
@@ -448,7 +445,7 @@ func (w *writeFile) flush() error {
 	if _, err := w.spool.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	return w.fs.WriteFile(w.ctx, sync.LogicalKey{}, w.rel, w.spool, w.size, mtime)
+	return w.fs.WriteFile(w.ctx, sync.LogicalKey{}, w.rel, w.spool, w.size, 0)
 }
 
 // 编译期断言。
