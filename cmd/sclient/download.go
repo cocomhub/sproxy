@@ -71,7 +71,7 @@ func resolveChunkedMode(cmd *cobra.Command, svc *client.FileClient, filename str
 	chunkedMode, _ := cmd.Flags().GetBool("chunked")
 	changed := cmd.Flags().Changed("chunked")
 	if !chunkedMode && !changed {
-		if info, statErr := svc.Stat(cmd.Context(), filename); statErr == nil && info.Size > 0 {
+		if info, statErr := svc.Stat(cmdContext(cmd), filename); statErr == nil && info.Size > 0 {
 			return chooseChunkedMode(chunkedMode, changed, info.Size, true)
 		}
 	}
@@ -96,7 +96,7 @@ func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	}
 	stats := NewTransferStats()
 	fileStart := time.Now()
-	if err := svc.ChunkedDownload(cmd.Context(), filename, outputPath, chunkOpts...); err != nil {
+	if err := svc.ChunkedDownload(cmdContext(cmd), filename, outputPath, chunkOpts...); err != nil {
 		// **单一前缀层**：路径前缀由 `runDownload` 统一补（client 错误已含「分块下载失败 …」）。
 		return err
 	}
@@ -118,7 +118,7 @@ func runPlainDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileCli
 	stats := NewTransferStats()
 	fileStart := time.Now()
 	// runPlainDownload 只走单流（显式 --chunked=false 时 client 内部也不得自动切换分块）。
-	dlErr := svc.DownloadResumableNoAutoChunk(cmd.Context(), filename, outputPath)
+	dlErr := svc.DownloadResumableNoAutoChunk(cmdContext(cmd), filename, outputPath)
 	if dlErr != nil {
 		// client 错误已含「下载失败 (状态码: xxx)」，路径由 `runDownload` 统一补。
 		return dlErr
@@ -327,7 +327,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", localPath)
 	// --with-meta：把服务端 meta 落成本地侧车（与 upload --meta-sidecar 对称）。
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
-		if merr := writeMetaSidecarForDownload(cmd.Context(), progressWriter(cmd, ios), ios, svc, filename, localPath); merr != nil {
+		if merr := writeMetaSidecarForDownload(cmdContext(cmd), progressWriter(cmd, ios), ios, svc, filename, localPath); merr != nil {
 			return fmt.Errorf("%s: meta 侧车: %w", filename, merr)
 		}
 	}
@@ -362,7 +362,7 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 		return emptyRemoteDirError(ctx, svc, remoteDir)
 	}
 	// 批量且未开并发 ⇒ 一次性提示（stderr，不污染 `--json` 的 stdout）。
-	if jobs <= 1 && planned > 1 {
+	if shouldSuggestJobs(cmd, jobs, planned) {
 		ios.WriteErrLine("提示：%d 个文件正在串行下载；可用 --jobs 4 并发", planned)
 	}
 	if total == 0 {
@@ -867,7 +867,7 @@ func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	if !skipExistingOf(cmd) {
 		return false, nil
 	}
-	skipped, err := skipExistingSingle(cmd.Context(), svc, ios, remote, outputPath)
+	skipped, err := skipExistingSingle(cmdContext(cmd), svc, ios, remote, outputPath)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", remote, err)
 	}
@@ -878,7 +878,7 @@ func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 		resolveDownloadLocal(remote, outputPath))
 	// 跳过 ≠ 什么都不做：`--with-meta` 时本地文件仍需要侧车（与 `-r` 的跳过分支一致）。
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
-		if merr := writeMetaSidecarForDownloadQuiet(cmd.Context(), svc, remote,
+		if merr := writeMetaSidecarForDownloadQuiet(cmdContext(cmd), svc, remote,
 			resolveDownloadLocal(remote, outputPath)); merr != nil {
 			// 与正常下载路径一致：错误带 `<remote>: ` 前缀（否则用户看不出是哪个文件）。
 			return true, fmt.Errorf("%s: meta 侧车: %w", remote, merr)
@@ -1000,4 +1000,11 @@ func remoteIsDir(ctx context.Context, svc *client.FileClient, remote string) boo
 	}
 	entries, lerr := svc.List(ctx, remote)
 	return lerr == nil && len(entries) > 0
+}
+
+// shouldSuggestJobs 判断是否该提示「可用 --jobs 4」：未显式设置 `--jobs` 且串行且多于一个文件。
+//
+// 显式 `--jobs 1` 是用户的选择（带宽/配额可控）⇒ 不再反向安利 4（此前会自相矛盾地提示）。
+func shouldSuggestJobs(cmd *cobra.Command, jobs, n int) bool {
+	return !flagChanged(cmd, "jobs") && jobs <= 1 && n > 1
 }

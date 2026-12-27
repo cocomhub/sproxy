@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
@@ -66,5 +68,31 @@ func TestNegativeChunkFlagsRejected(t *testing.T) {
 		t.Fatal("缺 --chunked 应报错（chunk-only）")
 	} else if strings.Contains(err.Error(), "不能为负数") {
 		t.Fatalf("0 不应被判为负数：%v", err)
+	}
+}
+
+// TestShouldSuggestJobs 锁定「可用 --jobs 4」提示只在用户**未显式**设置 `--jobs` 时出现：
+// 显式 `--jobs 1` 是用户的选择（带宽/配额可控）⇒ 不再反向安利（此前会自相矛盾地提示）。
+func TestShouldSuggestJobs(t *testing.T) {
+	t.Parallel()
+	newCmd := func(changed bool) *cobra.Command {
+		c := &cobra.Command{}
+		c.Flags().Int("jobs", 1, "")
+		if changed {
+			_ = c.Flags().Set("jobs", "1")
+		}
+		return c
+	}
+	if !shouldSuggestJobs(newCmd(false), 1, 2) {
+		t.Fatal("未显式设置 + 串行 + 多文件 ⇒ 应提示")
+	}
+	if shouldSuggestJobs(newCmd(true), 1, 2) {
+		t.Fatal("显式 --jobs 1 不应再提示")
+	}
+	if shouldSuggestJobs(newCmd(false), 4, 2) {
+		t.Fatal("已并发不提示")
+	}
+	if shouldSuggestJobs(newCmd(false), 1, 1) {
+		t.Fatal("单文件不提示")
 	}
 }

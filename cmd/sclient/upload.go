@@ -162,7 +162,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	svc.SetProgress(pr.Report)
 	defer pr.Finish()
 
-	ctx := cmd.Context()
+	ctx := cmdContext(cmd)
 	// 传输统计收集（--json 输出 stats 字段；表格追加统计行）。
 	stats := NewTransferStats()
 	items, xerr := expandUploadArgs(args, recursive)
@@ -171,7 +171,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	}
 	// 批量上传且未开并发 ⇒ 一次性提示（stderr，不污染 `--json` 的 stdout）。
 	// 实测（本地加密卷，20×256KiB）：jobs=1 27.0s / jobs=4 14.4s / jobs=8 15.4s ⇒ 4 是拐点。
-	if recursive && jobs <= 1 && len(items) > 1 {
+	if recursive && shouldSuggestJobs(cmd, jobs, len(items)) {
 		ios.WriteErrLine("提示：%d 个文件正在串行上传；可用 --jobs 4 并发（实测约快 2×）", len(items))
 	}
 	// **远端路径冲突预检**（2026-12-11 数据完整性）：`upload a/x.txt b/x.txt <目标目录>` 时
