@@ -5,13 +5,17 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/netutil"
 )
 
 func accessShareReqWithRange(t *testing.T, h *Handlers, token, rangeHeader string) *httptest.ResponseRecorder {
@@ -125,4 +129,114 @@ func TestShare_ExternalEncryptedVolumeSingleRange(t *testing.T) {
 			t.Fatalf("expected EOF after parts, got %v", perr)
 		}
 	})
+}
+
+// TestShare_InvalidRangeDoesNotConsumeQuota 锁定：非法/不可满足 Range（416）不得消耗
+// max_downloads / one_time。旧实现先 Consume 后校验 Range ⇒ 一次 416 探测就烧掉额度，
+// 甚至把 one_time 链接直接删掉，随后正常下载失败。
+func TestShare_InvalidRangeDoesNotConsumeQuota(t *testing.T) {
+	t.Parallel()
+	url, _ := newTestServerWithAllRoutes(t, nil)
+	body := []byte("range quota shared content")
+	uploadFile(t, url, "range-quota.txt", body, map[string]string{
+		"X-File-Checksum": sha256hex(body),
+	})
+
+	client := &http.Client{Transport: netutil.IsolatedTransport()}
+	t.Cleanup(client.CloseIdleConnections)
+
+	createToken := func(t *testing.T, payload string) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, url+"/api/shares", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("构造创建分享请求失败: %v", err)
+		}
+		req.Header.Set("Content-Type", contentTypeJSON)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("创建分享请求失败: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("创建分享 status=%d", resp.StatusCode)
+		}
+		var out map[string]any
+		if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
+			t.Fatalf("解析创建分享响应失败: %v", derr)
+		}
+		token, _ := out["token"].(string)
+		if token == "" {
+			t.Fatalf("创建分享响应缺 token: %v", out)
+		}
+		return token
+	}
+
+	access := func(t *testing.T, token, rangeHeader string) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, url+"/s/"+token, nil)
+		if err != nil {
+			t.Fatalf("构造访问请求失败: %v", err)
+		}
+		if rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("访问分享请求失败: %v", err)
+		}
+		defer resp.Body.Close()
+		data, rerr := io.ReadAll(resp.Body)
+		if rerr != nil {
+			t.Fatalf("读取响应失败: %v", rerr)
+		}
+		return resp, data
+	}
+
+	tests := []struct {
+		name         string
+		createBody   string
+		secondStatus int
+	}{
+		{"one_time", `{"filename":"range-quota.txt","one_time":true,"ttl":"1h"}`, http.StatusNotFound},
+		{"max_downloads", `{"filename":"range-quota.txt","max_downloads":1,"ttl":"1h"}`, http.StatusConflict},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			token := createToken(t, tc.createBody)
+
+			badResp, _ := access(t, token, "bytes=-0")
+			if badResp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+				t.Fatalf("非法 Range status=%d want 416", badResp.StatusCode)
+			}
+
+			okResp, got := access(t, token, "")
+			if okResp.StatusCode != http.StatusOK || !bytes.Equal(got, body) {
+				t.Fatalf("416 后正常下载应成功: status=%d body=%q", okResp.StatusCode, string(got))
+			}
+
+			nextResp, _ := access(t, token, "")
+			if nextResp.StatusCode != tc.secondStatus {
+				t.Fatalf("第二次正常访问 status=%d want %d", nextResp.StatusCode, tc.secondStatus)
+			}
+			// 已用尽/已删除的链接即便带非法 Range 也必须先报链接状态（409/404），
+			// 不得因 Range 校验先后顺序误报 416。
+			afterBad, _ := access(t, token, "bytes=-0")
+			if afterBad.StatusCode != tc.secondStatus {
+				t.Fatalf("失效链接 + 非法 Range status=%d want %d", afterBad.StatusCode, tc.secondStatus)
+			}
+			// HEAD 不消耗额度，但也不得绕过失效/用过链接的有效性检查。
+			headReq, herr := http.NewRequest(http.MethodHead, url+"/s/"+token, nil)
+			if herr != nil {
+				t.Fatalf("构造 HEAD 请求失败: %v", herr)
+			}
+			headResp, herr := client.Do(headReq)
+			if herr != nil {
+				t.Fatalf("HEAD 请求失败: %v", herr)
+			}
+			headResp.Body.Close()
+			if headResp.StatusCode != tc.secondStatus {
+				t.Fatalf("失效链接 HEAD status=%d want %d", headResp.StatusCode, tc.secondStatus)
+			}
+		})
+	}
 }
