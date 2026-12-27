@@ -4,7 +4,9 @@
 package databackup
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"os"
 	"path/filepath"
@@ -408,6 +410,27 @@ func TestVerifyRejectsTruncatedGzipFooter(t *testing.T) {
 	truncated := append([]byte(nil), buf.Bytes()[:buf.Len()-4]...)
 	if _, err := Verify(bytes.NewReader(truncated)); err == nil {
 		t.Fatal("截断 gzip 尾部（CRC/ISIZE）应校验失败")
+	}
+}
+
+func TestVerifyArchive_RejectsHeaderNotFirst(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: ArchivePrefix + "roots/storage/x", Typeflag: tar.TypeDir, Mode: 0o755, Format: tar.FormatPAX,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(bytes.NewReader(buf.Bytes())); err == nil || !strings.Contains(err.Error(), "首条") {
+		t.Fatalf("非 header 首条归档应拒绝，got %v", err)
 	}
 }
 

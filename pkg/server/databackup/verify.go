@@ -102,6 +102,9 @@ func (v *archiveVerifier) run() error {
 		if nerr != nil {
 			return nerr
 		}
+		if v.header == nil && name != HeaderArchivePath {
+			return fmt.Errorf("databackup: header.json 必须是归档首条（发现 %s）", name)
+		}
 		if v.manifestSeen {
 			return fmt.Errorf("databackup: manifest.json 必须是归档最后一条（发现后续条目 %s）", name)
 		}

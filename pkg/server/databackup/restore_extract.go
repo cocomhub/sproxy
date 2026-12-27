@@ -81,6 +81,9 @@ func (v *restoreExtractVerifier) handleEntry(tr io.Reader, roots map[string]*os.
 	if err != nil {
 		return nil, false, err
 	}
+	if !v.headerSeen && name != HeaderArchivePath {
+		return nil, false, fmt.Errorf("databackup: header.json 必须是归档首条（发现 %s）", name)
+	}
 	switch name {
 	case HeaderArchivePath:
 		return nil, false, v.handleHeader(tr, hdr)
