@@ -1,0 +1,339 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package databackup
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type archiveWriter struct {
+	tw        *tar.Writer
+	manifest  *Manifest
+	hardLinks map[string]map[string]string // rootID -> file identity -> first rel
+}
+
+// Create 将 plan+配置写入 tar.gz 流。调用方负责输出文件权限与外部 sha256 sidecar。
+func Create(ctx context.Context, plan *Plan, opts CreateOptions, w io.Writer) (Manifest, error) {
+	if err := validateCreateInput(plan); err != nil {
+		return Manifest{}, err
+	}
+	m := buildManifest(plan, opts)
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	aw := &archiveWriter{tw: tw, manifest: &m, hardLinks: map[string]map[string]string{}}
+	if err := aw.writeHeader(plan); err != nil {
+		return Manifest{}, err
+	}
+	if err := aw.writeRoots(ctx, plan); err != nil {
+		return Manifest{}, err
+	}
+	if err := aw.writeConfigIfPresent(opts, m.CreatedAt); err != nil {
+		return Manifest{}, err
+	}
+	if err := writeJSONToTar(tw, ManifestArchivePath, m, time.Time{}); err != nil {
+		return Manifest{}, err
+	}
+	if err := tw.Close(); err != nil {
+		return Manifest{}, fmt.Errorf("databackup: 关闭 tar 失败: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return Manifest{}, fmt.Errorf("databackup: 关闭 gzip 失败: %w", err)
+	}
+	return m, nil
+}
+
+func validateCreateInput(plan *Plan) error {
+	if plan == nil {
+		return fmt.Errorf("databackup: plan 为空")
+	}
+	if plan.Profile != ProfileFull && plan.Profile != ProfileConfig {
+		return fmt.Errorf("databackup: 不支持的 profile %q", plan.Profile)
+	}
+	return nil
+}
+
+func buildManifest(plan *Plan, opts CreateOptions) Manifest {
+	created := opts.CreatedAt
+	if created.IsZero() {
+		created = time.Now()
+	}
+	return Manifest{
+		Format: Format, Profile: plan.Profile, CreatedAt: created.UTC().Format(time.RFC3339),
+		ToolVersion: opts.ToolVersion, ConfigVersion: opts.ConfigVersion,
+		Roots:                append([]RootSpec(nil), plan.Roots...),
+		Excluded:             append([]ExcludedRule(nil), plan.Excluded...),
+		ExternalDependencies: append([]ExternalDependency(nil), plan.ExternalDependencies...),
+		Warnings:             append([]string(nil), plan.Warnings...),
+	}
+}
+
+func (aw *archiveWriter) writeHeader(plan *Plan) error {
+	return writeJSONToTar(aw.tw, HeaderArchivePath, Header{
+		Format: Format, Profile: plan.Profile, ToolVersion: aw.manifest.ToolVersion,
+		RootIDs: physicalRootIDs(plan.Roots, plan.Profile),
+	}, time.Time{})
+}
+
+func (aw *archiveWriter) writeRoots(ctx context.Context, plan *Plan) error {
+	if plan.Profile != ProfileFull {
+		return nil
+	}
+	for _, root := range plan.Roots {
+		if root.CoveredBy != "" {
+			continue
+		}
+		if !root.Exists {
+			return fmt.Errorf("databackup: 物理 root %s 不存在: %s", root.ID, root.OriginalPath)
+		}
+		if err := aw.walkRoot(ctx, root); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (aw *archiveWriter) writeConfigIfPresent(opts CreateOptions, createdAt string) error {
+	if opts.ConfigData == nil {
+		return nil
+	}
+	mt, err := time.Parse(time.RFC3339, createdAt)
+	if err != nil {
+		mt = time.Now()
+	}
+	return aw.writeConfig(opts.ConfigPath, opts.ConfigData, mt)
+}
+
+func physicalRootIDs(roots []RootSpec, profile Profile) []string {
+	if profile != ProfileFull {
+		return nil
+	}
+	var ids []string
+	for _, r := range roots {
+		if r.CoveredBy == "" && r.Exists {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids
+}
+
+func (aw *archiveWriter) writeConfig(originalPath string, data []byte, mt time.Time) error {
+	if len(data) == 0 {
+		return fmt.Errorf("databackup: 配置内容为空")
+	}
+	sum := sha256Hex(data)
+	hdr := &tar.Header{
+		Name: ConfigArchivePath, Mode: 0o600, Size: int64(len(data)), ModTime: mt,
+		Typeflag: tar.TypeReg, Format: tar.FormatPAX,
+	}
+	if err := aw.tw.WriteHeader(hdr); err != nil {
+		return fmt.Errorf("databackup: 写配置头失败: %w", err)
+	}
+	if _, err := aw.tw.Write(data); err != nil {
+		return fmt.Errorf("databackup: 写配置内容失败: %w", err)
+	}
+	aw.manifest.Config = &ConfigRecord{
+		OriginalPath: originalPath, ArchivePath: ConfigArchivePath, Size: int64(len(data)), SHA256: sum,
+	}
+	return nil
+}
+
+func (aw *archiveWriter) walkRoot(ctx context.Context, root RootSpec) error {
+	base := root.OriginalPath
+	if !rootExists(base) {
+		return fmt.Errorf("databackup: root %s 不存在或不是目录: %s", root.ID, base)
+	}
+	aw.hardLinks[root.ID] = map[string]string{}
+	return filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		relOS, rerr := filepath.Rel(base, p)
+		if rerr != nil {
+			return rerr
+		}
+		if relOS == "." {
+			return nil
+		}
+		rel := filepath.ToSlash(relOS)
+		if root.ID == "storage" && rel == internalLockDir && d.IsDir() {
+			return filepath.SkipDir
+		}
+		return aw.addEntry(root, p, rel)
+	})
+}
+
+func (aw *archiveWriter) addEntry(root RootSpec, fullPath, rel string) error {
+	info, err := os.Lstat(fullPath)
+	if err != nil {
+		return fmt.Errorf("databackup: lstat %s: %w", fullPath, err)
+	}
+	mode := info.Mode()
+	switch {
+	case mode&os.ModeSymlink != 0:
+		return aw.addSymlink(root, fullPath, rel, info)
+	case mode.IsDir():
+		return aw.addDir(root, rel, info)
+	case mode.IsRegular():
+		return aw.addRegular(root, fullPath, rel, info)
+	default:
+		return fmt.Errorf("databackup: 不支持的条目类型（特殊文件）: %s", fullPath)
+	}
+}
+
+func (aw *archiveWriter) addDir(root RootSpec, rel string, info os.FileInfo) error {
+	arcName := archiveRootPath(root.ID, rel)
+	if !strings.HasSuffix(arcName, "/") {
+		arcName += "/"
+	}
+	hdr, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	hdr.Name = arcName
+	if werr := aw.tw.WriteHeader(hdr); werr != nil {
+		return fmt.Errorf("databackup: 写目录头 %s: %w", rel, werr)
+	}
+	aw.manifest.Entries = append(aw.manifest.Entries, entryFromInfo(root.ID, rel, "dir", info, ""))
+	return nil
+}
+
+func (aw *archiveWriter) addSymlink(root RootSpec, fullPath, rel string, info os.FileInfo) error {
+	target, err := os.Readlink(fullPath)
+	if err != nil {
+		return fmt.Errorf("databackup: 读取符号链接 %s: %w", fullPath, err)
+	}
+	if terr := validateSymlinkTarget(rel, target); terr != nil {
+		return fmt.Errorf("databackup: 符号链接 %s 目标 %q 不安全: %w", rel, target, terr)
+	}
+	hdr, err := tar.FileInfoHeader(info, target)
+	if err != nil {
+		return err
+	}
+	hdr.Name = archiveRootPath(root.ID, rel)
+	if werr := aw.tw.WriteHeader(hdr); werr != nil {
+		return fmt.Errorf("databackup: 写符号链接头 %s: %w", rel, werr)
+	}
+	e := entryFromInfo(root.ID, rel, "symlink", info, "")
+	e.Target = filepath.ToSlash(target)
+	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	return nil
+}
+
+func (aw *archiveWriter) addRegular(root RootSpec, fullPath, rel string, info os.FileInfo) error {
+	if id, ok := fileIdentity(fullPath, info); ok {
+		if prior, seen := aw.hardLinks[root.ID][id]; seen {
+			return aw.addHardlink(root, rel, prior, info)
+		} else {
+			aw.hardLinks[root.ID][id] = rel
+		}
+	}
+	hdr, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	hdr.Name = archiveRootPath(root.ID, rel)
+	if werr := aw.tw.WriteHeader(hdr); werr != nil {
+		return fmt.Errorf("databackup: 写文件头 %s: %w", rel, werr)
+	}
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return fmt.Errorf("databackup: 打开 %s: %w", fullPath, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, cerr := io.Copy(io.MultiWriter(aw.tw, h), f)
+	if cerr != nil {
+		return fmt.Errorf("databackup: 复制 %s: %w", fullPath, cerr)
+	}
+	if n != info.Size() {
+		return fmt.Errorf("databackup: 文件在备份中被修改（%s 预期 %d 实际 %d）", fullPath, info.Size(), n)
+	}
+	e := entryFromInfo(root.ID, rel, "file", info, hex.EncodeToString(h.Sum(nil)))
+	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	return nil
+}
+
+func (aw *archiveWriter) addHardlink(root RootSpec, rel, targetRel string, info os.FileInfo) error {
+	hdr, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	hdr.Name = archiveRootPath(root.ID, rel)
+	hdr.Typeflag = tar.TypeLink
+	hdr.Linkname = archiveRootPath(root.ID, targetRel)
+	hdr.Size = 0
+	if werr := aw.tw.WriteHeader(hdr); werr != nil {
+		return fmt.Errorf("databackup: 写硬链接头 %s: %w", rel, werr)
+	}
+	e := entryFromInfo(root.ID, rel, "hardlink", info, "")
+	e.Target = targetRel
+	e.Size = 0
+	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	return nil
+}
+
+func entryFromInfo(rootID, rel, typ string, info os.FileInfo, sum string) Entry {
+	size := info.Size()
+	if typ != "file" {
+		size = 0
+	}
+	return Entry{
+		Root: rootID, Path: rel, Type: typ, Size: size, Mode: uint32(info.Mode().Perm()),
+		MtimeNS: info.ModTime().UnixNano(), SHA256: sum,
+	}
+}
+
+func archiveRootPath(rootID, rel string) string {
+	return ArchivePrefix + "roots/" + rootID + "/" + rel
+}
+
+func writeJSONToTar(tw *tar.Writer, name string, v any, mt time.Time) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Errorf("databackup: 序列化 %s: %w", name, err)
+	}
+	if mt.IsZero() {
+		mt = time.Unix(0, 0).UTC()
+	}
+	hdr := &tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), ModTime: mt, Typeflag: tar.TypeReg, Format: tar.FormatPAX}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return fmt.Errorf("databackup: 写 %s 头: %w", name, err)
+	}
+	if _, err := tw.Write(data); err != nil {
+		return fmt.Errorf("databackup: 写 %s: %w", name, err)
+	}
+	return nil
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func validateSymlinkTarget(rel, target string) error {
+	t := strings.ReplaceAll(target, "\\", "/")
+	if t == "" || path.IsAbs(t) || filepath.IsAbs(target) || strings.HasPrefix(t, "/") {
+		return fmt.Errorf("目标必须为相对路径")
+	}
+	joined := path.Clean(path.Join(path.Dir(rel), t))
+	if joined == ".." || strings.HasPrefix(joined, "../") {
+		return fmt.Errorf("目标逃逸 root")
+	}
+	return nil
+}

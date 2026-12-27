@@ -832,6 +832,30 @@ sproxy config migrate --config sproxy.yaml
 
 ## 备份与恢复
 
+### 离线备份归档计划/创建/校验（Phase 1 当前切片）
+
+```bash
+# 1) 只读计划：root 图（含嵌套覆盖）、外部依赖、排除项与警告
+sproxy backup plan --config sproxy.yaml [--profile full|config] [--json]
+
+# 2) 离线创建（要求服务已停止 + 存储根进程锁；Phase 1 暂未实现归档加密，含配置需显式允许明文）
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline --allow-plaintext [--profile full|config]
+
+# 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定）
+sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
+```
+
+- 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
+  末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系；
+  `sproxy backup verify` 逐条复核 manifest 与内容哈希。
+- `full` 枚举 `storage_root`、静态本地卷 root、缓存池 storages；嵌套 root 由外层覆盖并记录
+  `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。
+- 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内。
+- **当前切片尚不含 `sproxy restore`（多 root 事务恢复/路径映射/配置迁移联合恢复在后续切片）**；
+  新归档格式与旧 `scripts/sproxy-restore.sh` 不兼容，暂勿用旧脚本恢复新归档。
+
+### 传统脚本文档（旧归档格式）
+
 多租户布局（`<tenant>/{user,cloud,archive,chunk,version,meta}/` 桶）的整根备份与恢复：
 
 ```bash
