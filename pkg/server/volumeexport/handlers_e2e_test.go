@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -400,5 +401,40 @@ func TestHandleImport_OverwriteCleanlyReplacesOldQuota(t *testing.T) {
 	}
 	if got := f.quota.Usage(); got != int64(len(newBody)) {
 		t.Fatalf("覆盖后配额占用=%d want %d（旧占用须释放）", got, len(newBody))
+	}
+}
+
+// TestHandleImport_PreservesMtime 锁定备份恢复的元信息完整性：export tar/manifest 记录了
+// 源文件 mtime（manifest.MTime + tar header），import 必须把它写回目标文件（旧实现只写内容
+// 不传 Mtime ⇒ 恢复后所有文件 mtime=当前时间，增量备份/按时间筛选全部失真）。
+func TestHandleImport_PreservesMtime(t *testing.T) {
+	t.Parallel()
+	src := newFixture(t)
+	src.writeUserFile(t, "old.txt", "old-content")
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	full := filepath.Join(src.dir, "alice", "user", "old.txt")
+	if err := os.Chtimes(full, old, old); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+
+	recExport := httptest.NewRecorder()
+	src.svc.HandleExport(recExport, req(http.MethodGet, "/api/volumes/export?volume=main", "alice", nil))
+	if recExport.Code != http.StatusOK {
+		t.Fatalf("export code=%d", recExport.Code)
+	}
+	tarBody := append([]byte(nil), recExport.Body.Bytes()...)
+
+	dst := newFixture(t)
+	recImport := httptest.NewRecorder()
+	dst.svc.HandleImport(recImport, req(http.MethodPost, "/api/volumes/import", "alice", bytes.NewReader(tarBody)))
+	if recImport.Code != http.StatusOK {
+		t.Fatalf("import code=%d body=%s", recImport.Code, recImport.Body.String())
+	}
+	st, err := os.Stat(filepath.Join(dst.dir, "alice", "user", "old.txt"))
+	if err != nil {
+		t.Fatalf("stat imported: %v", err)
+	}
+	if diff := st.ModTime().Sub(old); diff < -2*time.Second || diff > 2*time.Second {
+		t.Fatalf("导入后 mtime=%v want %v (diff=%v)", st.ModTime(), old, diff)
 	}
 }
