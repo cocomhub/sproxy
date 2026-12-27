@@ -13,6 +13,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
 const internalLockDir = ".__locks"
@@ -43,6 +44,12 @@ func BuildPlan(cfg *config.Config, profile Profile) (*Plan, error) {
 	}
 	plan.ExternalDependencies = discoverExternalDependencies(cfg)
 	plan.Warnings = append(plan.Warnings, planRootWarnings(plan)...)
+	if profile == ProfileFull {
+		plan.Blockers = append(plan.Blockers, discoverExternalBlockers(cfg)...)
+		pending, warnings := scanCachePending(cfg)
+		plan.CachePending = pending
+		plan.Warnings = append(plan.Warnings, warnings...)
+	}
 	return plan, nil
 }
 
@@ -171,6 +178,11 @@ func discoverExternalDependencies(cfg *config.Config) []ExternalDependency {
 			Detail: "外部 StateStore 需独立快照（如 mongodump）", Required: true,
 		})
 	}
+	if cfg.Cluster.Enabled {
+		deps = append(deps, ExternalDependency{
+			Type: "cluster", Name: cfg.Cluster.NodeID, Detail: "集群节点状态不在单机归档内；需停集群并确认外部状态快照", Required: true,
+		})
+	}
 	if cfg.CredentialStore.Encrypt && cfg.CredentialStore.Backend == "vault" {
 		deps = append(deps, ExternalDependency{
 			Type: "vault", Name: cfg.CredentialStore.Vault.KeyName, Path: cfg.CredentialStore.Vault.Addr,
@@ -266,4 +278,66 @@ func (p *Plan) CheckOutputPath(output string) error {
 		}
 	}
 	return nil
+}
+
+// discoverExternalBlockers 返回 full 备份的阻断项：外部 StateStore/集群状态无法由本机归档
+// 自证一致，必须由运维独立快照并在 create 时显式确认。
+func discoverExternalBlockers(cfg *config.Config) []string {
+	var out []string
+	stateType := strings.TrimSpace(cfg.StateStore.Type)
+	if stateType != "" && stateType != "local" {
+		out = append(out, fmt.Sprintf("state_store.type=%s 属外部状态：请独立快照（如 mongodump）后以 --accept-external-state 确认", stateType))
+	}
+	if cfg.Cluster.Enabled {
+		out = append(out, "cluster.enabled=true：集群节点/外部状态需独立快照并确认各节点一致后以 --accept-external-state 确认")
+	}
+	return out
+}
+
+// scanCachePending 只读汇总各缓存池 awaiting_upload 条目（唯一本地副本）。
+// 当前 full 归档保守包含整个缓存 root（含等待条目），因此该扫描只提供可见性，不阻断备份。
+func scanCachePending(cfg *config.Config) ([]CachePendingSummary, []string) {
+	var pending []CachePendingSummary
+	var warnings []string
+	stateDir := filepath.Join(cfg.StorageRoot, "meta", "cache")
+	for i := range cfg.CachePools {
+		pool := &cfg.CachePools[i]
+		summary, warn := scanPoolPending(stateDir, pool.Name)
+		if warn != "" {
+			warnings = append(warnings, warn)
+		}
+		if summary.Count > 0 {
+			pending = append(pending, summary)
+			warnings = append(warnings, fmt.Sprintf("缓存池 %s 有 %d 条 awaiting_upload（唯一本地副本；full 归档保守包含整个缓存 root）", pool.Name, summary.Count))
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].Pool < pending[j].Pool })
+	return pending, warnings
+}
+
+func scanPoolPending(stateDir, poolName string) (CachePendingSummary, string) {
+	summary := CachePendingSummary{Pool: poolName}
+	statePath := filepath.Join(stateDir, poolName+".json")
+	if _, err := os.Stat(statePath); err != nil {
+		if os.IsNotExist(err) {
+			return summary, ""
+		}
+		return summary, fmt.Sprintf("缓存池 %s 状态文件检查失败（已按整 root 保守备份）: %v", poolName, err)
+	}
+	store, err := cache.OpenStore(statePath)
+	if err != nil {
+		return summary, fmt.Sprintf("缓存池 %s 状态库打开失败（已按整 root 保守备份）: %v", poolName, err)
+	}
+	store.Range(func(e cache.Entry) bool {
+		if e.State != cache.StateAwaitingUpload {
+			return true
+		}
+		summary.Count++
+		if len(summary.Samples) < 5 {
+			summary.Samples = append(summary.Samples, e.Owner+"/"+e.Volume+"/"+e.Path)
+		}
+		return true
+	})
+	sort.Strings(summary.Samples)
+	return summary, ""
 }

@@ -119,3 +119,28 @@ func TestBackupCLI_PlanJSON(t *testing.T) {
 		t.Fatalf("plan JSON 不符: %s", out.String())
 	}
 }
+
+func TestBackupCLI_ExternalStateRequiresExplicitAccept(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	cfgData, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData = append(cfgData, []byte("state_store:\n  type: mongo\n  mongo:\n    uri: mongodb://127.0.0.1:27017\n")...)
+	if err := os.WriteFile(cfgPath, cfgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(filepath.Dir(root), "ext.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err == nil || !strings.Contains(err.Error(), "外部状态") {
+		t.Fatalf("外部 StateStore 未确认应拒绝，got %v", err)
+	}
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, AcceptExternalState: true,
+	}, &out); err != nil {
+		t.Fatalf("--accept-external-state 后应成功: %v", err)
+	}
+}

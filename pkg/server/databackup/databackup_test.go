@@ -13,6 +13,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
 func TestBuildPlan_RootGraphAndOutputConflict(t *testing.T) {
@@ -199,6 +200,95 @@ func TestSidecarAndPathValidation(t *testing.T) {
 	}
 	if _, err := cleanArchiveEntryName("sproxy-backup/../x"); err == nil {
 		t.Fatal("应拒绝归档路径穿越")
+	}
+}
+
+func TestBuildPlan_ExternalStateBlockerAndAccept(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := &config.Config{
+		StorageRoot: root,
+		StateStore: config.StateStoreConfig{
+			Type:  "mongo",
+			Mongo: config.MongoConfig{URI: "mongodb://127.0.0.1:27017"},
+		},
+		Cluster: config.ClusterConfig{Enabled: true, NodeID: "node-a", Role: config.ClusterRoleMaster},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	if len(plan.Blockers) < 2 {
+		t.Fatalf("应报告 state_store 与 cluster 阻断项: %+v", plan.Blockers)
+	}
+	hasCluster := false
+	for _, d := range plan.ExternalDependencies {
+		if d.Type == "cluster" && d.Required {
+			hasCluster = true
+		}
+	}
+	if !hasCluster {
+		t.Fatalf("cluster 应列为必需外部依赖: %+v", plan.ExternalDependencies)
+	}
+	var buf bytes.Buffer
+	if _, cerr := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf); cerr == nil {
+		t.Fatal("未接受外部状态阻断项时 Create 应拒绝")
+	}
+	buf.Reset()
+	if _, cerr := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1, AcceptExternalState: true}, &buf); cerr != nil {
+		t.Fatalf("显式接受后 Create 应成功: %v", err)
+	}
+	// config profile 不含状态数据，不应阻断
+	cfgPlan, err := BuildPlan(&config.Config{StorageRoot: root, StateStore: cfg.StateStore, Cluster: cfg.Cluster}, ProfileConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfgPlan.Blockers) != 0 {
+		t.Fatalf("config profile 不应有阻断项: %+v", cfgPlan.Blockers)
+	}
+}
+
+func TestBuildPlan_CachePendingSummary(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "cache-disk")
+	mustMkdir(t, cacheDir)
+	stateDir := filepath.Join(root, "meta", "cache")
+	mustMkdir(t, stateDir)
+	store, err := cache.OpenStore(filepath.Join(stateDir, "pool.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if putErr := store.Put(cache.Entry{
+		Owner: "alice", Volume: "mydisk", Path: "alice/user/unique.txt",
+		Size: 3, State: cache.StateAwaitingUpload, AccessAt: 1,
+	}); putErr != nil {
+		t.Fatal(putErr)
+	}
+	if flushErr := store.Flush(); flushErr != nil {
+		t.Fatal(flushErr)
+	}
+	cfg := &config.Config{
+		StorageRoot: root,
+		CachePools: []config.CachePoolConfig{{
+			Name: "pool", Storages: []config.CacheStorageConfig{{Path: cacheDir}},
+		}},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.CachePending) != 1 || plan.CachePending[0].Count != 1 ||
+		len(plan.CachePending[0].Samples) != 1 || plan.CachePending[0].Samples[0] != "alice/mydisk/alice/user/unique.txt" {
+		t.Fatalf("缓存待上传汇总不符: %+v", plan.CachePending)
+	}
+	var buf bytes.Buffer
+	m, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.CachePending) != 1 || len(m.Warnings) == 0 {
+		t.Fatalf("manifest 应携带缓存待上传汇总/告警: %+v", m)
 	}
 }
 

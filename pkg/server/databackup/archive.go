@@ -27,7 +27,7 @@ type archiveWriter struct {
 
 // Create 将 plan+配置写入 tar.gz 流。调用方负责输出文件权限与外部 sha256 sidecar。
 func Create(ctx context.Context, plan *Plan, opts CreateOptions, w io.Writer) (Manifest, error) {
-	if err := validateCreateInput(plan); err != nil {
+	if err := validateCreateInput(plan, opts); err != nil {
 		return Manifest{}, err
 	}
 	m := buildManifest(plan, opts)
@@ -55,12 +55,15 @@ func Create(ctx context.Context, plan *Plan, opts CreateOptions, w io.Writer) (M
 	return m, nil
 }
 
-func validateCreateInput(plan *Plan) error {
+func validateCreateInput(plan *Plan, opts CreateOptions) error {
 	if plan == nil {
 		return fmt.Errorf("databackup: plan 为空")
 	}
 	if plan.Profile != ProfileFull && plan.Profile != ProfileConfig {
 		return fmt.Errorf("databackup: 不支持的 profile %q", plan.Profile)
+	}
+	if len(plan.Blockers) > 0 && !opts.AcceptExternalState {
+		return fmt.Errorf("databackup: 备份存在外部状态阻断项，请先处理并在确认后显式接受: %s", strings.Join(plan.Blockers, "; "))
 	}
 	return nil
 }
@@ -76,6 +79,7 @@ func buildManifest(plan *Plan, opts CreateOptions) Manifest {
 		Roots:                append([]RootSpec(nil), plan.Roots...),
 		Excluded:             append([]ExcludedRule(nil), plan.Excluded...),
 		ExternalDependencies: append([]ExternalDependency(nil), plan.ExternalDependencies...),
+		CachePending:         append([]CachePendingSummary(nil), plan.CachePending...),
 		Warnings:             append([]string(nil), plan.Warnings...),
 	}
 }

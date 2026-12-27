@@ -839,7 +839,7 @@ sproxy config migrate --config sproxy.yaml
 sproxy backup plan --config sproxy.yaml [--profile full|config] [--json]
 
 # 2) 离线创建（要求服务已停止 + 存储根进程锁；Phase 1 暂未实现归档加密，含配置需显式允许明文）
-sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline --allow-plaintext [--profile full|config]
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline --allow-plaintext [--profile full|config] [--accept-external-state]
 
 # 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定）
 sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
@@ -851,6 +851,10 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--json]
 - `full` 枚举 `storage_root`、静态本地卷 root、缓存池 storages；嵌套 root 由外层覆盖并记录
   `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。
 - 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内。
+- `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建，
+  必须先用独立工具快照外部/集群状态，再显式传 `--accept-external-state` 确认。
+- 缓存池存在 `awaiting_upload`（唯一本地副本）时计划/告警会列出计数与样例；当前 `full` 保守包含整个缓存
+  root 以免静默丢失这些条目（`plan.cache_pending` 同时写入 manifest 供审计）。
 - 离线恢复到新路径（事务 staging + journal；目标/配置已存在需 `--force`，旧目标先备份 `.pre-restore-*`）：
 
 ```bash
@@ -869,18 +873,13 @@ sproxy restore recover --journal /tmp/restore.json
   配置文件同时执行 `config_version` 迁移与校验。
 - 新归档格式与旧 `scripts/sproxy-restore.sh` 不兼容，勿用旧脚本恢复新归档。
 
-### 传统脚本文档（旧归档格式）
+### Makefile 与旧脚本（已弃用）
 
-多租户布局（`<tenant>/{user,cloud,archive,chunk,version,meta}/` 桶）的整根备份与恢复：
+`make backup` / `make restore` 已指向新 CLI（见上）；可用变量：
+`CONFIG_FILE`、`BACKUP_ARCHIVE`、`BACKUP`、`STORAGE_ROOT`、`RESTORE_CONFIG`、`RESTORE_FORCE=--force`。
 
-```bash
-# 备份：产出 build/backups/sproxy-backup-<时间戳>.tar.gz（内嵌 manifest.json）
-make backup                # 或 scripts/sproxy-backup.sh --storage-root <path> --output <dir>
-
-# 恢复：BACKUP=<tar.gz> 指定备份文件，恢复到 storage_root
-make restore BACKUP=build/backups/sproxy-backup-xxx.tar.gz
-# 或 scripts/sproxy-restore.sh --backup <tar.gz> --target <storage_root>
-```
+旧 `scripts/sproxy-backup.sh` / `scripts/sproxy-restore.sh` 保留用于兼容**旧归档格式**并打印弃用告警；
+其归档（裸 tar + 根 manifest.json）不能由 `sproxy restore` 读取，新归档也不能由旧脚本恢复。
 
 - 备份包含全部桶（含 meta 桶的凭据 store 与分享持久化文件）；`--include-audit` 可显式带上审计导出。
 - 恢复前校验备份 manifest 版本与当前版本一致，**拒绝跨版本恢复**（防旧布局覆盖新布局）。

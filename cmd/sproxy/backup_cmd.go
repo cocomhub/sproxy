@@ -26,11 +26,12 @@ type backupPlanOptions struct {
 }
 
 type backupCreateOptions struct {
-	Profile        string
-	Output         string
-	Offline        bool
-	AllowPlaintext bool
-	JSON           bool
+	Profile             string
+	Output              string
+	Offline             bool
+	AllowPlaintext      bool
+	AcceptExternalState bool
+	JSON                bool
 }
 
 type backupVerifyOptions struct {
@@ -82,6 +83,7 @@ func newCmdBackupCreate() *cobra.Command {
 	cmd.Flags().StringVar(&opts.Output, "output", "", "归档输出路径（不得位于任何被备份 root 内）")
 	cmd.Flags().BoolVar(&opts.Offline, "offline", false, "确认服务已停止（配合存储根进程锁校验）")
 	cmd.Flags().BoolVar(&opts.AllowPlaintext, "allow-plaintext", false, "显式允许未加密归档包含配置（0600 权限；Phase1 尚未实现归档加密）")
+	cmd.Flags().BoolVar(&opts.AcceptExternalState, "accept-external-state", false, "确认外部 StateStore/集群状态已独立快照（仅豁免 full 备份阻断项）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
 	return cmd
 }
@@ -150,7 +152,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	if oerr := plan.CheckOutputPath(opts.Output); oerr != nil {
 		return oerr
 	}
-	archivePath, digest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output)
+	archivePath, digest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState)
 	if err != nil {
 		return err
 	}
@@ -165,7 +167,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	return nil
 }
 
-func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string) (string, string, error) {
+func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool) (string, string, error) {
 	output = filepath.Clean(output)
 	if _, serr := os.Stat(output); serr == nil {
 		return "", "", fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", output)
@@ -190,6 +192,7 @@ func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, c
 	workDir, _ := os.Getwd()
 	_, err = databackup.Create(ctx, plan, databackup.CreateOptions{
 		ToolVersion: Version, WorkDir: workDir, ConfigVersion: cfg.ConfigVersion, ConfigPath: configPath, ConfigData: rawCfg,
+		AcceptExternalState: acceptExternal,
 	}, io.MultiWriter(tmp, h))
 	if err != nil {
 		_ = tmp.Close()

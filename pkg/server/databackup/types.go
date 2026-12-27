@@ -68,30 +68,41 @@ type ExcludedRule struct {
 	Reason  string `json:"reason"`
 }
 
+// CachePendingSummary 汇总缓存池中不可丢弃的 awaiting_upload 条目（唯一本地副本）。
+// full 归档当前保守包含整个缓存 root，因此不会静默丢失；这里用于计划/审计可见性。
+type CachePendingSummary struct {
+	Pool    string   `json:"pool"`
+	Count   int      `json:"count"`
+	Samples []string `json:"samples,omitempty"`
+}
+
 // Plan 是一次备份计划（plan/create 共用）。
 type Plan struct {
-	Profile              Profile              `json:"profile"`
-	StorageRoot          string               `json:"storage_root"`
-	Roots                []RootSpec           `json:"roots"`
-	ExternalDependencies []ExternalDependency `json:"external_dependencies,omitempty"`
-	Excluded             []ExcludedRule       `json:"excluded,omitempty"`
-	Warnings             []string             `json:"warnings,omitempty"`
+	Profile              Profile               `json:"profile"`
+	StorageRoot          string                `json:"storage_root"`
+	Roots                []RootSpec            `json:"roots"`
+	ExternalDependencies []ExternalDependency  `json:"external_dependencies,omitempty"`
+	CachePending         []CachePendingSummary `json:"cache_pending,omitempty"`
+	Blockers             []string              `json:"blockers,omitempty"`
+	Excluded             []ExcludedRule        `json:"excluded,omitempty"`
+	Warnings             []string              `json:"warnings,omitempty"`
 }
 
 // Manifest 是归档末尾的自证清单。
 type Manifest struct {
-	Format               string               `json:"format"`
-	Profile              Profile              `json:"profile"`
-	CreatedAt            string               `json:"created_at"`
-	ToolVersion          string               `json:"tool_version,omitempty"`
-	WorkDir              string               `json:"work_dir,omitempty"`
-	ConfigVersion        int                  `json:"config_version"`
-	Roots                []RootSpec           `json:"roots"`
-	Entries              []Entry              `json:"entries"`
-	Config               *ConfigRecord        `json:"config,omitempty"`
-	Excluded             []ExcludedRule       `json:"excluded,omitempty"`
-	ExternalDependencies []ExternalDependency `json:"external_dependencies,omitempty"`
-	Warnings             []string             `json:"warnings,omitempty"`
+	Format               string                `json:"format"`
+	Profile              Profile               `json:"profile"`
+	CreatedAt            string                `json:"created_at"`
+	ToolVersion          string                `json:"tool_version,omitempty"`
+	WorkDir              string                `json:"work_dir,omitempty"`
+	ConfigVersion        int                   `json:"config_version"`
+	Roots                []RootSpec            `json:"roots"`
+	Entries              []Entry               `json:"entries"`
+	Config               *ConfigRecord         `json:"config,omitempty"`
+	Excluded             []ExcludedRule        `json:"excluded,omitempty"`
+	ExternalDependencies []ExternalDependency  `json:"external_dependencies,omitempty"`
+	CachePending         []CachePendingSummary `json:"cache_pending,omitempty"`
+	Warnings             []string              `json:"warnings,omitempty"`
 }
 
 // ConfigRecord 是归档内配置文件记录。
@@ -130,6 +141,8 @@ type CreateOptions struct {
 	ConfigPath    string
 	ConfigData    []byte
 	CreatedAt     time.Time
+	// AcceptExternalState 显式确认外部 StateStore/cluster 状态已独立快照（仅豁免 plan.Blockers）。
+	AcceptExternalState bool
 }
 
 // VerifyReport 是归档校验结果。

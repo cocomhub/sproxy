@@ -14,6 +14,8 @@
 
 set -euo pipefail
 
+echo "WARN: scripts/sproxy-restore.sh 已弃用（旧归档格式）；请改用 sproxy restore plan/apply/recover（新格式不兼容旧 restore）" >&2
+
 BACKUP_TAR=""
 TARGET_DIR="."
 
