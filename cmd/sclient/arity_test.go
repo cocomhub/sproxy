@@ -36,3 +36,17 @@ func TestBackup_RejectsExtraArgs(t *testing.T) {
 		t.Fatal("3+ 参数必须报错")
 	}
 }
+
+// TestDownload_RejectsPositionalOutputWithFlag 锁定「位置参数 <output> 与 --output 同时给」
+// 不再静默忽略其中一种（旧行为 flag 胜出、位置参数被丢弃）。
+func TestDownload_RejectsPositionalOutputWithFlag(t *testing.T) {
+	t.Parallel()
+	cmd := NewCmdDownload(nil, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	cmd.Flags().StringP("output", "o", "", "")
+	_ = cmd.Flags().Set("output", "from-flag.bin")
+	cmd.SetArgs([]string{"v/a.bin", "from-arg.bin"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--output") {
+		t.Fatalf("应拒绝同时给两者：%v", err)
+	}
+}
