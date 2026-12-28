@@ -586,9 +586,16 @@ func isSensitiveVolumeKey(k string) bool {
 	if norm == "secret_url" {
 		return false
 	}
+	// 子串判据需覆盖实际凭据键名的常见变体：refresh_token / auth_token / api-key /
+	// private_key / passwd / credential / authorization 等（精确清单只认单词 token/api_key，
+	// 会把这些键原样回显到列表接口）。
 	return strings.Contains(norm, "secret") || strings.Contains(norm, "password") ||
+		strings.Contains(norm, "passwd") ||
 		strings.Contains(norm, "bduss") || strings.Contains(norm, "stoken") ||
-		strings.Contains(norm, "access_key")
+		strings.Contains(norm, "token") || strings.Contains(norm, "access_key") ||
+		strings.Contains(norm, "api_key") || strings.Contains(norm, "apikey") ||
+		strings.Contains(norm, "private_key") || strings.Contains(norm, "credential") ||
+		strings.Contains(norm, "authorization")
 }
 
 // deleteUserVolumeHandler 处理 DELETE /api/volumes/user?name=<n>。
