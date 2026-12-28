@@ -342,6 +342,60 @@ func TestBackup_ManifestOnSeparateFS(t *testing.T) {
 	}
 }
 
+// barrierWriteFS 分别在 WriteFile / Rename 入口汇合两个并发写，确保 writeManifest 的
+// 临时文件选择在真实重叠下被检验（固定 tmp 名时两次 Rename 会一成一败 ENOENT）。
+type barrierWriteFS struct {
+	*memFS
+	writeEntered  chan struct{}
+	writeRelease  chan struct{}
+	renameEntered chan struct{}
+	renameRelease chan struct{}
+}
+
+func (b *barrierWriteFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p string, r io.Reader, size, mtime int64) error {
+	b.writeEntered <- struct{}{}
+	<-b.writeRelease
+	return b.memFS.WriteFile(ctx, key, p, r, size, mtime)
+}
+
+func (b *barrierWriteFS) Rename(ctx context.Context, from, to string) error {
+	b.renameEntered <- struct{}{}
+	<-b.renameRelease
+	return b.memFS.Rename(ctx, from, to)
+}
+
+// TestWriteManifest_ConcurrentUsesUniqueTemp 并发写同一 manifest 键不得互相覆盖/删除
+// 临时文件导致 Rename 失败（旧实现固定 key+".tmp" ⇒ 两个并发 Run/writeManifest 竞态）。
+func TestWriteManifest_ConcurrentUsesUniqueTemp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := newMemFS()
+	fs := &barrierWriteFS{
+		memFS:        base,
+		writeEntered: make(chan struct{}, 2), writeRelease: make(chan struct{}),
+		renameEntered: make(chan struct{}, 2), renameRelease: make(chan struct{}),
+	}
+	errs := make(chan error, 2)
+	write := func(files map[string]manifestEntry) {
+		errs <- writeManifest(ctx, fs, "manifest.json", files)
+	}
+	go write(map[string]manifestEntry{"a.txt": {Size: 1, MTime: 10}})
+	go write(map[string]manifestEntry{"b.txt": {Size: 2, MTime: 20}})
+	<-fs.writeEntered
+	<-fs.writeEntered
+	close(fs.writeRelease)
+	<-fs.renameEntered
+	<-fs.renameEntered
+	close(fs.renameRelease)
+	e1, e2 := <-errs, <-errs
+	if e1 != nil || e2 != nil {
+		t.Fatalf("并发 writeManifest 不应失败（固定 tmp 会 Rename ENOENT）: e1=%v e2=%v", e1, e2)
+	}
+	if got := readManifest(ctx, base, "manifest.json"); len(got) == 0 {
+		t.Fatal("并发写后 manifest 应可读（校验和有效）")
+	}
+}
+
 // TestBackup_ManifestChecksumMismatchForcesFullRescan 断言 manifest 校验和不符时
 // **不据其跳过任何文件**（截断/半写/被篡改 → 全量重扫，绝不静默漏备份）。
 // 变异：readManifest 不校验 checksum → 第二次 Skipped=1 → 红。
