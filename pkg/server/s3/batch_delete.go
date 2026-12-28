@@ -126,6 +126,13 @@ func (s *Service) deleteOneS3Object(r *http.Request, tnt *storage.Tenant, owner,
 	if !relOK {
 		return "路径非法", "InvalidArgument", false
 	}
+	// S3 键空间扁平：目录前缀不是对象（`dir` 下有 `dir/...` 时）⇒ 删除按幂等成功且绝不删目录
+	// 内容（与单对象 DELETE 同判据；否则 DeleteFile 会把它当文件校验失败 → 响应 <Error>）。
+	if tnt != nil && tnt.Root() != nil {
+		if fi, serr := tnt.Root().Stat(rel); serr == nil && fi != nil && fi.IsDir() {
+			return "", "", true
+		}
+	}
 	remotePath := strings.TrimPrefix(rel, tnt.UserRoot()+"/")
 	_, derr := s.d.FileService().DeleteFile(r.Context(), files.DeleteFileInput{
 		Owner: owner, RemotePath: remotePath, ExplicitVol: volName,
