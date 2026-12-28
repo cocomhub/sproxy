@@ -355,6 +355,48 @@ type tenantResolverFn func(owner string) *storage.Tenant
 
 func (f tenantResolverFn) TenantFor(owner string) *storage.Tenant { return f(owner) }
 
+// TestHandleImport_RejectsManifestSizeMismatch manifest 中 size 与 tar 条目实际大小不一致
+// （即使 checksum 匹配）必须跳过该条目，不能静默写入与清单不一致的数据。
+func TestHandleImport_RejectsManifestSizeMismatch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	body := "hello"
+	sum := sha256.Sum256([]byte(body))
+	mf, err := json.Marshal(Manifest{
+		Volume: "main",
+		Files: []ManifestEntry{{
+			Path:     "user/a.txt",
+			Size:     int64(len(body)) + 100,
+			Checksum: hex.EncodeToString(sum[:]),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("manifest 序列化: %v", err)
+	}
+	tarBody := buildTarBytes(t, map[string]string{
+		"user/a.txt":    body,
+		"manifest.json": string(mf),
+	})
+	rec := httptest.NewRecorder()
+	f.svc.HandleImport(rec, req(http.MethodPost, "/api/volumes/import", "alice", bytes.NewReader(tarBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var res ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("解析导入响应: %v body=%s", err, rec.Body.String())
+	}
+	if res.Imported != 0 || res.Skipped != 1 {
+		t.Fatalf("manifest size 不符应跳过条目: %+v", res)
+	}
+	if len(res.Errors) == 0 || !strings.Contains(res.Errors[0], "大小") {
+		t.Fatalf("错误应说明大小不符: %+v", res.Errors)
+	}
+	if _, serr := os.Stat(filepath.Join(f.dir, "alice", "user", "a.txt")); !os.IsNotExist(serr) {
+		t.Fatalf("size 不符条目不得写入目标: %v", serr)
+	}
+}
+
 // TestHandleImport_OverwriteCleanlyReplacesOldQuota 锁定 overwrite=true 的导入覆盖语义：
 // 覆盖已存在且 checksum 不同的文件时不得绕过领域删除（旧实现 raw Root().Remove 不释放旧配额/
 // 不清理 meta/checksum），否则旧占用未释放 + 新写入再计 ⇒ 配额泄漏/覆盖被 507 误拒。
