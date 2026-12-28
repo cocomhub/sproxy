@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1117,5 +1118,72 @@ func TestBuildRestorePlan_WarnsExternalDependenciesAndCachePending(t *testing.T)
 	}
 	if strings.Contains(joined, "remote") {
 		t.Fatalf("非必需 remote_volume 不应产生必需依赖告警: %s", joined)
+	}
+}
+
+func TestRollbackRestoreJournal_AfterPartialPromotion(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	journalPath := filepath.Join(base, "journal.json")
+	targets := []JournalTarget{
+		{
+			RootID: "storage", Target: filepath.Join(base, "t1"),
+			Staging: filepath.Join(base, ".sproxy-restore-t1"), PreRestore: filepath.Join(base, "t1.pre-restore-x"),
+			TargetExisted: true, State: JournalStateStaged,
+		},
+		{
+			RootID: "volume:mykeys", Target: filepath.Join(base, "t2"),
+			Staging: filepath.Join(base, ".sproxy-restore-t2"), PreRestore: filepath.Join(base, "t2.pre-restore-x"),
+			TargetExisted: true, State: JournalStateStaged,
+		},
+	}
+	for i, tgt := range targets {
+		if err := os.MkdirAll(tgt.Target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tgt.Target, "old.txt"), []byte(fmt.Sprintf("old-%d", i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(tgt.Staging, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tgt.Staging, "new.txt"), []byte(fmt.Sprintf("new-%d", i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := &RestoreJournal{Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", Targets: targets}
+	if err := writeRestoreJournal(journalPath, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteJournalTarget(journalPath, j, 0, &j.Targets[0]); err != nil {
+		t.Fatalf("promote first: %v", err)
+	}
+	// 让第二个 target 的 pre-restore 路径被非空目录占用，模拟切换失败
+	obstacle := filepath.Join(j.Targets[1].PreRestore, "obstacle")
+	if err := os.MkdirAll(filepath.Dir(obstacle), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(obstacle, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteJournalTarget(journalPath, j, 1, &j.Targets[1]); err == nil {
+		t.Fatal("second promote should fail on occupied pre-restore path")
+	}
+	if err := rollbackRestoreJournal(j); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(j.Targets[0].Target, "old.txt")); err != nil || string(data) != "old-0" {
+		t.Fatalf("first target old data not restored: %v %q", err, data)
+	}
+	if _, err := os.Stat(filepath.Join(j.Targets[0].Target, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("first target new data should be removed after rollback: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(j.Targets[1].Target, "old.txt")); err != nil || string(data) != "old-1" {
+		t.Fatalf("second target old data changed: %v %q", err, data)
+	}
+	for _, tgt := range j.Targets {
+		if _, err := os.Stat(tgt.Staging); !os.IsNotExist(err) {
+			t.Fatalf("staging %s should be cleaned after rollback: %v", tgt.Staging, err)
+		}
 	}
 }
