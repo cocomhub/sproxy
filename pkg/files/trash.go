@@ -755,23 +755,52 @@ func (s *Service) CleanupTrashIn(ctx context.Context, owner, volumeName string, 
 }
 
 // cleanupTrashAt 在给定卷根上做 TTL 清理（原 CleanupTrash 主体）。
+// 两遍扫描与 EmptyTrash 同序：先删主数据（过期），再删过期 meta sidecar；元数据删除
+// 前置判据 `trashMetaSafeToDelete` 保证主文件仍在时绝不先删 meta（mtime 可不同/删主失败），
+// 否则恢复后丢失 sidecar 完整性校验。返回计数只数主条目（与 GET /api/trash 一致）。
 func (s *Service) cleanupTrashAt(owner, volumeName string, root *storage.Root, ttl time.Duration) (int, error) {
 	trashAbs, ok := root.Abs("trash")
 	if !ok {
 		return 0, nil
 	}
-	now := time.Now()
+	base := trashCleanupJob{owner: owner, volumeName: volumeName, root: root, trashAbs: trashAbs, ttl: ttl, now: time.Now()}
+	mainJob := base
+	mainJob.wantMeta = false
+	cleaned, err := s.cleanupTrashPass(&mainJob)
+	if err != nil {
+		return cleaned, err
+	}
+	metaJob := base
+	metaJob.wantMeta = true
+	if _, err = s.cleanupTrashPass(&metaJob); err != nil {
+		return cleaned, err
+	}
+	return cleaned, nil
+}
+
+// trashCleanupJob 是单遍 TTL 清理的参数集合（S107：避免 Walk 回调参数继续膨胀）。
+type trashCleanupJob struct {
+	owner, volumeName string
+	root              *storage.Root
+	trashAbs          string
+	ttl               time.Duration
+	now               time.Time
+	wantMeta          bool
+}
+
+// cleanupTrashPass 单遍扫描：wantMeta=false 清理过期主条目，true 清理过期 meta sidecar。
+func (s *Service) cleanupTrashPass(j *trashCleanupJob) (int, error) {
 	cleaned := 0
-	err := filepath.WalkDir(trashAbs, s.cleanupTrashWalk(owner, volumeName, root, trashAbs, ttl, now, &cleaned))
+	err := filepath.WalkDir(j.trashAbs, s.cleanupTrashWalk(j, &cleaned))
 	if err != nil && !os.IsNotExist(err) {
-		return 0, err
+		return cleaned, err
 	}
 	return cleaned, nil
 }
 
 // cleanupTrashWalk 是 CleanupTrash 的 WalkDir 回调（S107 拆分降 gocognit）：过期文件
 // 删除 + 释放原 rel 配额（与 EmptyTrash 对称）；目录跳过（内容由子条目处理）。
-func (s *Service) cleanupTrashWalk(owner, volName string, root *storage.Root, trashAbs string, ttl time.Duration, now time.Time, cleaned *int) fs.WalkDirFunc {
+func (s *Service) cleanupTrashWalk(j *trashCleanupJob, cleaned *int) fs.WalkDirFunc {
 	return func(absPath string, d os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -779,22 +808,37 @@ func (s *Service) cleanupTrashWalk(owner, volName string, root *storage.Root, tr
 			}
 			return err
 		}
-		if d.IsDir() {
-			return nil
-		}
-		info, serr := os.Stat(absPath)
-		if serr != nil {
-			return nil
-		}
-		if ttl > 0 && now.Sub(info.ModTime()) <= ttl {
-			return nil // 未过期
-		}
-		entryRel := trashEntryRel(trashAbs, absPath)
-		release := s.planTrashEntryQuotaRelease(owner, volName, root, entryRel)
-		if root.Remove(entryRel) == nil {
-			release()
+		if s.cleanupTrashFile(j, absPath, d) {
 			*cleaned++
 		}
 		return nil
 	}
+}
+
+// cleanupTrashFile 处理单个 trash 条目并返回是否删除了一条主条目（meta 不计入返回计数）。
+func (s *Service) cleanupTrashFile(j *trashCleanupJob, absPath string, d os.DirEntry) bool {
+	if d.IsDir() {
+		return false
+	}
+	isMeta := trashEntryIsMeta(absPath, j.trashAbs)
+	if isMeta != j.wantMeta {
+		return false
+	}
+	if isMeta && !trashMetaSafeToDelete(absPath, j.trashAbs, j.root) {
+		return false // 主文件仍在/状态不可判定 ⇒ meta 保留待重试
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return false
+	}
+	if j.ttl > 0 && j.now.Sub(info.ModTime()) <= j.ttl {
+		return false // 未过期
+	}
+	entryRel := trashEntryRel(j.trashAbs, absPath)
+	release := s.planTrashEntryQuotaRelease(j.owner, j.volumeName, j.root, entryRel)
+	if j.root.Remove(entryRel) != nil {
+		return false
+	}
+	release()
+	return !isMeta
 }
