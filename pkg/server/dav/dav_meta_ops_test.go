@@ -17,6 +17,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1144,5 +1145,54 @@ func TestDavMetaFS_RenameUsesFileService(t *testing.T) {
 	}
 	if _, serr := d.root.Stat("user/b.txt"); serr != nil {
 		t.Fatalf("Rename 后目标文件应存在: %v", serr)
+	}
+}
+
+type davTestEventSink struct{ actions []string }
+
+func (s *davTestEventSink) OnFileEvent(action, owner, rel string, size int64) {
+	s.actions = append(s.actions, action)
+}
+
+func (s *davTestEventSink) has(action string) bool {
+	return slices.Contains(s.actions, action)
+}
+
+// TestDavMetaFS_DirOpsUseFileService 目录创建/删除必须走 files.Service（目录足迹配额、
+// 审计、mkdir/rmdir 事件、sidecar 子树清理）；旧实现直通内层 FS.MakeDir/FS.Delete 全部缺失。
+func TestDavMetaFS_DirOpsUseFileService(t *testing.T) {
+	t.Parallel()
+	root, _ := newTestRoot(t)
+	tnt := newTestTenant(t, root, "alice")
+	sink := &davTestEventSink{}
+	fsvc, err := files.New(davTestTenantResolver{tnt: tnt}, files.WithEventSink(sink))
+	if err != nil {
+		t.Fatalf("files.New: %v", err)
+	}
+	d := &davMetaFS{
+		FS:    syncpkg.NewPrefixFS(rootfs.New(tnt.Root()), tnt.UserRoot()+"/"),
+		deps:  Deps{Logger: testLogger(), FileService: func() *files.Service { return fsvc }},
+		owner: "alice",
+		root:  tnt.Root(),
+	}
+	if merr := d.MakeDir(context.Background(), "docs"); merr != nil {
+		t.Fatalf("MakeDir: %v", merr)
+	}
+	if !sink.has(files.EventMkdir) {
+		t.Fatalf("MakeDir 应走统一内核并产生 mkdir 事件，got %v", sink.actions)
+	}
+	if _, serr := d.root.Stat("user/docs"); serr != nil {
+		t.Fatalf("目录未创建: %v", serr)
+	}
+
+	sink.actions = nil
+	if derr := d.Delete(context.Background(), "docs"); derr != nil {
+		t.Fatalf("Delete dir: %v", derr)
+	}
+	if !sink.has(files.EventRmdir) {
+		t.Fatalf("目录 Delete 应走统一 RemoveDir 并产生 rmdir 事件，got %v", sink.actions)
+	}
+	if _, serr := d.root.Stat("user/docs"); !os.IsNotExist(serr) {
+		t.Fatalf("目录应已删除: %v", serr)
 	}
 }
