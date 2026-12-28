@@ -224,11 +224,13 @@ func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, t
 }
 
 func extractDir(root *os.Root, rel string, hdr *tar.Header) error {
-	if err := root.MkdirAll(rel, os.FileMode(hdr.Mode).Perm()); err != nil {
+	// 提取阶段目录先保持 owner 可写（0700 叠加），最终权限/时间在全部子文件与记录改写完成后
+	// 由 restoreStagingDirMetadata 回填；否则只读目录（如 0555）会阻止随后创建子文件。
+	mode := os.FileMode(hdr.Mode).Perm() | 0o700
+	if err := root.MkdirAll(rel, mode); err != nil {
 		return fmt.Errorf("databackup: 创建目录 %s 失败: %w", rel, err)
 	}
-	_ = root.Chmod(rel, os.FileMode(hdr.Mode).Perm())
-	_ = root.Chtimes(rel, hdr.ModTime, hdr.ModTime)
+	_ = root.Chmod(rel, mode)
 	return nil
 }
 
@@ -236,7 +238,7 @@ func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader, exp E
 	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return fmt.Errorf("databackup: 创建文件父目录 %s 失败: %w", rel, err)
 	}
-	f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode).Perm())
+	f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode).Perm()|0o600)
 	if err != nil {
 		return fmt.Errorf("databackup: 创建文件 %s 失败: %w", rel, err)
 	}

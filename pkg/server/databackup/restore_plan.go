@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -72,6 +73,9 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if err := validateRootCoverageGraph(manifest.Roots); err != nil {
 		return nil, err
 	}
+	if err := validateRestoreEntryPathsForPlatform(manifest); err != nil {
+		return nil, err
+	}
 	if err := validateRestoreLayoutVersions(manifest); err != nil {
 		return nil, err
 	}
@@ -129,6 +133,73 @@ func validateRestorePathSafety(plan *RestorePlan) error {
 		return errors.New("databackup: 配置文件输出不能与恢复 journal 使用同一路径")
 	}
 	return nil
+}
+
+// validateRestoreEntryPathsForPlatform 防跨平台恢复静默覆盖/非法路径：
+// Windows（大小写不敏感）上拒绝大小写折叠冲突与非法/保留设备名；机制 fail-closed。
+func validateRestoreEntryPathsForPlatform(manifest Manifest) error {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		return nil
+	}
+	type pathKey struct{ root, path string }
+	seenFold := make(map[string]pathKey, len(manifest.Entries))
+	for _, e := range manifest.Entries {
+		if err := validatePlatformEntryPath(e.Path); err != nil {
+			return fmt.Errorf("databackup: 条目 %s/%s 在目标平台不安全: %w", e.Root, e.Path, err)
+		}
+		fold := e.Root + "/" + strings.ToLower(e.Path)
+		cur := pathKey{root: e.Root, path: e.Path}
+		if prev, ok := seenFold[fold]; ok && prev != cur {
+			return fmt.Errorf("databackup: 条目 %s/%s 与 %s/%s 在当前平台大小写冲突（拒绝静默覆盖）",
+				e.Root, e.Path, prev.root, prev.path)
+		}
+		seenFold[fold] = cur
+	}
+	return nil
+}
+
+func validatePlatformEntryPath(rel string) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if err := validateWindowsPathSegment(seg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateWindowsPathSegment(seg string) error {
+	if strings.ContainsAny(seg, `<>:"|?*`) {
+		return fmt.Errorf("路径段 %q 含 Windows 非法字符", seg)
+	}
+	for _, r := range seg {
+		if r < 0x20 {
+			return fmt.Errorf("路径段 %q 含控制字符", seg)
+		}
+	}
+	if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+		return fmt.Errorf("路径段 %q 以点/空格结尾", seg)
+	}
+	base := seg
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	if isWindowsReservedDevice(strings.ToUpper(base)) {
+		return fmt.Errorf("路径段 %q 是 Windows 保留设备名", seg)
+	}
+	return nil
+}
+
+func isWindowsReservedDevice(name string) bool {
+	switch name {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
 }
 
 // validateRootCoverageGraph 校验 covered_by/relative_path 关系合法且相对路径不能逃逸外层 root。

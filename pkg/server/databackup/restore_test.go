@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -947,4 +948,103 @@ func absNanos(v int64) int64 {
 		return -v
 	}
 	return v
+}
+
+func TestApplyRestore_PreservesReadOnlyDirectory(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	roDir := filepath.Join(oldRoot, "alice", "user", "readonly")
+	if err := os.MkdirAll(roDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(roDir, "a.txt")
+	if err := os.WriteFile(filePath, []byte("readonly-dir-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filePath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(roDir, 0o755)
+		_ = os.Chmod(filePath, 0o600)
+	})
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "new")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "new.yaml"),
+		JournalPath: filepath.Join(base, "j.json"),
+	}); err != nil {
+		t.Fatalf("ApplyRestore read-only dir: %v", err)
+	}
+	gotDir := filepath.Join(newRoot, "alice", "user", "readonly")
+	gotFile := filepath.Join(gotDir, "a.txt")
+	t.Cleanup(func() {
+		_ = os.Chmod(gotDir, 0o755)
+		_ = os.Chmod(gotFile, 0o600)
+	})
+	if data, err := os.ReadFile(gotFile); err != nil || string(data) != "readonly-dir-content" {
+		t.Fatalf("只读目录内文件恢复失败: %v %q", err, data)
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(filepath.Join(newRoot, "alice", "user", "readonly"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o555 {
+			t.Fatalf("只读目录权限未保持: got=%o", fi.Mode().Perm())
+		}
+		ffi, err := os.Stat(gotFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ffi.Mode().Perm() != 0o400 {
+			t.Fatalf("只读文件权限未保持: got=%o", ffi.Mode().Perm())
+		}
+	}
+}
+
+func TestBuildRestorePlan_RejectsCaseCollisionOnCaseInsensitiveFS(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("大小写不敏感平台限定")
+	}
+	base := t.TempDir()
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileFull,
+		Roots:   []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true}},
+		Entries: []Entry{
+			{Root: "storage", Path: "owner/user/A.txt", Type: "file", Size: 1, SHA256: "aa"},
+			{Root: "storage", Path: "owner/user/a.txt", Type: "file", Size: 1, SHA256: "bb"},
+		},
+	}
+	if _, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{"storage": filepath.Join(base, "new")},
+	}); err == nil || !strings.Contains(err.Error(), "大小写冲突") {
+		t.Fatalf("大小写冲突应拒绝，got %v", err)
+	}
+}
+
+func TestBuildRestorePlan_RejectsWindowsReservedName(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows 平台限定")
+	}
+	base := t.TempDir()
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileFull,
+		Roots:   []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true}},
+		Entries: []Entry{{Root: "storage", Path: "owner/user/CON.txt", Type: "file", Size: 1, SHA256: "aa"}},
+	}
+	if _, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{"storage": filepath.Join(base, "new")},
+	}); err == nil || !strings.Contains(err.Error(), "保留设备名") {
+		t.Fatalf("Windows 保留名应拒绝，got %v", err)
+	}
 }

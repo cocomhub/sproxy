@@ -183,9 +183,6 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		return nil, err
 	}
 	report.VolumeRecordsRewritten = n
-	if derr := restoreStagingDirMetadata(journal, &plan.Manifest); derr != nil {
-		return nil, derr
-	}
 	cfgWarnings, serr := stageRestoreConfig(plan, journal, configRaw, opts)
 	if serr != nil {
 		return nil, serr
@@ -193,6 +190,9 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	report.Warnings = append(report.Warnings, cfgWarnings...)
 	if synErr := syncRestoreStaging(journal); synErr != nil {
 		return nil, synErr
+	}
+	if derr := restoreStagingDirMetadata(journal, &plan.Manifest); derr != nil {
+		return nil, derr
 	}
 	if werr := writeRestoreJournal(plan.JournalPath, journal); werr != nil {
 		return nil, werr
@@ -210,8 +210,8 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 
 // syncRestoreStaging 在切换前对 staging 目录树与配置 staging 父目录做目录 fsync（Unix），
 // 配合逐文件 Sync 保证 rename 前目录项已持久化；Windows 目录 fsync 不支持（数据文件已 Sync）。
-// restoreStagingDirMetadata 在所有子文件/记录改写完成后回填目录 mtime（按路径深度倒序），
-// 避免后续建文件/改写记录把提取阶段的目录 mtime 覆盖为当前时间。
+// restoreStagingDirMetadata 在所有子文件/记录改写完成后回填目录最终权限与 mtime（按路径深度倒序），
+// 避免创建子文件/改写记录把目录 mtime 覆盖为当前时间，并让只读目录在所有子项写完后才收权。
 func restoreStagingDirMetadata(journal *RestoreJournal, manifest *Manifest) error {
 	if journal == nil || manifest == nil {
 		return nil
@@ -249,11 +249,15 @@ func applyStagingDirMtimes(staging string, entries []Entry) error {
 	}
 	defer func() { _ = root.Close() }()
 	for _, e := range sorted {
+		rel := filepath.FromSlash(e.Path)
+		if cerr := root.Chmod(rel, os.FileMode(e.Mode).Perm()); cerr != nil {
+			return fmt.Errorf("databackup: 回填目录权限 %s 失败: %w", e.Path, cerr)
+		}
 		if e.MtimeNS == 0 {
 			continue
 		}
 		t := time.Unix(0, e.MtimeNS)
-		if cerr := root.Chtimes(filepath.FromSlash(e.Path), t, t); cerr != nil {
+		if cerr := root.Chtimes(rel, t, t); cerr != nil {
 			return fmt.Errorf("databackup: 回填目录 mtime %s 失败: %w", e.Path, cerr)
 		}
 	}
