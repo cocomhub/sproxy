@@ -480,3 +480,37 @@ func TestHandleImport_PreservesMtime(t *testing.T) {
 		t.Fatalf("导入后 mtime=%v want %v (diff=%v)", st.ModTime(), old, diff)
 	}
 }
+
+// TestHandleImport_MalformedManifestRejectsAllFiles 锁定清单存在但无法解析时必须 fail-closed：
+// 旧实现只把解析错误 append 到 Errors，`haveManifest=false` 继续导入所有文件 ⇒ 完整性校验被静默跳过
+// 且 Success 仍为 true。
+func TestHandleImport_MalformedManifestRejectsAllFiles(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	tarBody := buildTarBytes(t, map[string]string{
+		"user/a.txt":    "alpha",
+		"manifest.json": "{not json",
+	})
+	rec := httptest.NewRecorder()
+	f.svc.HandleImport(rec, req(http.MethodPost, "/api/volumes/import", "alice", bytes.NewReader(tarBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var res ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("解析导入响应: %v body=%s", err, rec.Body.String())
+	}
+	if res.Success {
+		t.Fatalf("manifest 畸形时 success 必须为 false: %+v", res)
+	}
+	if res.Imported != 0 || res.Failed == 0 {
+		t.Fatalf("manifest 畸形时不得导入任何文件: %+v", res)
+	}
+	joined := strings.Join(res.Errors, "\n")
+	if !strings.Contains(joined, "manifest") {
+		t.Fatalf("errors 应包含 manifest 解析失败原因: %v", res.Errors)
+	}
+	if _, serr := os.Stat(filepath.Join(f.dir, "alice", "user", "a.txt")); !os.IsNotExist(serr) {
+		t.Fatalf("畸形 manifest 时不得写入目标文件: %v", serr)
+	}
+}

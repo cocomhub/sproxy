@@ -2796,6 +2796,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - 语义：先扫描收集 `manifest.json` 与文件条目（普通条目流式暂存到临时目录，不整批驻留内存；导入结束清理）→ 逐条 `ValidateFilePath`（拒绝穿越）→ 配额 Reserve →
   同名存在且未 `overwrite` → 跳过 → 经统一写路径落盘并登记 checksum 台账 → 有 manifest 时校验 checksum 与 size（任一不符 → 该条失败跳过）
 - 单条目上限 1 GiB：扫描阶段超过上限直接记入 `errors` 并跳过（不静默截断数据）。
+- **畸形 `manifest.json`（存在但无法解析）⇒ fail-closed**：不写入任何文件（`success:false`、`imported:0`、`failed` 计入失败条目，`errors` 含 manifest 解析失败原因与逐条拒绝记录；审计 `result=error`），不得静默降级为「无清单」跳过校验。
 - 响应：
   ```json
   {"success": true, "message": "导入完成", "imported": 2, "skipped": 1, "failed": 0,
