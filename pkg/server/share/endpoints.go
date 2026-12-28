@@ -301,21 +301,52 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	if !rangeOK {
 		return
 	}
-	if !s.consumeAccess(w, token, &link) {
+	s.serveShareContent(w, r, token, src, link, size, ranges, hasRange)
+}
+
+// serveShareContent 按全量/单区间/多区间写出分享内容；全量与单区间在消费额度前打开源文件
+// （打开失败 500 不烧 max_downloads/one_time），多区间流式合成保持既有 consume 语义。
+func (s *Service) serveShareContent(w http.ResponseWriter, r *http.Request, token string,
+	src *sourceview.Source, link *Link, size int64, ranges []shareByteRange, hasRange bool) {
+	if hasRange && len(ranges) == 1 {
+		s.serveShareSingleRange(w, r, token, src, link, size, ranges[0])
 		return
 	}
 	if hasRange {
+		if !s.consumeAccess(w, token, &link) {
+			return
+		}
 		s.serveShareRanges(w, r, token, src, link, size, ranges)
 		return
 	}
-	f, err := src.OpenRead(r.Context())
-	if err != nil {
+	f, oerr := src.OpenRead(r.Context())
+	if oerr != nil {
 		http.Error(w, "文件读取失败", http.StatusInternalServerError)
 		return
 	}
 	defer f.Close()
-
+	if !s.consumeAccess(w, token, &link) {
+		return
+	}
 	s.streamFile(w, r, token, link, f, size)
+}
+
+// serveShareSingleRange 打开单区间后消费额度并写出 206（打开失败 500 不消费）。
+func (s *Service) serveShareSingleRange(w http.ResponseWriter, r *http.Request, token string,
+	src *sourceview.Source, link *Link, size int64, rng shareByteRange) {
+	rf, oerr := src.OpenRangeRead(r.Context(), rng.Start, rng.Length)
+	if oerr != nil {
+		if s.logger != nil {
+			s.logger.Warn("分享 Range 文件打开失败", "token", token, "error", oerr)
+		}
+		http.Error(w, "文件读取失败", http.StatusInternalServerError)
+		return
+	}
+	defer rf.Close()
+	if !s.consumeAccess(w, token, &link) {
+		return
+	}
+	s.streamRangeFile(w, r, token, link, rf, rng, size)
 }
 
 // serveShareTransform 处理分享派生内容请求（?transform=...）：先判断派生能力再消费额度
