@@ -3,7 +3,10 @@
 
 package share
 
-import "testing"
+import (
+	"net/http/httptest"
+	"testing"
+)
 
 // TestHashSharePassword 锁口令哈希：空口令=空串、非空为自描述串、同口令不同盐、可校验、错口令拒绝。
 func TestHashSharePassword(t *testing.T) {
@@ -55,5 +58,26 @@ func TestPasswordFingerprint(t *testing.T) {
 	}
 	if fp == h {
 		t.Fatal("指纹不得等于哈希串")
+	}
+}
+
+// TestSharePassword_WhitespaceNormalizedConsistent 锁定创建与访问口令的白空格归一一致：
+// 访问侧 sharePasswordFromRequest 会 TrimSpace；创建侧 HashSharePassword 若保留首尾空白，
+// 口令含首尾空格时永远无法通过校验（用户看起来设了口令却无法访问）。
+func TestSharePassword_WhitespaceNormalizedConsistent(t *testing.T) {
+	t.Parallel()
+	h, err := HashSharePassword("  s3cret  ")
+	if err != nil {
+		t.Fatalf("HashSharePassword: %v", err)
+	}
+	if h == "" {
+		t.Fatal("非空口令必须生成哈希（不得被当成无口令）")
+	}
+	req := httptest.NewRequest("GET", "/s/token?password=s3cret", nil)
+	if got := sharePasswordFromRequest(req); !VerifySharePassword(h, got) {
+		t.Fatalf("创建口令 %q 应能用过 TrimSpace 后的访问口令 %q 通过", "  s3cret  ", got)
+	}
+	if !VerifySharePassword(h, "  s3cret  ") {
+		t.Fatal("VerifySharePassword 也应按同一 TrimSpace 规则归一")
 	}
 }
