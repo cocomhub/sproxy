@@ -1740,6 +1740,9 @@ func (s *Service) ForgetVolume(name string) {
 		return
 	}
 	poolName := s.cachePoolForName(name)
+	// 清除该卷的运行期池绑定（卷删除/建卷失败回滚）：否则已删卷仍占住缓存池并阻塞删池，
+	// 同名重建还会继承旧池绑定。
+	s.forgetRuntimeBinding(name)
 	info, hasInfo := s.VolumeInfo(name)
 	display, seg := forgetVolumeDisplaySegment(name, info, hasInfo)
 	s.deleteVolumeInfos(name, display, info)

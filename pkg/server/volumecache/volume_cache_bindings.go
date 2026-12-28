@@ -227,6 +227,27 @@ func (s *Service) effectiveCacheExtra(name string, info volumeCacheInfo) (ex con
 	return ex, configured, false, nil
 }
 
+// forgetRuntimeBinding 清除某卷的运行期池绑定并落盘（卷删除/回滚时调用）。
+// 不清理会让已删卷继续占住缓存池（PoolUsers 阻塞删池），同名重建还会继承旧池绑定。
+func (s *Service) forgetRuntimeBinding(name string) {
+	if s == nil || name == "" {
+		return
+	}
+	s.bindingsMu.Lock()
+	_, exists := s.bindings[name]
+	if exists {
+		delete(s.bindings, name)
+	}
+	s.bindingsMu.Unlock()
+	if !exists {
+		return
+	}
+	if err := s.saveRuntimeBindings(); err != nil && s.log != nil {
+		s.log.Warn("清除运行期缓存绑定落盘失败（内存已清，重启后可能恢复旧绑定）",
+			"volume", name, "error", err)
+	}
+}
+
 // boundVolumesForPool 返回运行期覆盖指向该池的卷名快照。
 func (s *Service) boundVolumesForPool(pool string) []string {
 	if s == nil || pool == "" {
