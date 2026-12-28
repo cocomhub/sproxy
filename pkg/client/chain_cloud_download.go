@@ -360,6 +360,14 @@ func cloudDownloadTransferOpts(c *CloudDownloadChain) []CloudDownloadOption {
 	if len(c.MetaExtra) > 0 {
 		opts = append(opts, WithCloudDownloadMetaExtra(c.MetaExtra))
 	}
+	// 期望校验与备选源同样属于提交参数：链式入口解析出后必须透传到批量提交请求
+	// （此前只在 CloudDownloadChain 字段上保存，HTTP 请求体从未带上）。
+	if c.ExpectedChecksum != "" {
+		opts = append(opts, WithCloudDownloadExpectChecksum(c.ExpectedChecksum))
+	}
+	if len(c.FallbackURLs) > 0 {
+		opts = append(opts, WithCloudDownloadFallbackURLs(c.FallbackURLs...))
+	}
 	return opts
 }
 

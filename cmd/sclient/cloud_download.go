@@ -39,7 +39,8 @@ func collectCloudEntries(args []string, urlFile string) ([]cloudfilename.Entry, 
 }
 
 // buildCloudDownloadChainOpts 组装链式下载选项（含 transfer/save 转存与保留参数）。
-func buildCloudDownloadChainOpts(cmd *cobra.Command, pollInterval time.Duration, timeout time.Duration, entries []cloudfilename.Entry, keepFiles bool) []client.ChainOption {
+// 返回错误：显式 flag 解析失败必须报错（不得静默忽略，如非法 --meta-extra）。
+func buildCloudDownloadChainOpts(cmd *cobra.Command, pollInterval time.Duration, timeout time.Duration, entries []cloudfilename.Entry, keepFiles bool) ([]client.ChainOption, error) {
 	opts := []client.ChainOption{
 		client.WithChainPollInterval(pollInterval),
 		client.WithChainTimeout(timeout),
@@ -67,17 +68,106 @@ func buildCloudDownloadChainOpts(cmd *cobra.Command, pollInterval time.Duration,
 	}
 	if cmd.Flags().Changed(flagMetaExtra) {
 		raw, _ := cmd.Flags().GetString(flagMetaExtra)
-		if extra, merr := parseMetaExtraFlag(raw); merr == nil && len(extra) > 0 {
+		extra, merr := parseMetaExtraFlag(raw)
+		if merr != nil {
+			return nil, fmt.Errorf("--%s 解析失败: %w", flagMetaExtra, merr)
+		}
+		if len(extra) > 0 {
 			opts = append(opts, client.WithChainMetaExtra(extra))
 		}
-		if sum, _ := cmd.Flags().GetString(flagExpectChecksum); sum != "" {
-			opts = append(opts, client.WithChainExpectedChecksum(sum))
-		}
-		if fb, _ := cmd.Flags().GetStringArray(flagFallbackURL); len(fb) > 0 {
-			opts = append(opts, client.WithChainFallbackURLs(fb...))
-		}
 	}
-	return opts
+	// 这两个 flag 与 --meta-extra 相互独立：此前误嵌在 Changed(flagMetaExtra) 分支内，
+	// 未设 meta-extra 时被静默丢弃（链式提交拿不到期望校验/备选源）。
+	if sum, _ := cmd.Flags().GetString(flagExpectChecksum); sum != "" {
+		opts = append(opts, client.WithChainExpectedChecksum(sum))
+	}
+	if fb, _ := cmd.Flags().GetStringArray(flagFallbackURL); len(fb) > 0 {
+		opts = append(opts, client.WithChainFallbackURLs(fb...))
+	}
+	return opts, nil
+}
+
+// cloudDownloadChainFlags 是链式入口读取的本地运行参数（收敛到 helper 控 gocognit）。
+type cloudDownloadChainFlags struct {
+	outputDir    string
+	keepFiles    bool
+	pollInterval time.Duration
+	timeout      time.Duration
+	urlFile      string
+	archiveName  string
+}
+
+// readCloudDownloadChainFlags 读取链式入口参数并补全默认归档名。
+func readCloudDownloadChainFlags(cmd *cobra.Command) cloudDownloadChainFlags {
+	var f cloudDownloadChainFlags
+	f.outputDir, _ = cmd.Flags().GetString(flagOutputDir)
+	f.keepFiles, _ = cmd.Flags().GetBool("keep-files")
+	f.pollInterval, _ = cmd.Flags().GetDuration(flagPollInterval)
+	f.timeout, _ = cmd.Flags().GetDuration("timeout")
+	f.urlFile, _ = cmd.Flags().GetString(flagURLFile)
+	f.archiveName, _ = cmd.Flags().GetString("archive-name")
+	if f.archiveName == "" {
+		f.archiveName = fmt.Sprintf("cloud-download-%d.tar.gz", time.Now().Unix())
+	}
+	return f
+}
+
+// runCloudDownloadChain 执行链式云端下载主体。
+func runCloudDownloadChain(cmd *cobra.Command, args []string, factory clientfactory.Factory, ios cli.IOStreams) error {
+	svc, err := factory.NewClient(cmd)
+	if err != nil {
+		ios.WriteErrLine(errFmtInitClientPrint, err)
+		return fmt.Errorf(errFmtInitClient, err)
+	}
+	flags := readCloudDownloadChainFlags(cmd)
+	// 收集 URL 条目（--url-file 每行 URL 或 URL<TAB>FILENAME 指定保存文件名）
+	entries, err := collectCloudEntries(args, flags.urlFile)
+	if err != nil {
+		return err
+	}
+	opts, err := buildCloudDownloadChainOpts(cmd, flags.pollInterval, flags.timeout, entries, flags.keepFiles)
+	if err != nil {
+		return err
+	}
+	ios.WriteOutLine("链式下载 %d 个 URL...", len(entries))
+
+	// --timeout 约束整个链式操作（含存储超限重试的退避 sleep），
+	// 避免 10s/20s/40s 退避使总时长远超用户配置
+	chainCtx := cmd.Context()
+	if flags.timeout > 0 {
+		var cancel context.CancelFunc
+		chainCtx, cancel = context.WithTimeout(cmd.Context(), flags.timeout)
+		defer cancel()
+	}
+	// 服务端任务统计：不假装本地有传输速率（任务在服务端跑），只记提交 URL 数与耗时。
+	stats := NewTransferStats()
+	stats.ServerSideTask = true
+	stats.Requests = len(entries)
+	chainStart := time.Now()
+	// URLs 由 opts 中的 entries 承载（WithChainEntries），这里传 nil
+	result, err := svc.CloudDownloadChain(chainCtx, nil, flags.archiveName, flags.outputDir, opts...)
+	if err != nil {
+		return fmt.Errorf("链式下载失败: %w", err)
+	}
+	stats.AddFile("cloud-download", 0, time.Since(chainStart))
+	stats.Finalize()
+	reportCloudDownloadChainResult(cmd, ios, result, stats)
+	return nil
+}
+
+// reportCloudDownloadChainResult 输出链式下载完成摘要与统计。
+func reportCloudDownloadChainResult(cmd *cobra.Command, ios cli.IOStreams, result *client.ChainResult, stats *TransferStats) {
+	ios.WriteOutLine("链式下载完成!")
+	if result.DownloadedLocal() {
+		ios.WriteOutLine("  本地路径: %s", result.LocalPath())
+	} else {
+		ios.WriteOutLine("  未下载本地（只转存/只保留）")
+	}
+	if !result.KeepFiles() {
+		ios.WriteOutLine("  远端文件: 已清理")
+	}
+	// 统计行走 formatter：表格输出 FormatLine 文本；--json 输出 stats 对象。
+	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
 }
 
 // NewCmdCloudDownload 创建云端下载命令的工厂函数。
@@ -98,65 +188,7 @@ func NewCmdCloudDownload(factory clientfactory.Factory, ios cli.IOStreams, st *s
 使用子命令（submit, wait, archive, download, download-archive, delete, list, cancel, resume-chain, resume-download）执行单个步骤。`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := factory.NewClient(cmd)
-			if err != nil {
-				ios.WriteErrLine(errFmtInitClientPrint, err)
-				return fmt.Errorf(errFmtInitClient, err)
-			}
-
-			outputDir, _ := cmd.Flags().GetString(flagOutputDir)
-			keepFiles, _ := cmd.Flags().GetBool("keep-files")
-			pollInterval, _ := cmd.Flags().GetDuration(flagPollInterval)
-			timeout, _ := cmd.Flags().GetDuration("timeout")
-			urlFile, _ := cmd.Flags().GetString(flagURLFile)
-
-			// 收集 URL 条目（--url-file 每行 URL 或 URL<TAB>FILENAME 指定保存文件名）
-			entries, err := collectCloudEntries(args, urlFile)
-			if err != nil {
-				return err
-			}
-
-			archiveName, _ := cmd.Flags().GetString("archive-name")
-			if archiveName == "" {
-				archiveName = fmt.Sprintf("cloud-download-%d.tar.gz", time.Now().Unix())
-			}
-
-			ios.WriteOutLine("链式下载 %d 个 URL...", len(entries))
-			opts := buildCloudDownloadChainOpts(cmd, pollInterval, timeout, entries, keepFiles)
-
-			// --timeout 约束整个链式操作（含存储超限重试的退避 sleep），
-			// 避免 10s/20s/40s 退避使总时长远超用户配置
-			chainCtx := cmd.Context()
-			if timeout > 0 {
-				var cancel context.CancelFunc
-				chainCtx, cancel = context.WithTimeout(cmd.Context(), timeout)
-				defer cancel()
-			}
-			// 服务端任务统计：不假装本地有传输速率（任务在服务端跑），只记提交 URL 数与耗时。
-			stats := NewTransferStats()
-			stats.ServerSideTask = true
-			stats.Requests = len(entries)
-			chainStart := time.Now()
-			// URLs 由 opts 中的 entries 承载（WithChainEntries），这里传 nil
-			result, err := svc.CloudDownloadChain(chainCtx, nil, archiveName, outputDir, opts...)
-			if err != nil {
-				return fmt.Errorf("链式下载失败: %w", err)
-			}
-			stats.AddFile("cloud-download", 0, time.Since(chainStart))
-			stats.Finalize()
-
-			ios.WriteOutLine("链式下载完成!")
-			if result.DownloadedLocal() {
-				ios.WriteOutLine("  本地路径: %s", result.LocalPath())
-			} else {
-				ios.WriteOutLine("  未下载本地（只转存/只保留）")
-			}
-			if !result.KeepFiles() {
-				ios.WriteOutLine("  远端文件: 已清理")
-			}
-			// 统计行走 formatter：表格输出 FormatLine 文本；--json 输出 stats 对象。
-			buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
-			return nil
+			return runCloudDownloadChain(cmd, args, factory, ios)
 		},
 	}
 

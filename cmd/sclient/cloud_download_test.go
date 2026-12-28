@@ -1362,3 +1362,68 @@ func TestCloudDownloadCmd_ArchiveTargetCipherRequiresEncrypt(t *testing.T) {
 		t.Fatalf("本地应 fail-fast，不得发起请求: %+v", body)
 	}
 }
+
+// TestCloudDownloadCmd_ChainForwardsChecksumAndFallbackWithoutMetaExtra 锁定链式入口的
+// --expect-checksum / --fallback-url 不依赖 --meta-extra：旧实现二者被误嵌在
+// `if Changed(flagMetaExtra)` 分支内 ⇒ 未设 meta-extra 时被静默丢弃（服务端收不到）。
+func TestCloudDownloadCmd_ChainForwardsChecksumAndFallbackWithoutMetaExtra(t *testing.T) {
+	t.Parallel()
+	got := make(chan map[string]any, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got <- body
+		http.Error(w, "stop", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	cmd := NewCmdCloudDownload(clientfactory.NewMock(client.NewFileClient(srv.URL), nil),
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, &state.State{}, nil)
+	cmd.SetArgs([]string{
+		"--poll-interval", "1ms", "--timeout", "5s",
+		"--expect-checksum", "abc123",
+		"--fallback-url", "https://example.com/fb.mp4",
+		"https://example.com/a.mp4",
+	})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("服务端 500 应返回错误以结束链式流程")
+	}
+	body := <-got
+	if body["expected_checksum"] != "abc123" {
+		t.Fatalf("--expect-checksum 应透传, got body=%v", body)
+	}
+	fb, ok := body["fallback_urls"].([]any)
+	if !ok || len(fb) != 1 || fb[0] != "https://example.com/fb.mp4" {
+		t.Fatalf("--fallback-url 应透传, got body=%v", body)
+	}
+}
+
+// TestCloudDownloadCmd_ChainRejectsInvalidMetaExtra 锁定链式入口的 --meta-extra 解析失败必须
+// 报错且不发请求（旧实现 buildCloudDownloadChainOpts 吞掉 parseMetaExtraFlag 错误 ⇒ 静默忽略）。
+func TestCloudDownloadCmd_ChainRejectsInvalidMetaExtra(t *testing.T) {
+	t.Parallel()
+	requests := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requests <- r.URL.Path:
+		default:
+		}
+		http.Error(w, "stop", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	cmd := NewCmdCloudDownload(clientfactory.NewMock(client.NewFileClient(srv.URL), nil),
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, &state.State{}, nil)
+	cmd.SetArgs([]string{
+		"--poll-interval", "1ms", "--timeout", "5s",
+		"--meta-extra", "{bad",
+		"https://example.com/a.mp4",
+	})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--meta-extra") {
+		t.Fatalf("非法 --meta-extra 应报错并提及 flag, got %v", err)
+	}
+	select {
+	case p := <-requests:
+		t.Fatalf("参数校验失败不得发起请求, got %s", p)
+	default:
+	}
+}
