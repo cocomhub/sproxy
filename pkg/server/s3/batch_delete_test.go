@@ -144,3 +144,27 @@ func TestDeleteObjects_RejectsBadRequest(t *testing.T) {
 		t.Fatalf("未签名应 401, got %d", rec.Code)
 	}
 }
+
+// TestDeleteObjects_DirectoryPrefixIsNotObject 锁定 DeleteObjects 与单删一致的 S3 扁平键空间：
+// 目录前缀键（有对象 dir/... 时路径 dir）不是对象 ⇒ 批量删除按幂等成功（<Deleted>，无 <Error>）
+// 且绝不删除目录内容。旧 deleteOneS3Object 直接调 DeleteFile，目录键会落入 500/错误项。
+func TestDeleteObjects_DirectoryPrefixIsNotObject(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	f.writeUserFile("dir/inside.bin", []byte("keep-me"))
+	req := `<Delete><Object><Key>dir</Key></Object><Object><Key>dir/missing</Key></Object></Delete>`
+	rec := f.do(http.MethodPost, "/s3/?delete", []byte(req), true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DeleteObjects 应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "<Deleted><Key>dir</Key></Deleted>") {
+		t.Fatalf("目录前缀键应按幂等成功返回 Deleted，body=%s", body)
+	}
+	if strings.Contains(body, "<Error>") {
+		t.Fatalf("目录前缀/缺失键不得返回 Error，body=%s", body)
+	}
+	if got := f.readUserFile(t, "dir/inside.bin"); got != "keep-me" {
+		t.Fatalf("DeleteObjects 目录前缀不得删除目录内容, got %q", got)
+	}
+}

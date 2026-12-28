@@ -3586,7 +3586,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     （卷内 blob 直拷 / 跨卷重加密 / 双账本 / 唯一性查重）。
   - **批量删除**：`POST /s3/<bucket>?delete`（`DeleteObjects`，≤ 1000 键）。响应恒 **200** + `<DeleteResult>`：
     成功键 `<Deleted>`（`Quiet=true` 时省略）、失败键 `<Error>`（**部分成功是合法结果**，不影响其它键）；
-    **不存在的键按成功处理**（DeleteObject 幂等）。空列表 / 畸形 XML / 超 1000 键 ⇒ 400。
+    **不存在的键按成功处理**（DeleteObject 幂等）；**目录前缀键不是对象**（与单对象 DELETE 同一扁平键空间
+    语义）⇒ 按幂等成功 `<Deleted>` 且绝不删除目录内容。空列表 / 畸形 XML / 超 1000 键 ⇒ 400。
     这是 `aws s3 rm --recursive` / `rclone purge` / `mc rm --recursive` 的必需入口。
 - 语义：写路径经统一写内核（配额双账本 + 元数据/台账）；加密卷透明加解密，`HEAD`/`GET` 的 size 为
   **用户可见（明文）长度**；加密卷 `GET` 与明文卷共用 `ServeContent` 出口（`Range` 206/416、
