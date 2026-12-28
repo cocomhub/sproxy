@@ -59,10 +59,17 @@ func checkConfigVersion(v int) error {
 // MigrateRawYAML 对原始配置 YAML 执行 schema 版本迁移（不读写文件、不接触 env/flag）。
 func MigrateRawYAML(data []byte, opts MigrateOptions) ([]byte, ConfigMigrationReport, error) {
 	report := ConfigMigrationReport{ToVersion: ConfigVersionCurrent}
+	checkData, legacyKeys, lerr := stripKnownLegacyConfigKeys(data)
+	if lerr != nil {
+		return nil, report, lerr
+	}
 	if !opts.KeepUnknown {
-		if err := checkKnownConfigFields(data); err != nil {
+		if err := checkKnownConfigFields(checkData); err != nil {
 			return nil, report, fmt.Errorf("配置含未知键（如确认保留请显式 --keep-unknown）: %w", err)
 		}
+	}
+	for _, key := range legacyKeys {
+		report.Warnings = append(report.Warnings, fmt.Sprintf("配置键 %s 已废弃/被忽略，迁移保留原样；请按文档迁移", key))
 	}
 	doc, err := parseConfigDocument(data)
 	if err != nil {
@@ -175,6 +182,49 @@ func findMapValue(root *yaml.Node, key string) (*yaml.Node, bool) {
 		}
 	}
 	return nil, false
+}
+
+// knownLegacyConfigKeys 是当前配置模型已不再读取、但历史部署仍可能存在的顶层键
+// （LoadConfig 对其静默忽略/启动告警）。迁移校验不把它们当"未知键"拒绝，而是告警并原样保留。
+var knownLegacyConfigKeys = map[string]struct{}{
+	"access_keys": {},
+	"tunnel_key":  {},
+	"log_level":   {},
+	"log_format":  {},
+}
+
+func stripKnownLegacyConfigKeys(data []byte) ([]byte, []string, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		// 保留给后续 parseConfigDocument/decoder 报更精确的解析错误。
+		return data, nil, nil
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return data, nil, nil
+	}
+	root := doc.Content[0]
+	content := make([]*yaml.Node, 0, len(root.Content))
+	var legacy []string
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := root.Content[i].Value
+		if _, ok := knownLegacyConfigKeys[key]; ok {
+			legacy = append(legacy, key)
+			continue
+		}
+		content = append(content, root.Content[i], root.Content[i+1])
+	}
+	if len(legacy) == 0 {
+		return data, nil, nil
+	}
+	copyRoot := *root
+	copyRoot.Content = content
+	copyDoc := doc
+	copyDoc.Content = []*yaml.Node{&copyRoot}
+	out, err := yaml.Marshal(&copyDoc)
+	if err != nil {
+		return nil, nil, fmt.Errorf("剥离历史废弃键失败: %w", err)
+	}
+	return out, legacy, nil
 }
 
 func checkKnownConfigFields(data []byte) error {

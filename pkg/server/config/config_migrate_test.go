@@ -102,3 +102,26 @@ func TestLoadConfigBytes_MatchesSingleSnapshot(t *testing.T) {
 		t.Fatalf("解析结果不符: version=%d root=%q", cfg.ConfigVersion, cfg.StorageRoot)
 	}
 }
+
+func TestMigrateRawYAML_KnownLegacyKeysWarnAndPreserve(t *testing.T) {
+	t.Parallel()
+	raw := []byte("storage_root: /data\naccess_keys:\n  - key: k\n    secret: s\nlog_level: debug\nlog_format: json\ntunnel_key: legacy\n")
+	out, report, err := MigrateRawYAML(raw, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("已知历史废弃键不应被当作未知键拒绝: %v", err)
+	}
+	if len(report.Warnings) < 4 {
+		t.Fatalf("应输出废弃键告警: %+v", report.Warnings)
+	}
+	txt := string(out)
+	for _, key := range []string{"access_keys:", "log_level: debug", "log_format: json", "tunnel_key: legacy"} {
+		if !strings.Contains(txt, key) {
+			t.Fatalf("废弃键应原样保留 %q: %s", key, txt)
+		}
+	}
+	// 与真正未知键同现时仍 fail-closed
+	bad := append(append([]byte(nil), raw...), []byte("unknown_future_key: 1\n")...)
+	if _, _, err := MigrateRawYAML(bad, MigrateOptions{}); err == nil {
+		t.Fatal("历史废弃键与真正未知键同现时仍应拒绝未知键")
+	}
+}

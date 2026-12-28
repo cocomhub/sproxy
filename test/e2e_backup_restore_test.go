@@ -124,7 +124,6 @@ func TestE2E_BackupCreateRestoreAndRestart(t *testing.T) {
 		"--config-out", newConfig,
 		"--journal", journal,
 		"--offline",
-		"--keep-unknown",
 	)
 
 	newBaseURL, stopRestored := startRestoredServer(t, bin, newConfig)
