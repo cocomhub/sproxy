@@ -579,6 +579,10 @@ type VersionEntry struct {
 	VersionID int64
 	Name      string
 	Info      os.FileInfo
+	// LogicalSize 是用户可见（明文）长度；HasLogicalSize=false 表示未填充（回落 Info.Size）。
+	// 加密卷上 Info.Size() 是密文物理长度（含分块头/tag），列表/配额展示必须用 LogicalSize。
+	LogicalSize    int64
+	HasLogicalSize bool
 }
 
 // CollectVersionEntries 合并 owner 各卷 version/<remotePath> 目录条目（卷声明序 + 各卷
@@ -638,7 +642,11 @@ func collectVolumeVersionEntries(loc *VersionLocation, remotePath string, seen m
 			continue
 		}
 		seen[versionID] = true
-		out = append(out, VersionEntry{VersionID: versionID, Name: e.Name(), Info: info})
+		ve := VersionEntry{VersionID: versionID, Name: e.Name(), Info: info}
+		if n, lerr := loc.Tenant.Root().LogicalSize(verDir + "/" + e.Name()); lerr == nil && n >= 0 {
+			ve.LogicalSize, ve.HasLogicalSize = n, true
+		}
+		out = append(out, ve)
 	}
 	return out, nil
 }
