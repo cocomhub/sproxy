@@ -126,6 +126,11 @@ func appendJournalConfig(j *RestoreJournal, configOut, suffix string) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("databackup: 检查配置输出 %q 失败: %w", configOut, err)
 	}
+	if _, lerr := os.Lstat(jf.Staging); lerr == nil {
+		return fmt.Errorf("databackup: 配置 staging 路径已存在: %s", jf.Staging)
+	} else if !os.IsNotExist(lerr) {
+		return fmt.Errorf("databackup: 检查配置 staging 路径失败: %w", lerr)
+	}
 	j.Config = jf
 	return nil
 }
