@@ -56,6 +56,20 @@ func copyPartsCount(etag string) int {
 	return n
 }
 
+// writeObjectChecksumAttr 写 GetObjectAttributes 的 Checksum 子元素（sidecar SHA-256 可用时）。
+func (s *Service) writeObjectChecksumAttr(b *strings.Builder, r *http.Request, root *storage.Root, rel string) {
+	if s.d.MetaChecksum == nil {
+		return
+	}
+	sum, cerr := s.d.MetaChecksum(r.Context(), root, rel)
+	if cerr != nil && s.d.Logger != nil {
+		s.d.Logger.Warn("s3: 读取对象 checksum sidecar 失败（Checksum 属性省略）", "rel", rel, "error", cerr)
+	}
+	if sum != "" {
+		b.WriteString(`<Checksum><ChecksumSHA256>` + XMLEscapeText(sum) + `</ChecksumSHA256></Checksum>`)
+	}
+}
+
 // s3GetObjectAttributes 响应 GetObjectAttributesOutput XML。
 func (s *Service) s3GetObjectAttributes(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) {
 	attrs, aerr := parseRequestedAttributes(r.Header.Get("x-amz-object-attributes"))
@@ -90,6 +104,9 @@ func (s *Service) s3GetObjectAttributes(w http.ResponseWriter, r *http.Request, 
 	}
 	if attrs["StorageClass"] {
 		b.WriteString(`<StorageClass>STANDARD</StorageClass>`)
+	}
+	if attrs["Checksum"] {
+		s.writeObjectChecksumAttr(&b, r, root, rel)
 	}
 	if attrs["ObjectParts"] {
 		if n := copyPartsCount(etag); n > 0 {

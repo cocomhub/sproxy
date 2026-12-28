@@ -4,12 +4,16 @@
 package s3
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 func (f *testFixture) getAttributes(key, attrs string) *httptest.ResponseRecorder {
@@ -127,5 +131,38 @@ func TestGetObjectAttributes_MultipartParts(t *testing.T) {
 	}
 	if NormalizeETag(out.ETag) == "" {
 		t.Fatalf("multipart ETag 为空: %q", got.Body.String())
+	}
+}
+
+// TestGetObjectAttributes_Checksum 请求 Checksum 属性且对象有 sidecar SHA-256 时必须返回
+// <Checksum><ChecksumSHA256>…（此前只解析字段、从未输出 ⇒ 永远缺失）。
+func TestGetObjectAttributes_Checksum(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	body := []byte("checksum-body")
+	if rec := f.do(http.MethodPut, "/s3/attr-cs.bin", body, true); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d body=%q", rec.Code, rec.Body.String())
+	}
+	want := hex.EncodeToString(sha256Bytes(body))
+	f.svc.d.MetaChecksum = func(_ context.Context, _ *storage.Root, rel string) (string, error) {
+		if rel != "user/attr-cs.bin" {
+			t.Fatalf("MetaChecksum rel=%q want user/attr-cs.bin", rel)
+		}
+		return want, nil
+	}
+	rec := f.getAttributes("attr-cs.bin", "Checksum")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetObjectAttributes = %d body=%q", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Checksum struct {
+			SHA256 string `xml:"ChecksumSHA256"`
+		} `xml:"Checksum"`
+	}
+	if err := xml.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("parse attrs xml: %v body=%q", err, rec.Body.String())
+	}
+	if out.Checksum.SHA256 != want {
+		t.Fatalf("ChecksumSHA256=%q want %q body=%q", out.Checksum.SHA256, want, rec.Body.String())
 	}
 }
