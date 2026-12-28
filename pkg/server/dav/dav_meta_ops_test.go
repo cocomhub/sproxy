@@ -1026,3 +1026,44 @@ func TestDavMetaFS_StatEnrichesChecksum(t *testing.T) {
 		t.Fatalf("目录不应有 checksum, got %q", got3.Checksum)
 	}
 }
+
+type davQuotaScopeProvider func(owner, rel string) *quota.Scope
+
+func (f davQuotaScopeProvider) ScopeFor(owner, rel string) *quota.Scope { return f(owner, rel) }
+
+// TestDavMetaFS_DeleteUsesFileService 删除必须经 files.Service（配额/台账/事件/metadata 联动）：
+// 旧实现直接用内层 FS.Delete，只清 sidecar meta，不释放主文件配额（每次 DAV DELETE 泄漏配额）。
+func TestDavMetaFS_DeleteUsesFileService(t *testing.T) {
+	t.Parallel()
+	root, _ := newTestRoot(t)
+	tnt := newTestTenant(t, root, "alice")
+	pool := quota.NewPool(0)
+	scope := pool.Scope("user", 0)
+	fsvc, err := files.New(davTestTenantResolver{tnt: tnt}, files.WithQuota(davQuotaScopeProvider(func(_, _ string) *quota.Scope { return scope })))
+	if err != nil {
+		t.Fatalf("files.New: %v", err)
+	}
+	d := &davMetaFS{
+		FS:    syncpkg.NewPrefixFS(rootfs.New(tnt.Root()), tnt.UserRoot()+"/"),
+		deps:  Deps{Logger: testLogger(), FileService: func() *files.Service { return fsvc }},
+		owner: "alice",
+		root:  tnt.Root(),
+	}
+	if _, werr := fsvc.WriteTarget(context.Background(), files.WriteTargetInput{
+		Owner: "alice", RemotePath: "a.txt", ClientSize: 5,
+	}, strings.NewReader("hello")); werr != nil {
+		t.Fatalf("WriteTarget: %v", werr)
+	}
+	if got := scope.Usage(); got != 5 {
+		t.Fatalf("前置配额用量=%d want 5", got)
+	}
+	if derr := d.Delete(context.Background(), "a.txt"); derr != nil {
+		t.Fatalf("Delete: %v", derr)
+	}
+	if got := scope.Usage(); got != 0 {
+		t.Fatalf("DAV Delete 后配额用量=%d want 0（旧实现 raw FS 删除未释放主文件配额）", got)
+	}
+	if _, serr := d.root.Stat("user/a.txt"); !os.IsNotExist(serr) {
+		t.Fatalf("DAV Delete 后文件应删除: %v", serr)
+	}
+}
