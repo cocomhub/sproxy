@@ -36,13 +36,15 @@ func NewCmdCloudList(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc Co
 
 			watch, _ := cmd.Flags().GetBool("watch")
 			interval, _ := cmd.Flags().GetDuration("interval")
-			if watch {
-				return watchCloudList(cmd, svc, ios)
-			}
-			_ = interval
 			statusFilter, _ := cmd.Flags().GetString("status")
 			offset, _ := cmd.Flags().GetInt("offset")
 			limit, _ := cmd.Flags().GetInt("limit")
+			if verr := validateCloudListFlags(cmd, watch, interval, offset, limit); verr != nil {
+				return verr
+			}
+			if watch {
+				return watchCloudList(cmd, svc, ios, statusFilter, offset, limit)
+			}
 			tasks, total, err := svc.ListCloudTasksWithTotal(cmd.Context(), statusFilter, offset, limit)
 			if err != nil {
 				return fmt.Errorf("获取云端下载任务列表失败: %w", err)
@@ -73,17 +75,31 @@ func NewCmdCloudList(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc Co
 	return cmd
 }
 
+// validateCloudListFlags 校验分页 / 刷新参数的显式取值合法性：
+// 负数或非正间隔必须报错，不得静默忽略（--limit -1 曾变「全部」、--watch --interval 0s 曾变 5s）。
+func validateCloudListFlags(cmd *cobra.Command, watch bool, interval time.Duration, offset, limit int) error {
+	if limit < 0 {
+		return fmt.Errorf("--limit 不能为负数（收到 %d；0 = 全部）", limit)
+	}
+	if offset < -1 {
+		return fmt.Errorf("--offset 不能小于 -1（收到 %d；-1 = 不偏移）", offset)
+	}
+	if watch && flagChanged(cmd, "interval") && interval <= 0 {
+		return fmt.Errorf("--interval 必须大于 0（收到 %v）", interval)
+	}
+	return nil
+}
+
 // watchCloudList 持续刷新任务列表（`--watch`）：每 interval 重新拉取并按同一格式打印。
 //
 // 为什么（2026-11-21 P5）：失败/重试期间用户需要"盯着看"，此前只能反复手敲 list。
-func watchCloudList(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams) error {
+func watchCloudList(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, statusFilter string, offset, limit int) error {
 	interval, _ := cmd.Flags().GetDuration("interval")
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
-	statusFilter, _ := cmd.Flags().GetString("status")
 	for {
-		tasks, _, err := svc.ListCloudTasksWithTotal(cmd.Context(), statusFilter, -1, 0)
+		tasks, _, err := svc.ListCloudTasksWithTotal(cmd.Context(), statusFilter, offset, limit)
 		if err != nil {
 			return fmt.Errorf("获取云端下载任务列表失败: %w", err)
 		}
