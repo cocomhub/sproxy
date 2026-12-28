@@ -686,10 +686,13 @@ func TestApplyRestore_LegacyExtraRootSecretsAndLegacyKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	oldLog := filepath.Join(base, "old-logs", "sproxy.log")
+	oldLocal := filepath.Join(base, "old-local")
 	cfgData := []byte("storage_root: " + oldRoot + "\n" +
 		"trusted_volume:\n  direct_download: 500MB\n" +
+		"logging:\n  file: " + oldLog + "\n" +
 		"volumes:\n" +
-		"- name: default\n  type: local\n  extra:\n    root: " + oldRoot + "\n" +
+		"- name: default\n  type: local\n  extra:\n    root: " + oldRoot + "\n    local_root: " + oldLocal + "\n" +
 		"- name: mykeys\n  type: secrets\n  extra:\n    target: local\n    root: " + oldKeys + "\n")
 	archive := filepath.Join(base, "legacy.tar.gz")
 	f, err := os.Create(archive)
@@ -716,7 +719,6 @@ func TestApplyRestore_LegacyExtraRootSecretsAndLegacyKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyRestore: %v", err)
 	}
-	_ = report
 	out, err := os.ReadFile(cfgOut)
 	if err != nil {
 		t.Fatal(err)
@@ -727,8 +729,16 @@ func TestApplyRestore_LegacyExtraRootSecretsAndLegacyKeys(t *testing.T) {
 			t.Fatalf("恢复配置缺少 %q: %s", want, txt)
 		}
 	}
-	if strings.Contains(txt, oldRoot) || strings.Contains(txt, oldKeys) {
-		t.Fatalf("恢复配置仍含旧路径: %s", txt)
+	if strings.Contains(txt, oldRoot) || strings.Contains(txt, oldKeys) || strings.Contains(txt, "local_root:") || strings.Contains(txt, oldLog) {
+		t.Fatalf("恢复配置仍含旧路径/local_root: %s", txt)
+	}
+	wantLog := filepath.Join(filepath.Dir(cfgOut), "logs", "sproxy.log")
+	if !strings.Contains(txt, wantLog) {
+		t.Fatalf("logging.file 应重定位到 %q: %s", wantLog, txt)
+	}
+	joined := strings.Join(report.Warnings, "\n")
+	if !strings.Contains(joined, "logging.file") || !strings.Contains(joined, "extra.local_root") {
+		t.Fatalf("恢复报告应告警重定位: %s", joined)
 	}
 	if data, rerr := os.ReadFile(filepath.Join(newKeys, "secrets", "datakey")); rerr != nil || string(data) != "secret-key" {
 		t.Fatalf("secrets 卷数据未恢复: %v %q", rerr, data)

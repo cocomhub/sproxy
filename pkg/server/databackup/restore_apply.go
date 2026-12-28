@@ -182,9 +182,11 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		return nil, err
 	}
 	report.VolumeRecordsRewritten = n
-	if serr := stageRestoreConfig(plan, journal, configRaw, opts); serr != nil {
+	cfgWarnings, serr := stageRestoreConfig(plan, journal, configRaw, opts)
+	if serr != nil {
 		return nil, serr
 	}
+	report.Warnings = append(report.Warnings, cfgWarnings...)
 	if synErr := syncRestoreStaging(journal); synErr != nil {
 		return nil, synErr
 	}
@@ -315,27 +317,27 @@ func openStagingRoots(journal *RestoreJournal) (map[string]*os.Root, error) {
 	return roots, nil
 }
 
-func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, opts RestoreOptions) error {
+func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, opts RestoreOptions) ([]string, error) {
 	if plan.ConfigOut == "" {
 		if journal.Config != nil {
-			return errors.New("databackup: 内部错误：配置 staging 存在但 ConfigOut 为空")
+			return nil, errors.New("databackup: 内部错误：配置 staging 存在但 ConfigOut 为空")
 		}
-		return nil
+		return nil, nil
 	}
 	if journal.Config == nil {
-		return errors.New("databackup: 缺少配置 journal 条目")
+		return nil, errors.New("databackup: 缺少配置 journal 条目")
 	}
 	if raw == nil {
-		return errors.New("databackup: 归档 manifest 声明配置但未读取到配置内容")
+		return nil, errors.New("databackup: 归档 manifest 声明配置但未读取到配置内容")
 	}
-	rewritten, err := rewriteRestoreConfig(raw, plan, opts.KeepUnknown)
+	rewritten, warnings, err := rewriteRestoreConfig(raw, plan, opts.KeepUnknown)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := atomicfile.WriteFile(journal.Config.Staging, rewritten, 0o600); err != nil {
-		return fmt.Errorf("databackup: 写配置 staging 失败: %w", err)
+		return nil, fmt.Errorf("databackup: 写配置 staging 失败: %w", err)
 	}
-	return nil
+	return warnings, nil
 }
 
 func promoteRestore(journalPath string, j *RestoreJournal) ([]string, error) {
