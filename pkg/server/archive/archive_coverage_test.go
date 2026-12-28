@@ -348,3 +348,37 @@ func TestWriteArchiveFile_HeaderFailure(t *testing.T) {
 		t.Fatalf("err = %v，want 创建 tar header 失败", err)
 	}
 }
+
+// TestWriteArchiveFile_EncryptedLimitUsesPlaintextSize 加密卷单文件上限必须按**用户可见明文
+// 大小**判定：Lstat 的密文大小含加密开销（可略超 100MB），旧实现在打开前用 info.Size()
+// 拒绝 ⇒ 明文 ≤ 上限的合法文件被误拒（且替换后的文件在打开前就按旧 size 判）。
+func TestWriteArchiveFile_EncryptedLimitUsesPlaintextSize(t *testing.T) {
+	t.Parallel()
+	root, _ := newArchiveTestRoot(t)
+	if err := root.SetEncryption(make([]byte, 32)); err != nil {
+		t.Fatalf("SetEncryption: %v", err)
+	}
+	writeEncryptedCoverageFile(t, root, testUserDir+"/near.txt", "abc")
+	// 模拟「密文 lstat 大小超过 100MB，但明文只有 3 字节」的边界。
+	cipherInfo := fakeFileInfo{name: "near.txt", size: DefaultMaxArchiveSize + 1, mode: 0o644}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := writeArchiveFile(tw, root, cipherInfo, testUserDir+"/near.txt", "near.txt"); err != nil {
+		t.Fatalf("明文 3B 不应因密文 lstat 超限被拒: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	tr := tar.NewReader(&buf)
+	h, err := tr.Next()
+	if err != nil {
+		t.Fatalf("tar next: %v", err)
+	}
+	if h.Size != 3 {
+		t.Fatalf("tar 条目 size=%d want 3（明文）", h.Size)
+	}
+	got, _ := io.ReadAll(tr)
+	if string(got) != "abc" {
+		t.Fatalf("内容=%q want abc", got)
+	}
+}
