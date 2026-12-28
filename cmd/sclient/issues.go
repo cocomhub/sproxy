@@ -43,6 +43,9 @@ func NewCmdIssues(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comma
 输出：默认表格（状态/次数/类型/对象 + 原因摘要）；--json 输出原始响应。`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if verr := validateNegativeLimit(cmd); verr != nil {
+				return verr
+			}
 			c, err := factory.NewClient(cmd)
 			if err != nil {
 				return fmt.Errorf(errFmtInitClient, err)

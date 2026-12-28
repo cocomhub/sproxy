@@ -388,6 +388,9 @@ func NewCmdCloudGroupList(factory clientfactory.Factory, ios cli.IOStreams, cfgS
 		Short: "列出所有下载组",
 		Long:  `列出所有云端下载任务组及其状态。`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if verr := validatePageFlags(cmd, -1); verr != nil {
+				return verr
+			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
 				ios.WriteErrLine(errFmtInitClientPrint, err)

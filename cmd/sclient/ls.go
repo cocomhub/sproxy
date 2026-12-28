@@ -24,6 +24,9 @@ func NewCmdLs(factory clientfactory.Factory, ios cli.IOStreams, st *state.State)
 				默认列出当前目录的顶层文件；路径可写卷 URI（如 vault:/a/b）。
 				使用 --offset 和 --limit 参数进行分页查询。`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if verr := validatePageFlags(cmd, 0); verr != nil {
+				return verr
+			}
 			// 卷 URI 寻址（`<卷名>:/<路径>`；唯一寻址方式，无 --volume flag）。
 			if err := applyVolumeContext(cmd, st, args); err != nil {
 				return err
