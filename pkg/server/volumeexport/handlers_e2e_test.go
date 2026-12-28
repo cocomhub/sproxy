@@ -486,10 +486,17 @@ func TestHandleImport_PreservesMtime(t *testing.T) {
 // 且 Success 仍为 true。
 func TestHandleImport_MalformedManifestRejectsAllFiles(t *testing.T) {
 	t.Parallel()
+	for _, badManifest := range []string{"{not json", "null"} {
+		checkMalformedManifestRejected(t, badManifest)
+	}
+}
+
+func checkMalformedManifestRejected(t *testing.T, badManifest string) {
+	t.Helper()
 	f := newFixture(t)
 	tarBody := buildTarBytes(t, map[string]string{
 		"user/a.txt":    "alpha",
-		"manifest.json": "{not json",
+		"manifest.json": badManifest,
 	})
 	rec := httptest.NewRecorder()
 	f.svc.HandleImport(rec, req(http.MethodPost, "/api/volumes/import", "alice", bytes.NewReader(tarBody)))
