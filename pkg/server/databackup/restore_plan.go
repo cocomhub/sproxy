@@ -92,6 +92,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 		return nil, err
 	}
 	plan.Roots, plan.PathMap, plan.Warnings = roots, mappings, warnings
+	plan.Warnings = append(plan.Warnings, restoreDependencyWarnings(manifest)...)
 	if err := finalizeRestorePaths(plan, manifest, opts); err != nil {
 		return nil, err
 	}
@@ -267,6 +268,27 @@ func validateRestoreLayoutVersions(manifest Manifest) error {
 			r.ID, r.LayoutVer, storage.LayoutVersion)
 	}
 	return nil
+}
+
+func restoreDependencyWarnings(manifest Manifest) []string {
+	var out []string
+	out = append(out, manifest.Warnings...)
+	for _, c := range manifest.CachePending {
+		if c.Count > 0 {
+			out = append(out, fmt.Sprintf("缓存池 %s 含 %d 条 awaiting_upload 唯一副本（恢复后请确认补传完成）", c.Pool, c.Count))
+		}
+	}
+	for _, dep := range manifest.ExternalDependencies {
+		if !dep.Required && dep.Type != "external_file" {
+			continue
+		}
+		name := dep.Name
+		if name == "" {
+			name = dep.Type
+		}
+		out = append(out, fmt.Sprintf("外部依赖需恢复后自行确认: type=%s name=%s path=%s %s", dep.Type, name, dep.Path, dep.Detail))
+	}
+	return out
 }
 
 func validateTargetMapKeys(manifest Manifest, targetMap map[string]string) error {

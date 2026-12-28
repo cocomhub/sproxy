@@ -1088,3 +1088,34 @@ func TestApplyRestore_ForceOverwritesExistingConfig(t *testing.T) {
 		t.Fatalf("应保留旧配置 pre-restore 备份: %+v", report.PreRestoreBackups)
 	}
 }
+
+func TestBuildRestorePlan_WarnsExternalDependenciesAndCachePending(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	manifest := Manifest{
+		Format:       Format,
+		Profile:      ProfileFull,
+		Roots:        []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true}},
+		Warnings:     []string{"backup-warning"},
+		CachePending: []CachePendingSummary{{Pool: "p", Count: 2}},
+		ExternalDependencies: []ExternalDependency{
+			{Type: "state_store", Name: "mongo", Required: true, Detail: "needs dump"},
+			{Type: "remote_volume", Name: "remote", Required: false},
+		},
+	}
+	plan, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{"storage": filepath.Join(base, "new")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan.Warnings, "\n")
+	for _, want := range []string{"backup-warning", "awaiting_upload", "state_store", "mongo"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("恢复 plan 应提示 %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "remote") {
+		t.Fatalf("非必需 remote_volume 不应产生必需依赖告警: %s", joined)
+	}
+}
