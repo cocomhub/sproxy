@@ -170,3 +170,27 @@ func TestRestoreCLI_StoppedTargetCheckDoesNotCreateLockArtifacts(t *testing.T) {
 		t.Fatalf("检查停止状态不应在被覆盖目标内创建锁目录/文件: %v", err)
 	}
 }
+
+func TestRestoreCLI_ChecksAllPhysicalTargetsForRunningService(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	storageTarget := filepath.Join(base, "storage")
+	stateTarget := filepath.Join(base, "state-store")
+	for _, d := range []string{storageTarget, stateTarget} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := acquireServerProcessLock(stateTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	plan := &databackup.RestorePlan{Roots: []databackup.RestoreRoot{
+		{RootID: "storage", Target: storageTarget},
+		{RootID: "state_store", Target: stateTarget},
+	}}
+	if err := checkRestoreStorageNotRunning(plan); err == nil || !strings.Contains(err.Error(), "占用") {
+		t.Fatalf("任意物理目标被占用都应拒绝，got %v", err)
+	}
+}

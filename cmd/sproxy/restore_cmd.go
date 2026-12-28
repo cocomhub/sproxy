@@ -278,10 +278,12 @@ func checkRestoreStorageNotRunning(plan *databackup.RestorePlan) error {
 		return nil
 	}
 	for _, r := range plan.Roots {
-		if r.RootID != "storage" || r.CoveredBy != "" {
+		if r.CoveredBy != "" || r.Target == "" {
 			continue
 		}
-		return checkStorageTargetStopped(r.Target)
+		if err := checkStorageTargetStopped(r.Target); err != nil {
+			return err
+		}
 	}
 	return nil
 }
