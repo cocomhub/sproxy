@@ -63,6 +63,11 @@ func (s *Service) s3GetObjectAttributes(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, aerr.Error(), http.StatusBadRequest)
 		return
 	}
+	fi, objOK := s3ObjectStat(root, rel)
+	if !objOK {
+		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
+		return
+	}
 	size, serr := rootfs.UserVisibleSize(root, rel)
 	if serr != nil {
 		if os.IsNotExist(serr) {
@@ -72,9 +77,7 @@ func (s *Service) s3GetObjectAttributes(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "s3: 属性读取失败", http.StatusInternalServerError)
 		return
 	}
-	if fi, ferr := root.Stat(rel); ferr == nil && fi != nil {
-		w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
-	}
+	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
 	etag := s.s3ObjectETag(r.Context(), root, rel)
 	w.Header().Set(headerContentType, "application/xml")
 	var b strings.Builder
