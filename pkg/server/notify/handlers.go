@@ -80,18 +80,28 @@ func (s *Service) NotifyTestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	results := map[string]string{}
+	failed := 0
 	for _, name := range names {
 		ch := channels[name]
 		msg := NotifyMessage{Title: "[sproxy] 通知渠道自检", Text: "channel test", Object: "test", Action: "test"}
 		if err := ch.Send(r.Context(), msg); err != nil {
+			failed++
 			results[name] = "failed: " + err.Error()
 		} else {
 			results[name] = "ok"
 		}
 	}
-	// 审计：通知渠道自检（可能外发真实消息 ⇒ 可追溯）。
+	// 审计：通知渠道自检（可能外发真实消息 ⇒ 可追溯）。任一路发送失败必须记 error
+	// （旧实现恒记 success，审计无法区分「全部成功」与「全部失败」）。
+	auditResult := auditResultSuccess
+	detail := ""
+	if failed > 0 {
+		auditResult = auditResultError
+		detail = "channels=" + strconv.Itoa(len(names)) + " failed=" + strconv.Itoa(failed)
+	}
 	s.recordAudit(r.Context(), Record{
-		Action: "notify_test", ObjectType: "notify", Object: strings.Join(names, ","), Result: auditResultSuccess,
+		Action: "notify_test", ObjectType: "notify", Object: strings.Join(names, ","),
+		Result: auditResult, Detail: detail,
 	})
 	httpjson.Send(w, http.StatusOK, map[string]any{"results": results})
 }
