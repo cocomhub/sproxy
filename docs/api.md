@@ -2817,6 +2817,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   - `verify`：传输后对目标 `Stat` 校验 size；`concurrent`：并发文件数（≤0 = 引擎默认 4）；
     `exclude`：`path.Match` glob 排除
 - 增量语义：manifest（size+mtime）命中后仍 `Stat` 复核目标存在且 size 一致才跳过；目标被删除/截断会重新传输（不因陈旧 manifest 永久漏备份）。
+- manifest 原子写使用唯一临时键（并发备份同一目标不会互相覆盖/误删临时文件）；写/替换失败清理临时文件（清理失败只 Warn，不覆盖主错误）。
 - 响应（部分失败也 `200`）：
   ```json
   {"files": 10, "bytes": 10485760, "skipped": 2, "failed": 0, "errors": ["dir/a.txt: …"],

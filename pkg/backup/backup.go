@@ -19,6 +19,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/pipe"
@@ -140,21 +141,34 @@ func manifestChecksum(files map[string]manifestEntry) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+var manifestTmpSeq atomic.Uint64
+
 // writeManifest 原子写 manifest（tmp 写入 + Rename 替换，对齐 DedupStore.save 模式）+ 写校验和。
+// tmp 键必须唯一（旧实现固定 key+".tmp"：并发备份同一目标会互相覆盖/先 Rename 删除临时文件，
+// 后到 Rename ENOENT 失败）；失败时清理自己创建的 tmp。
 func writeManifest(ctx context.Context, fs syncpkg.FS, key string, files map[string]manifestEntry) error {
 	m := manifestFile{Files: files, Checksum: manifestChecksum(files)}
 	data, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("序列化 manifest 失败: %w", err)
 	}
-	tmp := key + ".tmp"
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", key, time.Now().UnixNano(), manifestTmpSeq.Add(1))
 	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, tmp, bytes.NewReader(data), int64(len(data)), 0); err != nil {
+		cleanupManifestTmp(ctx, fs, tmp)
 		return fmt.Errorf("写 manifest 临时文件失败: %w", err)
 	}
 	if err := fs.Rename(ctx, tmp, key); err != nil {
+		cleanupManifestTmp(ctx, fs, tmp)
 		return fmt.Errorf("原子替换 manifest 失败: %w", err)
 	}
 	return nil
+}
+
+// cleanupManifestTmp 清理失败的 manifest 临时文件；清理失败只 Warn（不覆盖主错误）。
+func cleanupManifestTmp(ctx context.Context, fs syncpkg.FS, tmp string) {
+	if err := fs.Delete(ctx, tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("清理备份 manifest 临时文件失败", "path", tmp, "error", err)
+	}
 }
 
 // Run 执行一次备份：walk 源（ListDir 递归）→ manifest 比对（size+mtime 相同 skip）
