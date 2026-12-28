@@ -166,9 +166,9 @@ func (d *davMetaFS) Delete(ctx context.Context, p string) error {
 	return nil
 }
 
-// deleteViaFileService 对普通文件走统一删除内核（files.Service.DeleteFile）：释放主文件
-// 配额/卷池、清理 checksum 台账/标签/事件，并联动 sidecar。旧的裸 FS.Delete 只清 sidecar，
-// 主文件配额永不释放（DAV DELETE 每次泄漏配额）。目录/未装配 FileService 返回 false 走原路径。
+// deleteViaFileService 对普通文件走统一删除内核（files.Service.DeleteFile）、对目录走
+// files.Service.RemoveDir：释放配额/卷池/目录足迹、清理 checksum 台账/标签/事件与 sidecar。
+// 旧的裸 FS.Delete 只清 sidecar（主文件与目录配额永不释放）。未装配 FileService/路径空走原路径。
 func (d *davMetaFS) deleteViaFileService(ctx context.Context, p string) (bool, error) {
 	if d.deps.FileService == nil || d.owner == "" {
 		return false, nil
@@ -178,12 +178,16 @@ func (d *davMetaFS) deleteViaFileService(ctx context.Context, p string) (bool, e
 		return false, nil
 	}
 	entry, serr := d.FS.Stat(ctx, p)
-	if serr != nil || entry == nil || entry.IsDir {
+	if serr != nil || entry == nil {
 		return false, nil
 	}
 	rel := strings.TrimPrefix(d.bucketRel(p), "user/")
 	if rel == "" {
 		return false, nil
+	}
+	if entry.IsDir {
+		_, derr := svc.RemoveDir(ctx, d.owner, rel, d.volName, true)
+		return true, derr
 	}
 	if _, derr := svc.DeleteFile(ctx, files.DeleteFileInput{
 		Owner: d.owner, RemotePath: rel, ExplicitVol: d.volName,
@@ -195,6 +199,31 @@ func (d *davMetaFS) deleteViaFileService(ctx context.Context, p string) (bool, e
 	// （目标已不存在时 removeMeta 为 no-op，不会双放配额）。
 	d.removeMeta(p)
 	return true, nil
+}
+
+// MakeDir 走统一建目录内核（files.Service.MakeDir：目录足迹配额/审计/mkdir 事件）；
+// 未装配 FileService（旧测试装配/降级）回落内层 FS.MakeDir。
+func (d *davMetaFS) MakeDir(ctx context.Context, p string) error {
+	if handled, err := d.makeDirViaFileService(ctx, p); handled {
+		return err
+	}
+	return d.FS.MakeDir(ctx, p)
+}
+
+func (d *davMetaFS) makeDirViaFileService(ctx context.Context, p string) (bool, error) {
+	if d.deps.FileService == nil || d.owner == "" {
+		return false, nil
+	}
+	svc := d.deps.FileService()
+	if svc == nil {
+		return false, nil
+	}
+	rel := strings.TrimPrefix(d.bucketRel(p), "user/")
+	if rel == "" {
+		return false, nil
+	}
+	_, err := svc.MakeDir(ctx, d.owner, rel, d.volName)
+	return true, err
 }
 
 func (d *davMetaFS) Rename(ctx context.Context, from, to string) error {
