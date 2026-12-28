@@ -84,6 +84,11 @@ func TestParseImportManifest(t *testing.T) {
 	if _, _, err := parseImportManifest([]byte("{not json")); err == nil {
 		t.Fatal("畸形 manifest 必须报错（不得静默当空）")
 	}
+	// JSON `null` 是合法 JSON 但不是 manifest 对象：旧实现 Unmarshal 成零值 Manifest
+	// 且 err=nil ⇒ 被当「有清单」（空映射）而跳过全部 checksum/size 校验。
+	if _, _, err := parseImportManifest([]byte(" null ")); err == nil {
+		t.Fatal("manifest=null 必须报错（不得当成空清单/无校验导入）")
+	}
 }
 
 // TestManifestIndex 锁定索引形状：path → checksum / size。

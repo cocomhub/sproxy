@@ -587,10 +587,16 @@ func spoolImportEntry(src io.Reader, size int64, spoolDir string) (importBlob, e
 // parseImportManifest 解析 manifest 字节流；无字节 = 无清单（返回 haveManifest=false）。
 func parseImportManifest(raw []byte) (Manifest, bool, error) {
 	var manifest Manifest
-	if len(raw) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return manifest, false, nil
 	}
-	if err := json.Unmarshal(raw, &manifest); err != nil {
+	// 顶层必须是 JSON 对象：json.Unmarshal("null", &struct) 返回零值且 err=nil，
+	// 旧实现会把它当「有清单（空映射）」放行全部条目、跳过 checksum/size 校验。
+	if trimmed[0] != '{' {
+		return manifest, false, fmt.Errorf("manifest 解析失败: 顶层必须是 JSON 对象")
+	}
+	if err := json.Unmarshal(trimmed, &manifest); err != nil {
 		return manifest, false, fmt.Errorf("manifest 解析失败: %v", err)
 	}
 	return manifest, true, nil
