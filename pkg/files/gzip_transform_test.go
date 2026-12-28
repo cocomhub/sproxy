@@ -89,3 +89,41 @@ func TestGzipTransform_ThumbUnregisteredExt(t *testing.T) {
 		t.Fatalf(".bin thumb 不应 gzip")
 	}
 }
+
+// TestGzipTransform_CacheHitKeepsHeaders 锁定派生缓存命中时必须保持与生成路径一致的
+// Content-Type / Content-Encoding：旧 serveTransformFromCache 对所有变换硬编码 image/jpeg
+// 且不写 Content-Encoding ⇒ ?transform=gzip 第二次请求把 gzip 字节标成 image/jpeg（客户端
+// 不 gunzip，内容损坏）。
+func TestGzipTransform_CacheHitKeepsHeaders(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.resolveDownloadPath = func(r *http.Request) (DownloadPath, error) {
+		tnt := env.tenantFor("alice")
+		return DownloadPath{Tenant: tnt, Rel: "user/docs.txt", Filename: "docs.txt"}, nil
+	}
+	env.rebuild()
+	writeTestFile(t, env, "docs.txt", "hello gzip cache payload")
+	for i := 1; i <= 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/download?filename=docs.txt&transform=gzip", nil)
+		w := httptest.NewRecorder()
+		env.svc.Download(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("第 %d 次 transform=gzip = %d, want 200", i, w.Code)
+		}
+		if got := w.Header().Get("Content-Encoding"); got != "gzip" {
+			t.Fatalf("第 %d 次 Content-Encoding=%q, want gzip（缓存命中不得丢头）", i, got)
+		}
+		if got := w.Header().Get("Content-Type"); got != "application/gzip" {
+			t.Fatalf("第 %d 次 Content-Type=%q, want application/gzip", i, got)
+		}
+		zr, err := gzip.NewReader(w.Body)
+		if err != nil {
+			t.Fatalf("第 %d 次 gzip.NewReader: %v", i, err)
+		}
+		got, _ := io.ReadAll(zr)
+		_ = zr.Close()
+		if string(got) != "hello gzip cache payload" {
+			t.Fatalf("第 %d 次解码内容=%q", i, got)
+		}
+	}
+}

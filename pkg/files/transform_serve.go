@@ -64,7 +64,7 @@ func (s *Service) serveTransform(w http.ResponseWriter, r *http.Request, dp Down
 	// 派生缓存（meta/transform/）：键含 rel+checksum+mtime+size+参数（含 watermark，
 	// 审查 P1——带水印与无水印变体隔离缓存，防水印绕过/污染）——原文件变化即失效。
 	key := transformCacheKey(dp.Rel, of.Checksum, of.Info.Size(), of.Info.ModTime().UnixNano(), name, width, watermark)
-	if s.serveTransformFromCache(w, r, dp, key, start) {
+	if s.serveTransformFromCache(w, r, dp, key, name, start) {
 		return
 	}
 	out, _, ct, err := applyTransform(r.Context(), ext, of.File, of.Info.Size(), name, width, watermark)
@@ -97,7 +97,7 @@ func (s *Service) serveTransform(w http.ResponseWriter, r *http.Request, dp Down
 
 // serveTransformFromCache 从派生缓存命中时直接回包，返回 true；未命中/缓存损坏时
 // 删除损坏缓存并返回 false（回退生成）。
-func (s *Service) serveTransformFromCache(w http.ResponseWriter, r *http.Request, dp DownloadPath, key string, start time.Time) bool {
+func (s *Service) serveTransformFromCache(w http.ResponseWriter, r *http.Request, dp DownloadPath, key, name string, start time.Time) bool {
 	cf, ok := loadTransformCache(dp.Tenant, key)
 	if !ok {
 		return false
@@ -108,9 +108,14 @@ func (s *Service) serveTransformFromCache(w http.ResponseWriter, r *http.Request
 	if n, err := io.ReadFull(cf, hdr[:]); err == nil && n == 8 {
 		size := int64(hdr[0])<<56 | int64(hdr[1])<<48 | int64(hdr[2])<<40 | int64(hdr[3])<<32 |
 			int64(hdr[4])<<24 | int64(hdr[5])<<16 | int64(hdr[6])<<8 | int64(hdr[7])
-		ct := mimeJPEG // 内建缩略图固定 JPEG；注册表类型未来扩展时写文件扩展名
+		// 响应头必须按变换名恢复：缓存只存派生字节（不存类型），硬编码 image/jpeg 会把
+		// ?transform=gzip 缓存命中标成 JPEG 且丢 Content-Encoding（客户端不 gunzip）。
+		ct, encoding := transformResponseHeaders(name)
 		if size >= 0 {
 			w.Header().Set(headerContentType, ct)
+			if encoding != "" {
+				w.Header().Set("Content-Encoding", encoding)
+			}
 			w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 			written, cerr := io.Copy(w, cf)
 			if cerr != nil {
@@ -124,6 +129,15 @@ func (s *Service) serveTransformFromCache(w http.ResponseWriter, r *http.Request
 	// 缓存损坏：删掉回退生成。
 	_ = os.Remove(transformCachePath(dp.Tenant, key))
 	return false
+}
+
+// transformResponseHeaders 返回派生响应的固定 Content-Type / Content-Encoding
+// （生成路径与缓存命中路径必须同口径；当前仅 gzip 命名变换带编码，thumb/watermark 为 JPEG）。
+func transformResponseHeaders(name string) (contentType, contentEncoding string) {
+	if name == "gzip" {
+		return "application/gzip", "gzip"
+	}
+	return mimeJPEG, ""
 }
 
 // storeTransformData 原子写派生缓存（头 8 字节 = 派生大小；失败静默——缓存是加速层）。
