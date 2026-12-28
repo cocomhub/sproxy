@@ -69,8 +69,9 @@ func addFileToTarDepth(tw *tar.Writer, root *storage.Root, rel, tarRel string, l
 // writeArchiveFile 把单个普通文件写入 tar writer：大小限制 → os.Root 打开 → TOCTOU
 // 交叉验证 → 条目名归一 → WriteHeader + 内容拷贝。
 func writeArchiveFile(tw *tar.Writer, root *storage.Root, info os.FileInfo, rel, tarRel string) error {
-	// 单个文件大小限制
-	if info.Size() > DefaultMaxArchiveSize {
+	// 单个文件大小限制：非加密卷可在打开前用 Lstat 大小快速拒绝；加密卷的 Lstat 大小是
+	// **密文**长度（含加密开销，可略超上限），必须以打开后的用户可见明文大小判定。
+	if !root.IsEncrypted() && info.Size() > DefaultMaxArchiveSize {
 		return fmt.Errorf("文件 %s 大小 (%d) 超过归档限制 (%d)，请直接下载该文件", tarRel, info.Size(), DefaultMaxArchiveSize)
 	}
 
@@ -98,6 +99,11 @@ func writeArchiveFile(tw *tar.Writer, root *storage.Root, info os.FileInfo, rel,
 		// 同文件：正常
 	} else if !root.IsEncrypted() {
 		return fmt.Errorf("文件在 lstat 和 open 之间被替换（TOCTOU）: %s", tarRel)
+	}
+	// 打开后按**用户可见长度**（加密卷为明文）复核上限：既修正密文/明文字节差导致的
+	// 误判，也防止 Lstat 后被替换为大文件绕过（非加密卷替换已由上方 TOCTOU 拒绝）。
+	if openedInfo.Size() > DefaultMaxArchiveSize {
+		return fmt.Errorf("文件 %s 大小 (%d) 超过归档限制 (%d)，请直接下载该文件", tarRel, openedInfo.Size(), DefaultMaxArchiveSize)
 	}
 	// 归档条目大小取**用户可见长度**（明文）：加密卷 Lstat 的 Size 是密文长度，用它做
 	// tar header 会与实际写入的明文流不符（客户端解出条目 size 错、EOF 提前）。
