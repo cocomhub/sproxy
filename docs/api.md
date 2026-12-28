@@ -3334,6 +3334,7 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
 - 认证：同 `/history`
 - query 参数：`channel`（可选；缺省 = 全部已注册渠道；不存在的渠道 → `404`）
 - 响应：`{"results": {"<channel>": "ok"}}`；发送失败为 `"failed: <error>"`（逐渠道独立，不整体失败）
+- 审计 `notify_test`：**任一路发送失败 ⇒ `result=error`**（`detail` 记录 `channels=N failed=M`）；全部成功才记 `success`
 
 ### GET /api/notify/feed?format=rss|atom&token=
 
