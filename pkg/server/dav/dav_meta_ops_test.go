@@ -14,11 +14,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -1065,5 +1067,82 @@ func TestDavMetaFS_DeleteUsesFileService(t *testing.T) {
 	}
 	if _, serr := d.root.Stat("user/a.txt"); !os.IsNotExist(serr) {
 		t.Fatalf("DAV Delete 后文件应删除: %v", serr)
+	}
+}
+
+type davTestChecksumStore struct{ data map[string]string }
+
+func (s *davTestChecksumStore) Get(k string) (string, bool) { v, ok := s.data[k]; return v, ok }
+func (s *davTestChecksumStore) Set(k, v string)             { s.data[k] = v }
+func (s *davTestChecksumStore) Delete(k string)             { delete(s.data, k) }
+func (s *davTestChecksumStore) Rename(from, to string) {
+	if v, ok := s.data[from]; ok {
+		delete(s.data, from)
+		s.data[to] = v
+	}
+}
+func (s *davTestChecksumStore) DeletePrefix(prefix string) {
+	for k := range s.data {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.data, k)
+		}
+	}
+}
+func (s *davTestChecksumStore) GetAll() map[string]string {
+	out := make(map[string]string, len(s.data))
+	maps.Copy(out, s.data)
+	return out
+}
+
+type davTestChecksumProvider struct{ store checksum.ChecksumStoreIface }
+
+func (p davTestChecksumProvider) ChecksumStoreFor(string) checksum.ChecksumStoreIface { return p.store }
+
+// TestDavMetaFS_RenameUsesFileService 重命名必须走 files.Service.RenameFile：checksum 台账/
+// 标签/版本/meta 子树等衍生数据随之迁移；旧实现裸 FS.Rename + 手工搬 sidecar 会留下旧台账键。
+func TestDavMetaFS_RenameUsesFileService(t *testing.T) {
+	t.Parallel()
+	root, _ := newTestRoot(t)
+	tnt := newTestTenant(t, root, "alice")
+	store := &davTestChecksumStore{data: map[string]string{}}
+	fsvc, err := files.New(davTestTenantResolver{tnt: tnt}, files.WithChecksumLedger(davTestChecksumProvider{store: store}))
+	if err != nil {
+		t.Fatalf("files.New: %v", err)
+	}
+	d := &davMetaFS{
+		FS:    syncpkg.NewPrefixFS(rootfs.New(tnt.Root()), tnt.UserRoot()+"/"),
+		deps:  Deps{Logger: testLogger(), FileService: func() *files.Service { return fsvc }},
+		owner: "alice",
+		root:  tnt.Root(),
+	}
+	if _, werr := fsvc.WriteTarget(context.Background(), files.WriteTargetInput{
+		Owner: "alice", RemotePath: "a.txt", ClientSize: 5,
+	}, strings.NewReader("hello")); werr != nil {
+		t.Fatalf("WriteTarget: %v", werr)
+	}
+	before := store.GetAll()
+	if len(before) != 1 {
+		t.Fatalf("前置：应写入 1 条 checksum 台账，got %v", before)
+	}
+	if rerr := d.Rename(context.Background(), "a.txt", "b.txt"); rerr != nil {
+		t.Fatalf("Rename: %v", rerr)
+	}
+	after := store.GetAll()
+	for k := range before {
+		if _, still := after[k]; still {
+			t.Fatalf("Rename 后旧 checksum 台账键 %q 仍存在: %v", k, after)
+		}
+	}
+	foundNew := false
+	for k := range after {
+		if strings.Contains(k, "b.txt") {
+			foundNew = true
+		}
+	}
+	if !foundNew {
+		t.Fatalf("Rename 后应有 b.txt 的 checksum 台账键: %v", after)
+	}
+	if _, serr := d.root.Stat("user/b.txt"); serr != nil {
+		t.Fatalf("Rename 后目标文件应存在: %v", serr)
 	}
 }
