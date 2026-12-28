@@ -41,6 +41,9 @@ type Deps struct {
 	FileService func() *files.Service
 	// Meta 是 sidecar 元信息策略（写后建/下载前校验；nil = 不校验零回归）。
 	Meta MetaPolicy
+	// MetaChecksum 读出对象 sidecar 的整文件 SHA-256（GetObjectAttributes Checksum 属性；
+	// nil/空 = 无 checksum，省略 <Checksum> 不伪造）。
+	MetaChecksum func(ctx context.Context, root *storage.Root, rel string) (string, error)
 	// MetaETag 读出 PUT/complete 落进 sidecar 的 ETag（nil = 无 ETag 能力，HEAD 省略该头）。
 	// 为什么要读 sidecar 而不是现算：HEAD 现算 md5 要读全对象，且派生值与 multipart 的
 	// 复合 ETag（`<md5>-<n>`）不一致 ⇒ 会给客户端一个与 PUT 响应矛盾的校验器。

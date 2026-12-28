@@ -3557,7 +3557,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     （`ETag`/`ObjectSize`/`StorageClass`/`ObjectParts`/`Checksum`，必填逗号列表）→
     `200 <GetObjectAttributesOutput>` + `Last-Modified` 头；`ObjectSize` 为明文长度、`ETag` 与 HEAD 同源、
     `StorageClass=STANDARD`、multipart 对象 `ObjectParts` 给 `TotalPartsCount`/`IsTruncated=false`；
-    未存 checksum 时不伪造 `<Checksum>`；缺头/未知属性 400、对象不存在 404。
+    请求 `Checksum` 且对象 sidecar 存有整文件 SHA-256 时返回 `<Checksum><ChecksumSHA256>…</ChecksumSHA256></Checksum>`；
+    未存 checksum 时省略不伪造；缺头/未知属性 400、对象不存在 404。
   - 分块上传：`POST ?uploads`（init）/ `PUT ?partNumber=&uploadId=`（part）/ `POST ?uploadId=`（complete）/
     `DELETE ?uploadId=`（abort）
   - **列举分块会话**：`GET /s3/<bucket>/<key>?uploadId=<id>`（`ListParts`）与 `GET /s3/<bucket>?uploads`

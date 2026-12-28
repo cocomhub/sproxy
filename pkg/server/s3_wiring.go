@@ -7,11 +7,10 @@ package server
 
 import (
 	"context"
-	"errors"
-	"os"
 
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
+	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/server/s3"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -28,6 +27,7 @@ func (h *Handlers) s3Service() *s3.Service {
 		QuotaScopeFor:       h.quotaScopeFor,
 		FileService:         h.fileService,
 		Meta:                s3MetaPolicy{h: h},
+		MetaChecksum:        s3MetaChecksum,
 		MetaETag:            s3MetaETag,
 		WithAuditVolume:     withAuditVolume,
 	})
@@ -44,29 +44,23 @@ func (p s3MetaPolicy) VerifyDownload(ctx context.Context, root *storage.Root, re
 	return filesMetaPolicy(p).VerifyDownload(ctx, root, rel, r)
 }
 
-// s3MetaETag 从 sidecar 读 S3 ETag（`extra.s3_etag`）：
-// 未写 meta / sidecar 缺失 ⇒ ("", nil)（HEAD 省略 ETag，不猜不造）。
+// s3MetaETag 从 sidecar 读 S3 ETag（`extra.s3_etag`）；缺失/畸形 ⇒ ("", nil)。
 func s3MetaETag(ctx context.Context, root *storage.Root, rel string) (string, error) {
-	if root == nil {
-		return "", nil
-	}
-	p := filesMetaPolicy{}
-	raw, err := p.ReadMetaRaw(ctx, root, meta.MetaPath(rel))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
+	fm, err := filesmeta.ReadSidecarFileMeta(ctx, root, meta.MetaPath(rel))
+	if err != nil || fm == nil || len(fm.Extra) == 0 {
 		return "", err
-	}
-	fm, uerr := meta.Unmarshal(raw)
-	if uerr != nil {
-		return "", nil // 畸形 sidecar 不给 ETag（读侧校验另有 fail-closed 路径）
-	}
-	if fm == nil || len(fm.Extra) == 0 {
-		return "", nil
 	}
 	if v, ok := fm.Extra[s3.MetaETagKey].(string); ok {
 		return v, nil
 	}
 	return "", nil
+}
+
+// s3MetaChecksum 从 sidecar 读整文件 SHA-256（GetObjectAttributes Checksum 属性）。
+func s3MetaChecksum(ctx context.Context, root *storage.Root, rel string) (string, error) {
+	fm, err := filesmeta.ReadSidecarFileMeta(ctx, root, meta.MetaPath(rel))
+	if err != nil || fm == nil {
+		return "", err
+	}
+	return fm.TotalSHA256, nil
 }
