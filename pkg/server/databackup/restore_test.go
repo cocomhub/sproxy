@@ -598,3 +598,34 @@ func TestReadRestoreJournal_RejectsDuplicateRootID(t *testing.T) {
 		t.Fatalf("重复 root_id 应拒绝，got %v", err)
 	}
 }
+
+func TestApplyRestore_RejectsExistingStagingDirectory(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "new")
+	now := time.Unix(1700000000, 0)
+	suffix := now.UTC().Format("20060102-150405.000000000")
+	staging := filepath.Join(base, ".sproxy-restore-"+safeRootID("storage")+"-"+suffix)
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "stale.txt"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "new.yaml"),
+		JournalPath: filepath.Join(base, "j.json"),
+		Now:         now,
+	}); err == nil {
+		t.Fatal("已存在的 staging 目录应拒绝复用（避免陈旧文件被带入恢复目标）")
+	}
+}

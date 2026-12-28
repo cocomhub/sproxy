@@ -96,7 +96,7 @@ func appendJournalTarget(j *RestoreJournal, r RestoreRoot, suffix string) error 
 		return fmt.Errorf("databackup: 创建目标父目录失败: %w", err)
 	}
 	staging := filepath.Join(filepath.Dir(r.Target), ".sproxy-restore-"+safeRootID(r.RootID)+"-"+suffix)
-	if err := os.MkdirAll(staging, 0o700); err != nil {
+	if err := os.Mkdir(staging, 0o700); err != nil {
 		return fmt.Errorf("databackup: 创建 staging 目录失败: %w", err)
 	}
 	jt := JournalTarget{RootID: r.RootID, Target: r.Target, Staging: staging, State: JournalStateStaged}
