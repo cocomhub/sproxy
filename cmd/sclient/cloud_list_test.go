@@ -239,3 +239,102 @@ func TestCloudListCmd_DamagedStatusFilter(t *testing.T) {
 		t.Fatalf("expected output to contain task-dmg, got: %s", buf.String())
 	}
 }
+
+// TestCloudListCmd_RejectsInvalidPagingFlags 锁定负数分页参数必须报错而非静默忽略：
+// 旧实现 --limit -1 / --offset -2 被 client 当「未设置」直接丢弃（返回全量/不偏移）。
+func TestCloudListCmd_RejectsInvalidPagingFlags(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[],"total":0}`))
+	}))
+	defer mock.Close()
+	factory := clientfactory.NewMock(client.NewFileClient(mock.URL), nil)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--limit", "-1"}, "--limit"},
+		{[]string{"--offset", "-2"}, "--offset"},
+	} {
+		cmd := NewCmdCloudList(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+		cmd.SetArgs(tc.args)
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("args=%v 应报错并提及 %s, got %v", tc.args, tc.want, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("非法分页参数不应发起请求, calls=%d", calls)
+	}
+}
+
+// TestCloudListCmd_RejectsNonPositiveWatchInterval 锁定 `--watch --interval <=0` 显式开启时报错
+// （此前静默回落 5s）。
+func TestCloudListCmd_RejectsNonPositiveWatchInterval(t *testing.T) {
+	t.Parallel()
+	factory := clientfactory.NewMock(client.NewFileClient("http://127.0.0.1:1"), nil)
+	cmd := NewCmdCloudList(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	cmd.SetArgs([]string{"--watch", "--interval", "0s"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--interval") {
+		t.Fatalf("--watch --interval 0s 应报错, got %v", err)
+	}
+}
+
+// TestCloudListCmd_WatchHonorsPagingFlags 锁定 --watch 不得静默忽略 --offset/--limit：
+// 旧实现 watch 恒以 (-1,0) 拉全量。用第二次请求返回 500 让 watch 循环确定性退出。
+func TestCloudListCmd_WatchHonorsPagingFlags(t *testing.T) {
+	t.Parallel()
+	firstQuery := make(chan string, 1)
+	n := 0
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		if n == 1 {
+			firstQuery <- r.URL.RawQuery
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tasks":[{"id":"t1","status":"pending"}],"total":5}`))
+			return
+		}
+		http.Error(w, "stop", http.StatusInternalServerError)
+	}))
+	defer mock.Close()
+	factory := clientfactory.NewMock(client.NewFileClient(mock.URL), nil)
+	cmd := NewCmdCloudList(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	cmd.SetArgs([]string{"--watch", "--offset", "0", "--limit", "2", "--interval", "1ms"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("第二次请求 500 应返回错误以退出 watch")
+	}
+	q := <-firstQuery
+	if !strings.Contains(q, "limit=2") || !strings.Contains(q, "offset=0") {
+		t.Fatalf("--watch 首请求应透传 limit=2&offset=0, got query=%q", q)
+	}
+}
+
+// TestCloudListCmd_WatchIntervalFallbackWhenDefault 确认未显式设置 --interval 时不报错（默认 5s）；
+// 只用非法 interval 显式设置才拒。此用例只校验 --watch 到达 watch 路径前不因默认值报错：
+// 直接用小间隔验证请求发出即可。
+func TestCloudListCmd_WatchDefaultIntervalAccepted(t *testing.T) {
+	t.Parallel()
+	hit := make(chan struct{}, 1)
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hit <- struct{}{}:
+		default:
+		}
+		http.Error(w, "stop", http.StatusInternalServerError)
+	}))
+	defer mock.Close()
+	factory := clientfactory.NewMock(client.NewFileClient(mock.URL), nil)
+	cmd := NewCmdCloudList(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	cmd.SetArgs([]string{"--watch"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("500 应返回错误")
+	}
+	select {
+	case <-hit:
+	default:
+		t.Fatal("--watch 默认 interval 应发起请求（不得被误判非法）")
+	}
+}
