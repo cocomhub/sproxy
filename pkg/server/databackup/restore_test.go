@@ -579,3 +579,22 @@ func TestBuildRestorePlan_RejectsInconsistentCoveredOriginalPath(t *testing.T) {
 		t.Fatalf("original_path 与 relative_path 不一致应拒绝，got %v", err)
 	}
 }
+
+func TestReadRestoreJournal_RejectsDuplicateRootID(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	j := &RestoreJournal{
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Targets: []JournalTarget{
+			{RootID: "storage", Target: filepath.Join(base, "a", "data"), Staging: filepath.Join(base, "a", ".sproxy-restore-x"), State: JournalStateStaged},
+			{RootID: "storage", Target: filepath.Join(base, "b", "data"), Staging: filepath.Join(base, "b", ".sproxy-restore-x"), State: JournalStateStaged},
+		},
+	}
+	path := filepath.Join(base, "j.json")
+	if err := writeRestoreJournal(path, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRestoreJournal(path); err == nil || !strings.Contains(err.Error(), "重复 root_id") {
+		t.Fatalf("重复 root_id 应拒绝，got %v", err)
+	}
+}

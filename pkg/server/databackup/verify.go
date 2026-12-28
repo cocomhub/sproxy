@@ -131,6 +131,9 @@ func (v *archiveVerifier) readHeader(hdr *tar.Header) error {
 	if v.header != nil {
 		return errors.New("databackup: 重复 header.json")
 	}
+	if hdr.Typeflag != tar.TypeReg {
+		return errors.New("databackup: header.json 必须为普通文件")
+	}
 	data, err := readLimitedPayload(v.tr, hdr.Size, "header.json")
 	if err != nil {
 		return err
@@ -149,6 +152,9 @@ func (v *archiveVerifier) readHeader(hdr *tar.Header) error {
 func (v *archiveVerifier) readManifest(hdr *tar.Header) error {
 	if v.manifest != nil {
 		return errors.New("databackup: 重复 manifest.json")
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return errors.New("databackup: manifest.json 必须为普通文件")
 	}
 	data, err := readLimitedPayload(v.tr, hdr.Size, "manifest.json")
 	if err != nil {

@@ -102,6 +102,7 @@ func appendJournalTarget(j *RestoreJournal, r RestoreRoot, suffix string) error 
 	jt := JournalTarget{RootID: r.RootID, Target: r.Target, Staging: staging, State: JournalStateStaged}
 	exists, err := pathExistsDir(r.Target)
 	if err != nil {
+		_ = os.RemoveAll(staging)
 		return fmt.Errorf("databackup: 检查目标 %q 失败: %w", r.Target, err)
 	}
 	if exists {

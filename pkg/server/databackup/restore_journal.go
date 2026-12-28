@@ -92,10 +92,15 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 	if j.Format != RestoreJournalFormat {
 		return nil, fmt.Errorf("databackup: 不支持的 restore journal 格式 %q", j.Format)
 	}
+	seenRoots := make(map[string]struct{}, len(j.Targets))
 	for i := range j.Targets {
 		if err := validateJournalTargetPaths(&j.Targets[i]); err != nil {
 			return nil, err
 		}
+		if _, dup := seenRoots[j.Targets[i].RootID]; dup {
+			return nil, fmt.Errorf("databackup: restore journal 重复 root_id %q", j.Targets[i].RootID)
+		}
+		seenRoots[j.Targets[i].RootID] = struct{}{}
 	}
 	if j.Config != nil {
 		if err := validateJournalConfigPaths(j.Config); err != nil {
