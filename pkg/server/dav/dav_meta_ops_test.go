@@ -640,6 +640,8 @@ func TestDavMetaFS_MoveCopyLink(t *testing.T) {
 		call func(d *davMetaFS, from, to string) error
 		// newFS 返回带该能力的底层 FS；nil = 默认 LocalFS。
 		newFS func(base *syncpkg.LocalFS) syncpkg.FS
+		// keepSourceMeta：Copy/Link 保留源对象 ⇒ 源 sidecar 也必须保留（只有 Move 才迁走）。
+		keepSourceMeta bool
 	}
 	cases := []opCase{
 		{
@@ -648,14 +650,16 @@ func TestDavMetaFS_MoveCopyLink(t *testing.T) {
 			newFS: func(base *syncpkg.LocalFS) syncpkg.FS { return base },
 		},
 		{
-			name:  "Copy",
-			call:  func(d *davMetaFS, from, to string) error { return d.Copy(ctx, from, to) },
-			newFS: func(base *syncpkg.LocalFS) syncpkg.FS { return base },
+			name:           "Copy",
+			call:           func(d *davMetaFS, from, to string) error { return d.Copy(ctx, from, to) },
+			newFS:          func(base *syncpkg.LocalFS) syncpkg.FS { return base },
+			keepSourceMeta: true,
 		},
 		{
-			name:  "Link",
-			call:  func(d *davMetaFS, from, to string) error { return d.Link(ctx, from, to) },
-			newFS: func(base *syncpkg.LocalFS) syncpkg.FS { return &linkCopyFS{LocalFS: base} },
+			name:           "Link",
+			call:           func(d *davMetaFS, from, to string) error { return d.Link(ctx, from, to) },
+			newFS:          func(base *syncpkg.LocalFS) syncpkg.FS { return &linkCopyFS{LocalFS: base} },
+			keepSourceMeta: true,
 		},
 	}
 	for _, tc := range cases {
@@ -682,6 +686,13 @@ func TestDavMetaFS_MoveCopyLink(t *testing.T) {
 			}
 			if _, serr := root.Stat(meta.MetaPath("user/b.txt")); serr != nil {
 				t.Fatalf("目标应有 sidecar: %v", serr)
+			}
+			_, srcMetaErr := root.Stat(meta.MetaPath("user/a.txt"))
+			if tc.keepSourceMeta && srcMetaErr != nil {
+				t.Fatalf("%s 应保留源 sidecar（仅 Move 才迁走）: %v", tc.name, srcMetaErr)
+			}
+			if !tc.keepSourceMeta && srcMetaErr == nil {
+				t.Fatalf("%s 源 sidecar 应已迁走", tc.name)
 			}
 		})
 		t.Run(tc.name+"_内层失败", func(t *testing.T) {

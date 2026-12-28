@@ -171,9 +171,8 @@ func (d *davMetaFS) Rename(ctx context.Context, from, to string) error {
 	return nil
 }
 
-// relinkAfterMove 改名/移动/复制后重链 sidecar：先清目标旧 sidecar（释放其配额 + 防陈旧），
-// 再按新路径重建；目录级操作再整棵迁移子 sidecar 子树（M8：Move/Copy/Link 此前**未重链**
-// meta——被嵌入 FS 的方法直通，目标键无证据/源 sidecar 成孤儿）。
+// relinkAfterMove 改名/移动后重链 sidecar：先清目标旧 sidecar（释放其配额 + 防陈旧），
+// 再清源并重建目标；目录级操作再整棵迁移子 sidecar 子树（M8：Move 此前未重链 meta）。
 func (d *davMetaFS) relinkAfterMove(ctx context.Context, from, to string) {
 	d.removeMeta(to)
 	d.removeMeta(from)
@@ -181,6 +180,14 @@ func (d *davMetaFS) relinkAfterMove(ctx context.Context, from, to string) {
 	// 目录级 MOVE：子文件 sidecar 在 `meta/<from>/**` 子树，必须整棵迁移——否则新位置
 	// 逐分块校验静默失效（读侧退化为不校验）且旧子树成孤儿白占 meta 桶配额。
 	d.migrateMetaSubtree(from, to)
+}
+
+// relinkTargetAfterCopy 复制/硬链接后只重链**目标** sidecar：源对象仍保留 ⇒ 源 sidecar
+// 必须保留（此前 Copy/Link 误用 relinkAfterMove，removeMeta(from) 把源 sidecar 删掉并释放
+// 其配额，源文件读侧退化为不校验）。
+func (d *davMetaFS) relinkTargetAfterCopy(ctx context.Context, to string) {
+	d.removeMeta(to)
+	d.writeMeta(ctx, to)
 }
 
 // migrateMetaSubtree 目录级 MOVE 时整棵迁移 sidecar 子树：`meta/<from>/**` → `meta/<to>/**`。
@@ -276,7 +283,7 @@ func (d *davMetaFS) Copy(ctx context.Context, from, to string) error {
 	if err := syncpkg.CopyVia(ctx, d.FS, from, to); err != nil {
 		return err
 	}
-	d.relinkAfterMove(ctx, from, to)
+	d.relinkTargetAfterCopy(ctx, to)
 	return nil
 }
 
@@ -285,7 +292,7 @@ func (d *davMetaFS) Link(ctx context.Context, from, to string) error {
 	if err := syncpkg.LinkVia(ctx, d.FS, from, to); err != nil {
 		return err
 	}
-	d.relinkAfterMove(ctx, from, to)
+	d.relinkTargetAfterCopy(ctx, to)
 	return nil
 }
 
