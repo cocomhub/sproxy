@@ -558,14 +558,38 @@ func redactVolumeExtra(extra map[string]any) map[string]any {
 	if len(extra) == 0 {
 		return extra
 	}
-	out := make(map[string]any, len(extra))
-	for k, v := range extra {
+	return redactVolumeMap(extra)
+}
+
+// redactVolumeMap 递归脱敏 map（JSON extra 可含任意嵌套对象/数组；只滤顶层会把内层
+// password/token/secret 原样回显给浏览器）。不改写入参 map。
+func redactVolumeMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
 		if isSensitiveVolumeKey(k) {
 			continue
 		}
-		out[k] = v
+		out[k] = redactVolumeValue(v)
 	}
 	return out
+}
+
+func redactVolumeValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return redactVolumeMap(x)
+	case []any:
+		if x == nil {
+			return x
+		}
+		out := make([]any, len(x))
+		for i, it := range x {
+			out[i] = redactVolumeValue(it)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // isSensitiveVolumeKey 判定卷 Extra 键是否为凭据（含 key/secret/password/token 形态）。
