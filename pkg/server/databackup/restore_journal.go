@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -245,8 +246,62 @@ func removeDirIfSet(path, label string) error {
 	if path == "" {
 		return nil
 	}
+	if err := makeTreeWritable(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("databackup: 清理%s %q 前解除只读失败: %w", label, path, err)
+	}
 	if err := os.RemoveAll(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("databackup: 清理%s %q 失败: %w", label, path, err)
+	}
+	return nil
+}
+
+// makeTreeWritable 在删除只读目录树（恢复后可能保留 0555/0444）前先恢复 owner 写权限；
+// 使用 os.Root 做 containment，且不跟随符号链接，避免影响恢复目标之外的文件。
+func makeTreeWritable(rootPath string) error {
+	fi, err := os.Lstat(rootPath)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return nil
+	}
+	rt, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rt.Close() }()
+	if err := rt.Chmod(".", 0o700); err != nil {
+		return err
+	}
+	return makeRootTreeWritable(rt, ".")
+}
+
+func makeRootTreeWritable(rt *os.Root, dir string) error {
+	f, err := rt.Open(filepath.FromSlash(dir))
+	if err != nil {
+		return err
+	}
+	entries, rerr := f.ReadDir(-1)
+	_ = f.Close()
+	if rerr != nil {
+		return rerr
+	}
+	for _, e := range entries {
+		relFS := path.Join(dir, e.Name())
+		relOS := filepath.FromSlash(relFS)
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if e.IsDir() {
+			if err := rt.Chmod(relOS, 0o700); err != nil {
+				return err
+			}
+			if err := makeRootTreeWritable(rt, relFS); err != nil {
+				return err
+			}
+			continue
+		}
+		_ = rt.Chmod(relOS, 0o600)
 	}
 	return nil
 }

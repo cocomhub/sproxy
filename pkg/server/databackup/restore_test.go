@@ -175,18 +175,19 @@ func TestApplyRestore_ConfigInvalidRollsBackStaging(t *testing.T) {
 	archive := buildTestArchive(t, oldRoot, []byte("config_version: 99\nstorage_root: "+oldRoot+"\n"))
 	newRoot := filepath.Join(base, "new")
 	journal := filepath.Join(base, "j.json")
-	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+	_, applyErr := ApplyRestore(context.Background(), archive, RestoreOptions{
 		TargetMap:   map[string]string{"storage": newRoot},
 		ConfigOut:   filepath.Join(base, "out.yaml"),
 		JournalPath: journal,
-	}); err == nil {
+	})
+	if applyErr == nil {
 		t.Fatal("未来 config_version 应导致恢复失败")
 	}
 	if _, err := os.Stat(newRoot); !os.IsNotExist(err) {
 		t.Fatalf("失败恢复不得触碰目标: %v", err)
 	}
 	if _, err := os.Stat(journal); !os.IsNotExist(err) {
-		t.Fatalf("失败回滚后 journal 应清理: %v", err)
+		t.Fatalf("失败回滚后 journal 应清理（applyErr=%v）: %v", applyErr, err)
 	}
 }
 
@@ -1185,5 +1186,46 @@ func TestRollbackRestoreJournal_AfterPartialPromotion(t *testing.T) {
 		if _, err := os.Stat(tgt.Staging); !os.IsNotExist(err) {
 			t.Fatalf("staging %s should be cleaned after rollback: %v", tgt.Staging, err)
 		}
+	}
+}
+
+func TestRollbackRestoreJournal_RemovesReadOnlyPromotedTarget(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "data")
+	pre := filepath.Join(base, "data.pre-restore-x")
+	roDir := filepath.Join(target, "ro")
+	if err := os.MkdirAll(roDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roFile := filepath.Join(roDir, "a.txt")
+	if err := os.WriteFile(roFile, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pre, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pre, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roFile, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(roDir, 0o755)
+		_ = os.Chmod(roFile, 0o600)
+	})
+	tgt := &JournalTarget{
+		RootID: "storage", Target: target, Staging: filepath.Join(base, ".sproxy-restore-storage-x"),
+		PreRestore: pre, TargetExisted: true, State: JournalStatePromoted,
+	}
+	if err := rollbackJournalTarget(tgt); err != nil {
+		t.Fatalf("回滚应能清理只读新目标: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "old.txt")); err != nil || string(data) != "old" {
+		t.Fatalf("旧目标应恢复: %v %q", err, data)
 	}
 }
