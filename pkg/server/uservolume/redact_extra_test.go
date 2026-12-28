@@ -152,3 +152,38 @@ func TestIsSensitiveVolumeKey_TokenAndKeyVariants(t *testing.T) {
 		}
 	}
 }
+
+// TestRedactVolumeExtra_RecursiveNestedMaps 嵌套配置对象/数组中的凭据键同样必须剔除
+// （JSON extra 可含任意嵌套 map/slice；只过滤顶层 key 会把内层 password/token 回显给浏览器）。
+func TestRedactVolumeExtra_RecursiveNestedMaps(t *testing.T) {
+	t.Parallel()
+	in := map[string]any{
+		"root": "/data",
+		"client": map[string]any{
+			"username": "alice",
+			"password": "NESTED-PASSWORD-001",
+			"tokens":   []any{"TOKEN-001", map[string]any{"secret_key": "NESTED-SECRET-002", "name": "k"}},
+		},
+		"headers": []any{
+			map[string]any{"Authorization": "Bearer SECRET-003", "X-Trace": "ok"},
+		},
+	}
+	out := redactVolumeExtra(in)
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, leak := range []string{"NESTED-PASSWORD-001", "NESTED-SECRET-002", "SECRET-003"} {
+		if strings.Contains(string(b), leak) {
+			t.Fatalf("嵌套凭据值 %q 不得回显: %s", leak, b)
+		}
+	}
+	if !strings.Contains(string(b), "/data") || !strings.Contains(string(b), "alice") || !strings.Contains(string(b), "ok") {
+		t.Fatalf("非敏感配置必须保留: %s", b)
+	}
+	// 原 map 不得被就地修改。
+	client := in["client"].(map[string]any)
+	if client["password"] != "NESTED-PASSWORD-001" {
+		t.Fatal("不得就地修改入参嵌套 map")
+	}
+}
