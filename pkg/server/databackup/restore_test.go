@@ -897,3 +897,54 @@ func TestApplyRestore_MetaProfileKeepsMetaOnly(t *testing.T) {
 		t.Fatalf("secrets 未恢复: %v %q", err, data)
 	}
 }
+
+func TestApplyRestore_PreservesDirectoryMtime(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	sub := filepath.Join(oldRoot, "alice", "user", "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantSub := time.Unix(1700000000, 123456789)
+	wantUser := time.Unix(1699999000, 987654321)
+	if err := os.Chtimes(sub, wantSub, wantSub); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(oldRoot, "alice", "user"), wantUser, wantUser); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "new")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "new.yaml"),
+		JournalPath: filepath.Join(base, "j.json"),
+	}); err != nil {
+		t.Fatalf("ApplyRestore: %v", err)
+	}
+	gotSub, err := os.Stat(filepath.Join(newRoot, "alice", "user", "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absNanos(gotSub.ModTime().UnixNano()-wantSub.UnixNano()) > 1000 {
+		t.Fatalf("目录 mtime 未保持: got=%d want=%d", gotSub.ModTime().UnixNano(), wantSub.UnixNano())
+	}
+	gotUser, err := os.Stat(filepath.Join(newRoot, "alice", "user"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absNanos(gotUser.ModTime().UnixNano()-wantUser.UnixNano()) > 1000 {
+		t.Fatalf("父目录 mtime 未保持: got=%d want=%d", gotUser.ModTime().UnixNano(), wantUser.UnixNano())
+	}
+}
+
+func absNanos(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

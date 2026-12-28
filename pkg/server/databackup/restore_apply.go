@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -182,6 +183,9 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		return nil, err
 	}
 	report.VolumeRecordsRewritten = n
+	if derr := restoreStagingDirMetadata(journal, &plan.Manifest); derr != nil {
+		return nil, derr
+	}
 	cfgWarnings, serr := stageRestoreConfig(plan, journal, configRaw, opts)
 	if serr != nil {
 		return nil, serr
@@ -206,6 +210,56 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 
 // syncRestoreStaging 在切换前对 staging 目录树与配置 staging 父目录做目录 fsync（Unix），
 // 配合逐文件 Sync 保证 rename 前目录项已持久化；Windows 目录 fsync 不支持（数据文件已 Sync）。
+// restoreStagingDirMetadata 在所有子文件/记录改写完成后回填目录 mtime（按路径深度倒序），
+// 避免后续建文件/改写记录把提取阶段的目录 mtime 覆盖为当前时间。
+func restoreStagingDirMetadata(journal *RestoreJournal, manifest *Manifest) error {
+	if journal == nil || manifest == nil {
+		return nil
+	}
+	stagingByRoot := make(map[string]string, len(journal.Targets))
+	for _, t := range journal.Targets {
+		stagingByRoot[t.RootID] = t.Staging
+	}
+	dirsByRoot := map[string][]Entry{}
+	for _, e := range manifest.Entries {
+		if e.Type == "dir" {
+			dirsByRoot[e.Root] = append(dirsByRoot[e.Root], e)
+		}
+	}
+	for rootID, entries := range dirsByRoot {
+		staging := stagingByRoot[rootID]
+		if staging == "" {
+			continue
+		}
+		if err := applyStagingDirMtimes(staging, entries); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyStagingDirMtimes(staging string, entries []Entry) error {
+	sorted := append([]Entry(nil), entries...)
+	sort.Slice(sorted, func(i, j int) bool {
+		return strings.Count(sorted[i].Path, "/") > strings.Count(sorted[j].Path, "/")
+	})
+	root, err := os.OpenRoot(staging)
+	if err != nil {
+		return fmt.Errorf("databackup: 打开 staging root 回填目录时间失败: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, e := range sorted {
+		if e.MtimeNS == 0 {
+			continue
+		}
+		t := time.Unix(0, e.MtimeNS)
+		if cerr := root.Chtimes(filepath.FromSlash(e.Path), t, t); cerr != nil {
+			return fmt.Errorf("databackup: 回填目录 mtime %s 失败: %w", e.Path, cerr)
+		}
+	}
+	return nil
+}
+
 func syncRestoreStaging(journal *RestoreJournal) error {
 	if journal == nil {
 		return nil
