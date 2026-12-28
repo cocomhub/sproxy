@@ -1040,7 +1040,8 @@ type TaskParams struct {
 	// 非空时：下载完成、转存之前必须校验一致，否则任务失败并归类 content_mismatch
 	// （→ 事项中心按"换源"策略重试）。空 = 不额外校验（沿用既有完整性管道）。
 	ExpectedChecksum string
-	// FallbackSources 是**备选源**（同内容的多条 URL，如备用分享/镜像）。
+	// FallbackSources 是源列表输入：CreateTask 统一归一为完整源列表（主源 index 0 +
+	// 去重追加的备选源，同内容的多条 URL，如备用分享/镜像；HTTP 入口传追加备选即可）。
 	// 主源失败且归类为源类问题（unreachable/throttled）或内容不一致时，自动切到下一条重试。
 	FallbackSources []string
 }

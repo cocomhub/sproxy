@@ -165,6 +165,25 @@ func ValidateCloudDownloadURL(rawURL, rawFilename string, allowPrivate bool) (st
 	return parsed.String(), fn, nil
 }
 
+// validateFallbackURLs 用与主 URL 相同的校验/清洗规则处理 fallback_urls。
+// 安全：备选源在主源失败时会被自动切换下载，若不在此校验即成为 SSRF/非法 scheme 绕过路径
+// （旧实现直接透传 raw fallback_urls）。返回规范化后的备选列表（不含主源，主源由
+// manager 的 normalizeTaskSourceList 统一 prepend）。
+func validateFallbackURLs(raw []string, allowPrivate bool) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(raw))
+	for i, u := range raw {
+		cleaned, _, err := ValidateCloudDownloadURL(u, "", allowPrivate)
+		if err != nil {
+			return nil, fmt.Errorf("fallback_urls[%d] 不合法: %w", i, err)
+		}
+		out = append(out, cleaned)
+	}
+	return out, nil
+}
+
 // TransferACLRejection 校验转存目标卷对 owner 的 ACL（H2/R1：防跨租户覆写）。
 // transfer 为 nil 或卷放行 → 返回 ""；卷未装配/ACL 拒绝 → 返回错误文案（调用方 403）。
 //
@@ -246,6 +265,11 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 	}
 	// target_file 非空 → 叠加 spx_target 到 URL（下载器按名选分享内文件）。
 	// 同分享不同 target ⇒ URL 不同 ⇒ 云端任务去重（findByURL 语义一致）不会误吸收。
+	fallbackURLs, ferr := validateFallbackURLs(req.FallbackURLs, s.deps.Tasks.AllowPrivate())
+	if ferr != nil {
+		s.writeError(w, http.StatusBadRequest, ferr.Error())
+		return
+	}
 	if strings.TrimSpace(req.TargetFile) != "" {
 		cleanedURL = withShareTarget(cleanedURL, strings.TrimSpace(req.TargetFile))
 	}
@@ -260,7 +284,7 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 	// 创建任务并启动下载。提交时文件大小未知（-1），SubmitAndStart 的同步条件
 	// （totalSize > 0 且 < syncThreshold）不满足，因此恒异步执行：客户端断连后
 	// 服务端继续异步下载，不阻塞 handler。
-	task, err := s.deps.Tasks.SubmitAndStart("url", cleanedURL, cleanedFilename, -1, r.Context(), owner, cloud.TaskParams{Transfer: req.Transfer, DownloadLocal: req.DownloadLocal, Save: SaveOrDefault(req.Save), IntegrityMustPass: req.IntegrityMustPass, MetaExtra: req.MetaExtra, ExpectedChecksum: req.ExpectedChecksum, FallbackSources: req.FallbackURLs})
+	task, err := s.deps.Tasks.SubmitAndStart("url", cleanedURL, cleanedFilename, -1, r.Context(), owner, cloud.TaskParams{Transfer: req.Transfer, DownloadLocal: req.DownloadLocal, Save: SaveOrDefault(req.Save), IntegrityMustPass: req.IntegrityMustPass, MetaExtra: req.MetaExtra, ExpectedChecksum: req.ExpectedChecksum, FallbackSources: fallbackURLs})
 	if err != nil {
 		// 存储不足（全局账本或租户 Scope）映射 507，其余视为 400（URL 等输入问题已提前拦截）
 		if IsStorageFull(err) {
@@ -321,6 +345,11 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 		return
 	}
 
+	fallbackURLs, ferr := validateFallbackURLs(req.FallbackURLs, s.deps.Tasks.AllowPrivate())
+	if ferr != nil {
+		s.writeError(w, http.StatusBadRequest, ferr.Error())
+		return
+	}
 	// 批量转存目标卷 ACL 统一校验（R1：此前 batch 路径漏检，CLI 链式主路径可跨租户转存）。
 	if errMsg := s.checkTransferACL(owner, req.Transfer); errMsg != "" {
 		s.writeError(w, http.StatusForbidden, errMsg)
@@ -343,7 +372,7 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 
 		// 批量始终异步：nil context。transfer/save/download_local 批量统一 apply；
 		// 真空洞（不下载+无 transfer+save=false）由 CreateTask fail-closed 拒绝。
-		task, taskErr := s.deps.Tasks.SubmitAndStart("url", cleanedURL, cleanedFilename, -1, nil, owner, cloud.TaskParams{Transfer: req.Transfer, DownloadLocal: req.DownloadLocal, Save: SaveOrDefault(req.Save), IntegrityMustPass: req.IntegrityMustPass, MetaExtra: req.MetaExtra, ExpectedChecksum: req.ExpectedChecksum, FallbackSources: req.FallbackURLs})
+		task, taskErr := s.deps.Tasks.SubmitAndStart("url", cleanedURL, cleanedFilename, -1, nil, owner, cloud.TaskParams{Transfer: req.Transfer, DownloadLocal: req.DownloadLocal, Save: SaveOrDefault(req.Save), IntegrityMustPass: req.IntegrityMustPass, MetaExtra: req.MetaExtra, ExpectedChecksum: req.ExpectedChecksum, FallbackSources: fallbackURLs})
 		if taskErr != nil {
 			results = append(results, BatchTaskResult{
 				URL:      cleanedURL,

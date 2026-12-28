@@ -64,7 +64,7 @@ func TestCreateBatchDownload_PassesExpectedChecksum(t *testing.T) {
 	t.Parallel()
 	tasks := &stubTasks{maxBatch: 10, submitResult: &cloud.CloudTask{ID: "t1", Status: "pending"}, tasks: map[string]*cloud.CloudTask{}}
 	svc := &Service{deps: Deps{Tasks: tasks, Audit: &stubAudit{}}}
-	body := `{"urls":[{"url":"https://example.com/a.mp4"}],"expected_checksum":"abc","fallback_urls":["https://b/x.mp4"]}`
+	body := `{"urls":[{"url":"https://example.com/a.mp4"}],"expected_checksum":"abc","fallback_urls":["https://example.com/b.mp4"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/cloud/download/batch", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	svc.CreateBatchDownload(rec, req, "o")
