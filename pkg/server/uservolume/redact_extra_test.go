@@ -130,3 +130,25 @@ func TestIsSensitiveVolumeKey_SecretUrlStillRejectsSecretValues(t *testing.T) {
 		}
 	}
 }
+
+// TestIsSensitiveVolumeKey_TokenAndKeyVariants 锁定「token/api_key/private_key/passwd 形态的
+// 键名变体」也必须脱敏：精确清单只认单词 token/api_key，refresh_token / x_auth_token / api-key
+// 等实际凭据键名此前不在子串判据内 ⇒ 列表接口会原样回显凭据值。
+func TestIsSensitiveVolumeKey_TokenAndKeyVariants(t *testing.T) {
+	t.Parallel()
+	for _, k := range []string{
+		"refresh_token", "auth_token", "x_auth_token", "session-token",
+		"api_key", "API-KEY", "apikey", "private_key", "ssh_private_key",
+		"passwd", "db_passwd", "credential", "user_credentials", "authorization",
+	} {
+		if !isSensitiveVolumeKey(k) {
+			t.Fatalf("凭据形态键 %q 必须判为敏感（不得原样回显）", k)
+		}
+	}
+	for _, k := range []string{"root", "local_root", "binary_path", "capacity", "erasure",
+		"upload_core", "chunk_size", "secret_url", "username", "url"} {
+		if isSensitiveVolumeKey(k) {
+			t.Fatalf("配置键 %q 不得判为敏感（否则表单回填不出参数）", k)
+		}
+	}
+}
