@@ -444,3 +444,43 @@ func TestTaskNotFound_JudgedBySentinel_NotByText(t *testing.T) {
 		}
 	}
 }
+
+// TestCreateTaskEndpoints_RejectUnsafeFallbackURL 锁定 fallback_urls 必须与主 URL 走同一
+// SSRF/格式校验（旧实现直接透传：主源失败轮换到私网地址即可绕过创建时的 ValidateURLHost）。
+func TestCreateTaskEndpoints_RejectUnsafeFallbackURL(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{
+			"single",
+			"/api/cloud/download",
+			`{"url":"https://example.com/a.mp4","fallback_urls":["http://127.0.0.1/secret.mp4"]}`,
+		},
+		{
+			"batch",
+			"/api/cloud/download/batch",
+			`{"urls":[{"url":"https://example.com/a.mp4"}],"fallback_urls":["file:///etc/passwd"]}`,
+		},
+	}
+	for _, tc := range cases {
+		tasks := &stubTasks{maxBatch: 10, submitResult: &cloud.CloudTask{ID: "t1", Status: "pending"},
+			tasks: map[string]*cloud.CloudTask{"t1": {ID: "t1", Status: "pending"}}}
+		svc := &Service{deps: Deps{Tasks: tasks, Audit: &stubAudit{}}}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		if tc.name == "single" {
+			svc.CreateDownload(rec, req, "o")
+		} else {
+			svc.CreateBatchDownload(rec, req, "o")
+		}
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: 非法 fallback URL 应 400, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		if len(tasks.submittedParams) != 0 {
+			t.Fatalf("%s: 校验失败不得提交任务, got %d", tc.name, len(tasks.submittedParams))
+		}
+	}
+}

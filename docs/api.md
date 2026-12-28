@@ -1271,7 +1271,7 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 | 字段 | 说明 |
 |---|---|
 | `expected_checksum` | 期望产物 checksum；非空时**下载完成、转存前**必须一致，否则任务失败并归类 `content_mismatch`（事项中心按"换源"重试） |
-| `fallback_urls[]` | 备选源（同内容多条 URL）；主源失败且归类为 `source_unreachable`/`throttled`/`content_mismatch` 时**自动切下一条**重试 |
+| `fallback_urls[]` | 备选源（同内容多条 URL）；主源失败且归类为 `source_unreachable`/`throttled`/`content_mismatch` 时**自动切下一条**重试。每项与主源走同一 SSRF/清洗校验（不合法 ⇒ 400，不提交任何任务）；服务端保存完整源列表（`fallback_sources` 主源固定 index 0、备选按序去重追加，`source_index` 为当前源游标） |
 | `transfer.overwrite` | 允许**覆盖已存在的转存目标**（默认 false = 目标唯一语义）。修复受损文件时必需，否则会因「已存在且幂等」失败（归类 `target_conflict`，需人工） |
 
 CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-overwrite`。
@@ -1335,7 +1335,7 @@ CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-o
 | --- | --- | --- |
 | `retry_download` | **退回下载阶段续传**：保留 `.partial` / hybrid manifest，从断点继续（不重下已完成块） | 状态 failed/cancelled（或 completed+damaged） |
 | `retry_transfer` | **仅重做转存**：产物已完整，跳过下载只重跑转存 | `download_done=true` 且配置了 `transfer` |
-| `rotate_source` | **换源重下**：切到下一个 `fallback_urls` 并重新下载 | 至少 2 个备选源 |
+| `rotate_source` | **换源重下**：切到下一个 `fallback_urls` 并重新下载 | 完整源列表至少 2 个来源（即至少 1 个备选源） |
 | `retry_transfer_overwrite` | **覆盖转存**：目标已存在时覆盖写入（显式 opt-in） | `download_done=true` + 有转存目标（建议仅 `target_conflict` 时用） |
 | `retry_from_url` | **换链接重试**：body 带 `url`（走与创建相同的 SSRF/清洗校验），采用新源并保留断点 | 状态 failed/cancelled |
 | `discard_partial` | **清残留重下**：删除产物与断点，从零开始 | 状态 failed/cancelled |

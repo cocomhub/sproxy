@@ -536,3 +536,48 @@ func TestResumeRollback_RestoresArtifactState(t *testing.T) {
 			got.Status, got.DownloadDone, got.DownloadedSize, got.DownloadedChecksum, len(got.Chunks), got.IntegrityStatus)
 	}
 }
+
+// TestCreateTask_FallbackSourcesIncludePrimary 锁定 HTTP/CLI 入口的「仅备选」输入会被归一为
+// 完整源列表：主源固定在 index 0、备选按序去重追加。旧实现直接存 params.FallbackSources，
+// 只给一个备选时 len=1 ⇒ rotateSourceLocked(SourceIndex=0→next=1>=len) 恒失败，自动换源失效；
+// 给两个备选时 next=1 会跳到第二个备选、永久跳过第一个。
+func TestCreateTask_FallbackSourcesIncludePrimary(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	sm := capacity.NewStorageManager(filepath.Join(root, "cap"), 16<<20, nil, testLogger())
+	mgr, _ := newCloudTestManager(t, root, sm, actionsTestConfig())
+	const u1, u2 = "https://example.com/s/EXAMPLE-FB-1", "https://example.com/s/EXAMPLE-FB-2"
+	task, err := mgr.CreateTask("url", u1, "c.mp4", 1024, "",
+		TaskParams{Save: true, FallbackSources: []string{u2}})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if len(task.FallbackSources) != 2 || task.FallbackSources[0] != u1 || task.FallbackSources[1] != u2 {
+		t.Fatalf("FallbackSources 应为完整源列表[主源,备选], got %v", task.FallbackSources)
+	}
+	task.noteFailure("x", 0, "")
+	task.Diagnostics.LastErrorClass = ErrClassSourceUnreachable
+	if !task.rotateSourceLocked() {
+		t.Fatal("有一个备选源时自动换源应成功（旧实现 len=1 恒失败）")
+	}
+	if task.URL != u2 || task.SourceIndex != 1 {
+		t.Fatalf("换源后 url=%s idx=%d, want %s idx=1", task.URL, task.SourceIndex, u2)
+	}
+}
+
+// TestCreateTask_FallbackSourcesDedupePrimary 归一不得重复主源（内部调用方传全量列表时保持原样）。
+func TestCreateTask_FallbackSourcesDedupePrimary(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	sm := capacity.NewStorageManager(filepath.Join(root, "cap"), 16<<20, nil, testLogger())
+	mgr, _ := newCloudTestManager(t, root, sm, actionsTestConfig())
+	const u1, u2 = "https://example.com/s/EXAMPLE-FB-3", "https://example.com/s/EXAMPLE-FB-4"
+	task, err := mgr.CreateTask("url", u1, "d.mp4", 1024, "",
+		TaskParams{Save: true, FallbackSources: []string{u1, u2}})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if len(task.FallbackSources) != 2 || task.FallbackSources[0] != u1 || task.FallbackSources[1] != u2 {
+		t.Fatalf("全量列表输入应去重保持 [u1,u2], got %v", task.FallbackSources)
+	}
+}

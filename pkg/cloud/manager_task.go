@@ -122,7 +122,7 @@ func (m *CloudDownloadManager) CreateTask(method, url, filename string, totalSiz
 		IntegrityMustPass: params.IntegrityMustPass,
 		MetaExtra:         cloneMetaExtra(params.MetaExtra), // 转存产物自定义 meta（深拷贝防任务间共享 map 竞态）
 		ExpectedChecksum:  params.ExpectedChecksum,
-		FallbackSources:   append([]string(nil), params.FallbackSources...),
+		FallbackSources:   normalizeTaskSourceList(url, params.FallbackSources),
 		CreatedAt:         time.Now(),
 		UpdatedAt:         time.Now(),
 		ExpiresAt:         time.Now().Add(m.config.TaskTTL),

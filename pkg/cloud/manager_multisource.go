@@ -49,6 +49,34 @@ func (m *CloudDownloadManager) verifyExpectedChecksum(task *CloudTask, result *d
 	return fmt.Errorf("内容校验失败：期望 checksum %s，实际 %s（将按 content_mismatch 换源重试）", want, got)
 }
 
+// normalizeTaskSourceList 把「主源 + 备选」归一为**完整源列表**（主源固定 index 0，
+// 其余按输入顺序去重追加）。约定：FallbackSources 与 SourceIndex 配套（index 指向当前源）。
+// 内部调用方常传含主源的全量列表，HTTP/CLI 入口只传追加的 fallback_urls —— 两种输入都
+// 归一为全量，避免只传一个备选时 len=1 使 rotateSourceLocked 恒失败、或传两个备选时
+// next=1 跳过第一个备选。
+func normalizeTaskSourceList(primary string, extra []string) []string {
+	out := make([]string, 0, len(extra)+1)
+	seen := make(map[string]struct{}, len(extra)+1)
+	add := func(u string) {
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	add(primary)
+	for _, u := range extra {
+		add(u)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // rotateSourceLocked 在重试前轮换来源（调用方持 m.mu）。
 //
 // 触发条件（设计 §3.4）：上一次失败归类属于**源类问题**（unreachable/throttled）或内容不一致，
