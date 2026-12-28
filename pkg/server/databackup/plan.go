@@ -41,6 +41,11 @@ func BuildPlanWithOptions(cfg *config.Config, profile Profile, opts PlanOptions)
 	if err != nil {
 		return nil, err
 	}
+	if profile == ProfileFull {
+		dyn, warnings := discoverDynamicLocalVolumeRoots(cfg)
+		candidates = append(candidates, dyn...)
+		plan.Warnings = append(plan.Warnings, warnings...)
+	}
 	plan.Roots = buildRootGraph(candidates)
 	plan.Excluded = append(plan.Excluded, planExcludedRules(profile)...)
 	plan.ExternalDependencies = discoverExternalDependencies(cfg)
@@ -581,4 +586,80 @@ func scanAwaitingEntries(dec *json.Decoder, summary *CachePendingSummary) error 
 		return fmt.Errorf("awaiting entries 数组未正常结束: %w", err)
 	}
 	return nil
+}
+
+// localUserVolumeRecord 是用户卷 store 记录的最小解析视图（仅识别管理员本地用户卷的外部 root）。
+type localUserVolumeRecord struct {
+	Type string `json:"type"`
+	Root string `json:"root"`
+}
+
+// discoverDynamicLocalVolumeRoots 扫描 <storage_root>/<owner>/meta/volume/*.json 中
+// type=local 的用户卷 root，将位于 storage_root 之外的本地卷根纳入物理 root 图；
+// 位于 storage_root 内的根由 storage root 覆盖，不重复打包。
+func discoverDynamicLocalVolumeRoots(cfg *config.Config) ([]RootSpec, []string) {
+	storageRoot := canonicalRootPath(cfg.StorageRoot)
+	if storageRoot == "" {
+		return nil, nil
+	}
+	owners, err := os.ReadDir(storageRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, []string{fmt.Sprintf("扫描动态本地用户卷失败（%s）: %v", storageRoot, err)}
+	}
+	var out []RootSpec
+	var warnings []string
+	for _, oe := range owners {
+		if !oe.IsDir() || strings.HasPrefix(oe.Name(), ".") || oe.Name() == "__local_volumes" {
+			continue
+		}
+		roots, warns := discoverOwnerLocalVolumeRoots(storageRoot, oe.Name())
+		out = append(out, roots...)
+		warnings = append(warnings, warns...)
+	}
+	return out, warnings
+}
+
+func discoverOwnerLocalVolumeRoots(storageRoot, owner string) ([]RootSpec, []string) {
+	volDir := filepath.Join(storageRoot, owner, "meta", "volume")
+	entries, err := os.ReadDir(volDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, []string{fmt.Sprintf("扫描用户卷元数据目录失败（%s）: %v", volDir, err)}
+	}
+	var out []RootSpec
+	var warnings []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		rec, warns := loadLocalUserVolumeRecord(filepath.Join(volDir, e.Name()))
+		warnings = append(warnings, warns...)
+		if rec == nil || strings.TrimSpace(rec.Type) != volume.TypeLocal || strings.TrimSpace(rec.Root) == "" {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".json")
+		out = append(out, RootSpec{
+			ID:           "user:" + owner + ":" + name,
+			Kind:         RootVolume,
+			OriginalPath: canonicalRootPath(rec.Root),
+		})
+	}
+	return out, warnings
+}
+
+func loadLocalUserVolumeRecord(recPath string) (*localUserVolumeRecord, []string) {
+	raw, err := os.ReadFile(recPath)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("读取用户卷元数据失败（%s）: %v", recPath, err)}
+	}
+	var rec localUserVolumeRecord
+	if jerr := json.Unmarshal(raw, &rec); jerr != nil {
+		return nil, []string{fmt.Sprintf("解析用户卷元数据失败（%s）: %v", recPath, jerr)}
+	}
+	return &rec, nil
 }

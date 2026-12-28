@@ -1322,3 +1322,88 @@ func TestRewriteRestoreConfig_LogPathAvoidsTargetRoot(t *testing.T) {
 		t.Fatalf("应告警日志重定位: %v", warnings)
 	}
 }
+
+func TestBuildPlanAndRestore_DynamicLocalUserVolumeRootOutsideStorage(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	storage := filepath.Join(base, "storage")
+	extRoot := filepath.Join(base, "external-local-vol")
+	if err := os.MkdirAll(filepath.Join(storage, "alice", "meta", "volume"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(extRoot, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extRoot, "sub", "data.txt"), []byte("dynamic-local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, merr := json.Marshal(map[string]any{
+		"name": "localv", "type": "local", "owner": "alice",
+		"root": extRoot,
+	})
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if werr := os.WriteFile(filepath.Join(storage, "alice", "meta", "volume", "localv.json"), rec, 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	cfg := &config.Config{StorageRoot: storage, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantID = "user:alice:localv"
+	found := false
+	for _, r := range plan.Roots {
+		if r.ID == wantID {
+			found = true
+			if r.CoveredBy != "" || r.Kind != RootVolume {
+				t.Fatalf("外部动态本地卷应为独立物理 root: %+v", r)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("plan 未发现动态本地用户卷 root %s: %+v", wantID, plan.Roots)
+	}
+	archive := filepath.Join(base, "src.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + storage + "\nconfig_version: 1\n")
+	if _, cErr := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData,
+		CreatedAt: time.Unix(1700000000, 0),
+	}, f); cErr != nil {
+		_ = f.Close()
+		t.Fatalf("Create: %v", cErr)
+	}
+	if clErr := f.Close(); clErr != nil {
+		t.Fatal(clErr)
+	}
+	newStorage := filepath.Join(base, "new-storage")
+	newExt := filepath.Join(base, "new-external-local-vol")
+	if _, aErr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newStorage, wantID: newExt},
+		ConfigOut:   filepath.Join(base, "out.yaml"),
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); aErr != nil {
+		t.Fatalf("ApplyRestore: %v", aErr)
+	}
+	if data, dErr := os.ReadFile(filepath.Join(newExt, "sub", "data.txt")); dErr != nil || string(data) != "dynamic-local" {
+		t.Fatalf("外部动态本地卷内容未恢复: %v %q", dErr, data)
+	}
+	rawRec, rErr := os.ReadFile(filepath.Join(newStorage, "alice", "meta", "volume", "localv.json"))
+	if rErr != nil {
+		t.Fatal(rErr)
+	}
+	var recOut struct {
+		Root string `json:"root"`
+	}
+	if err := json.Unmarshal(rawRec, &recOut); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(recOut.Root) != filepath.Clean(newExt) {
+		t.Fatalf("用户卷记录的 root 未随映射改写: got %q want %q", recOut.Root, newExt)
+	}
+}
