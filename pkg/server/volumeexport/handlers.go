@@ -403,9 +403,11 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 	res.Errors = append(res.Errors, scanErrs...)
 
 	// 解析 manifest（缺失 = 无清单，仍可恢复内容；有清单则校验）。
+	// 清单**存在但无法解析** ⇒ fail-closed 拒绝整批导入：不得降级成「无清单」跳过完整性校验。
 	manifest, haveManifest, merr := parseImportManifest(manifestRaw)
 	if merr != nil {
-		res.Errors = append(res.Errors, merr.Error())
+		s.rejectMalformedManifest(w, r, explicitVol, overwrite, &res, pending, merr)
+		return
 	}
 	manifestCS, manifestSize := manifestIndex(manifest)
 	manifestMT := manifestMTimeIndex(manifest)
@@ -432,6 +434,30 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 	s.audit(r.Context(), Record{
 		Action: "volume_import", ObjectType: "volume", Object: importVol,
 		Result: ResultSuccess, Detail: fmt.Sprintf("imported=%d skipped=%d failed=%d overwrite=%v", res.Imported, res.Skipped, res.Failed, overwrite),
+	})
+	sendJSON(w, res, http.StatusOK)
+}
+
+// rejectMalformedManifest 在导入请求携带的 manifest.json 无法解析时 fail-closed：
+// 不写任何文件，逐条记失败并审计（result=error），避免把「有清单」静默降级为「无清单」。
+func (s *Service) rejectMalformedManifest(w http.ResponseWriter, r *http.Request, explicitVol string,
+	overwrite bool, res *ImportResult, pending []importPendingEntry, merr error) {
+	res.Success = false
+	res.Message = "导入失败：manifest 解析失败"
+	res.Failed += 1 + len(pending)
+	res.Errors = append(res.Errors, merr.Error())
+	for _, p := range pending {
+		res.Errors = append(res.Errors, fmt.Sprintf("%s: 拒绝导入（manifest 无法解析）", p.name))
+	}
+	importVol := explicitVol
+	if importVol == "" {
+		importVol = "(default)"
+	}
+	s.audit(r.Context(), Record{
+		Action: "volume_import", ObjectType: "volume", Object: importVol,
+		Result: ResultError,
+		Detail: fmt.Sprintf("imported=0 skipped=%d failed=%d overwrite=%v manifest=parse_failed",
+			res.Skipped, res.Failed, overwrite),
 	})
 	sendJSON(w, res, http.StatusOK)
 }
