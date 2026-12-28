@@ -158,9 +158,38 @@ func rewriteRestoreLoggingFile(root *yaml.Node, plan *RestorePlan, warnings *[]s
 	if !filepath.IsAbs(oldPath) || plan.ConfigOut == "" {
 		return
 	}
-	newPath := filepath.Join(filepath.Dir(plan.ConfigOut), "logs", filepath.Base(oldPath))
+	newPath := relocatedLogPath(plan, oldPath)
 	*warnings = append(*warnings, fmt.Sprintf("logging.file %q 不在恢复映射内，已重定位为 %q", oldPath, newPath))
 	fileNode.Value = newPath
+}
+
+func relocatedLogPath(plan *RestorePlan, oldPath string) string {
+	baseDir := filepath.Dir(plan.ConfigOut)
+	baseName := filepath.Base(oldPath)
+	for i := 0; i < 1000; i++ {
+		sub := "logs"
+		if i > 0 {
+			sub = fmt.Sprintf("logs-%d", i)
+		}
+		cand := filepath.Join(baseDir, sub, baseName)
+		if !pathInAnyRestoreTarget(plan, cand) {
+			return cand
+		}
+	}
+	return filepath.Join(filepath.Dir(plan.ConfigOut), "logs", baseName)
+}
+
+func pathInAnyRestoreTarget(plan *RestorePlan, candidate string) bool {
+	cand := canonicalRootPath(candidate)
+	for _, r := range plan.Roots {
+		if r.Target == "" {
+			continue
+		}
+		if _, ok := pathWithin(cand, r.Target); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func mapConfigPath(v string, plan *RestorePlan) (string, bool) {

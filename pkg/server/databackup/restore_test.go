@@ -1298,3 +1298,27 @@ func TestApplyRestore_CanceledContextRollsBack(t *testing.T) {
 		t.Fatalf("取消回滚后 staging 应清理: %v", list)
 	}
 }
+
+func TestRewriteRestoreConfig_LogPathAvoidsTargetRoot(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	targetLogs := filepath.Join(base, "logs")
+	plan := &RestorePlan{
+		ConfigOut: filepath.Join(base, "sproxy.yaml"),
+		Roots: []RestoreRoot{
+			{RootID: "storage", Target: targetLogs},
+		},
+	}
+	raw := []byte("storage_root: " + filepath.Join(base, "old") + "\nlogging:\n  file: " + filepath.Join(base, "old.log") + "\n")
+	out, warnings, err := rewriteRestoreConfig(raw, plan, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(base, "logs-1", "old.log")
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("日志重定位应避开 target root %q: %s", targetLogs, out)
+	}
+	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "\n"), "logging.file") {
+		t.Fatalf("应告警日志重定位: %v", warnings)
+	}
+}
