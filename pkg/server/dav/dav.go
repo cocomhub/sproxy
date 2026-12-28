@@ -82,10 +82,11 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 	// PrefixFS 把 DAV 相对路径映射到 user 桶（同时负责可选能力转发，R21）。
 	// davMetaFS 再包一层：写/删/改名联动 sidecar（防裸覆盖写留陈旧 meta 固化失败）。
 	fs := &davMetaFS{
-		FS:    sync.NewPrefixFS(rootfs.New(tnt.Root()), tnt.UserRoot()+"/"),
-		deps:  s.deps,
-		owner: owner,
-		root:  tnt.Root(),
+		FS:      sync.NewPrefixFS(rootfs.New(tnt.Root()), tnt.UserRoot()+"/"),
+		deps:    s.deps,
+		owner:   owner,
+		root:    tnt.Root(),
+		volName: volName,
 	}
 	dav := webdavcore.NewHandler(fs)
 	if dav == nil {

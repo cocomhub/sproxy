@@ -3493,7 +3493,8 @@ WebDAV 子树挂载（RFC 4918）：把请求者 owner 的 `user` 桶暴露为 W
 
 - 启用：仅 `webdav.enabled: true` 时注册（默认关 = `404`，零回归）
 - 认证：`authMiddleware`（SproxySig / APIKey；未认证 `401`）——**不是**无认证裸挂
-- 选卷：`?volume=<卷名>`（经 ACL 校验，不可用 → `403`）；缺省走默认卷（同样校验默认卷 ACL）
+- 选卷：`?volume=<卷名>`（经 ACL 校验，不可用 → `403`）；缺省走默认卷（同样校验默认卷 ACL）。
+  选卷作用于该请求全部方法（含 `PUT` 写入与 `COPY`/`MOVE` 目标），写面经统一写内核传入所选卷，不落默认卷。
 - 方法：`OPTIONS` / `PROPFIND` / `GET` / `HEAD` / `PUT` / `DELETE` / `COPY` / `MOVE` / `MKCOL` /
   `LOCK` / `UNLOCK`（经 `golang.org/x/net/webdav`；不支持的方法 `405`）
 - 路径语义：`/dav/<rel>` 即 owner `user/<rel>`；经 `storage.Root` 适配 ⇒ 加密卷透明解密/加密、
