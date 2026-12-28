@@ -326,13 +326,20 @@ func (s *Service) serveShareTransform(w http.ResponseWriter, r *http.Request, to
 		sendJSON(w, resp{Success: false, Message: "分享派生内容仅支持本地卷文件"}, http.StatusNotImplemented)
 		return
 	}
+	// files.Service 未装配 ⇒ 明确 501 且**不得消费额度**（旧实现直接访问 s.fileService
+	// nil 解引用 panic，且 consume 已发生在调用之前 ⇒ 一次请求烧掉 max_downloads/one_time）。
+	fs := s.fileSvc()
+	if fs == nil {
+		sendJSON(w, resp{Success: false, Message: "分享派生内容功能未装配"}, http.StatusNotImplemented)
+		return
+	}
 	if !s.consumeAccess(w, token, &link) {
 		return
 	}
 	// 分享级响应头（只读/水印/来源策略）在派生响应上同样必须可见，否则客户端无法
 	// 得知该分享带水印（旧实现只在原始流式分支设置）。
 	s.setHeaders(w, link)
-	if s.fileService.ServeTransform(w, r, dp) {
+	if fs.ServeTransform(w, r, dp) {
 		return
 	}
 	// 派生管线未写出响应时明确 501（不得静默回原文件）。
