@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -351,36 +352,46 @@ func (s *Service) s3DispatchObject(w http.ResponseWriter, r *http.Request, tnt *
 		}
 		s.s3PutWithQuota(w, r, owner, tnt, root, rel, body)
 	case http.MethodDelete:
-		// **统一删内核**（DeleteFile）：锁 + rename-to-quarantine TOCTOU 加固 + sidecar/配额对称
-		// 清理，全部内聚——不再手工 root.Remove + s3DeleteMetaAfter。显式卷 = bucket 卷名；
-		// AllowMissing=true：S3 DeleteObject 幂等——对象不存在也返回 204（客户端重试/清理
-		// 已删除键不失败）；条件删除仍先 checkIfMatch（缺失 + If-Match ⇒ 412）。
-		// **SkipChecksumVerify**：S3 的 DeleteObject **没有 checksum 语义**（客户端不发
-		// X-File-Checksum）——不显式跳过会让既有对象恒 400「缺少 X-File-Checksum 请求头」
-		// （#765 归口时引入的回归）。安全由同 rel 文件锁 + 本地卷 quarantine 承担。
-		// 条件删除：`If-Match` 不匹配 ⇒ 412（不得静默删掉别人刚写的新版本）。
-		if cerr := s.checkIfMatch(r, tnt, rel); cerr != nil {
-			writePutPreconditionFailed(w)
-			return
-		}
-		volName, _ := r.Context().Value(s3BucketCtxKey{}).(string)
-		remotePath := strings.TrimPrefix(rel, tnt.UserRoot()+"/")
-		_, derr := s.d.FileService().DeleteFile(r.Context(), files.DeleteFileInput{
-			Owner: owner, RemotePath: remotePath, ExplicitVol: volName, AllowMissing: true,
-			SkipChecksumVerify: true,
-		})
-		if derr != nil {
-			if he, ok := derr.(*files.HTTPError); ok {
-				http.Error(w, "s3: "+he.Message, he.Status)
-				return
-			}
-			http.Error(w, "s3: 删除失败", http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		s.s3DeleteObject(w, r, tnt, root, rel, owner)
 	default:
 		http.Error(w, "s3: 方法不支持", http.StatusMethodNotAllowed)
 	}
+}
+
+// s3DeleteObject 处理单对象 DELETE（幂等 204；目录前缀无对象 ⇒ 204 不删目录）。
+func (s *Service) s3DeleteObject(w http.ResponseWriter, r *http.Request, tnt *storage.Tenant, root *storage.Root, rel, owner string) {
+	// **统一删内核**（DeleteFile）：锁 + rename-to-quarantine TOCTOU 加固 + sidecar/配额对称
+	// 清理，全部内聚——不再手工 root.Remove + s3DeleteMetaAfter。显式卷 = bucket 卷名；
+	// AllowMissing=true：S3 DeleteObject 幂等——对象不存在也返回 204（客户端重试/清理
+	// 已删除键不失败）；条件删除仍先 checkIfMatch（缺失 + If-Match ⇒ 412）。
+	// **SkipChecksumVerify**：S3 的 DeleteObject **没有 checksum 语义**（客户端不发
+	// X-File-Checksum）——不显式跳过会让既有对象恒 400「缺少 X-File-Checksum 请求头」
+	// （#765 归口时引入的回归）。安全由同 rel 文件锁 + 本地卷 quarantine 承担。
+	// 条件删除：`If-Match` 不匹配 ⇒ 412（不得静默删掉别人刚写的新版本）。
+	if cerr := s.checkIfMatch(r, tnt, rel); cerr != nil {
+		writePutPreconditionFailed(w)
+		return
+	}
+	// 目录前缀不是对象 ⇒ DeleteObject 幂等 204，且绝不删除目录（及其下对象）。
+	if fi, serr := root.Stat(rel); serr == nil && fi != nil && fi.IsDir() {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	volName, _ := r.Context().Value(s3BucketCtxKey{}).(string)
+	remotePath := strings.TrimPrefix(rel, tnt.UserRoot()+"/")
+	_, derr := s.d.FileService().DeleteFile(r.Context(), files.DeleteFileInput{
+		Owner: owner, RemotePath: remotePath, ExplicitVol: volName, AllowMissing: true,
+		SkipChecksumVerify: true,
+	})
+	if derr != nil {
+		if he, ok := derr.(*files.HTTPError); ok {
+			http.Error(w, "s3: "+he.Message, he.Status)
+			return
+		}
+		http.Error(w, "s3: 删除失败", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // s3ReadBody 读取并限长 PUT body（P2：未认证请求不得无界占内存）。
@@ -463,6 +474,12 @@ func (s *Service) s3WriteError(w http.ResponseWriter, err error, fallback string
 }
 
 func (s *Service) s3HeadObject(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) {
+	// 目录前缀不是对象（键空间扁平）⇒ 404（此前按目录项大小回 200，HEAD/GET 语义矛盾）。
+	fi, objOK := s3ObjectStat(root, rel)
+	if !objOK {
+		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
+		return
+	}
 	size, serr := rootfs.UserVisibleSize(root, rel)
 	if serr != nil {
 		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
@@ -474,12 +491,8 @@ func (s *Service) s3HeadObject(w http.ResponseWriter, r *http.Request, root *sto
 	// **Last-Modified 必须给**（2026-12-04 审计）：此前 HEAD 只有 Content-Length ⇒
 	// `rclone`/`aws s3 sync` 这类「按 size+modtime 判断是否需要复制」的工具拿不到时间，
 	// 表现为「每次都重传/每次都警告 no modtime」。S3 的 HEAD 是**同步判定的唯一来源**。
-	var modtime time.Time
-	if fi, ferr := root.Stat(rel); ferr == nil && fi != nil {
-		modtime = fi.ModTime()
-		stamp := modtime.UTC().Format(http.TimeFormat)
-		w.Header().Set("Last-Modified", stamp)
-	}
+	modtime := fi.ModTime()
+	w.Header().Set("Last-Modified", modtime.UTC().Format(http.TimeFormat))
 	// ETag 只在**我们确实存过**的时候给（PUT/complete 写进 sidecar 的 `s3_etag`）：
 	// 再算一次 md5 要读全对象，而派生值可能与当初返回的复合 ETag（`<md5>-<n>`）不一致 ⇒
 	// 「不知道就不说」，而不是给一个和 PUT 响应矛盾的校验器。
@@ -561,6 +574,16 @@ func notModified(r *http.Request, etag string, modtime time.Time) bool {
 // s3GetObject 返回对象内容（application/octet-stream；不存在 404）。
 // P2 对抗评审：S3 网关 GET 与 /download 同口径接本地卷读校验（meta.VerifyReadSeeker
 // 逐分块比对，损坏 fail-closed）——此前直读 storage.Root 绕过校验。
+// s3ObjectStat 返回对象的文件信息（非目录）；不存在或路径是目录（S3 键空间扁平：目录前缀
+// 不是对象，只是其它对象键的公共前缀）返回 ok=false。
+func s3ObjectStat(root *storage.Root, rel string) (os.FileInfo, bool) {
+	fi, err := root.Stat(rel)
+	if err != nil || fi == nil || fi.IsDir() {
+		return nil, false
+	}
+	return fi, true
+}
+
 // s3GetIfMatchRejected 处理 GET 的 If-Match 条件；返回 true 表示已回包（404/412）。
 // ServeContent 不处理 If-Match，故在打开/下发内容前显式 fail-closed 校验。
 func (s *Service) s3GetIfMatchRejected(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) bool {
@@ -568,7 +591,7 @@ func (s *Service) s3GetIfMatchRejected(w http.ResponseWriter, r *http.Request, r
 	if im == "" {
 		return false
 	}
-	if _, serr := rootfs.UserVisibleSize(root, rel); serr != nil {
+	if _, objOK := s3ObjectStat(root, rel); !objOK {
 		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
 		return true
 	}
@@ -580,6 +603,12 @@ func (s *Service) s3GetIfMatchRejected(w http.ResponseWriter, r *http.Request, r
 }
 
 func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) {
+	// 目录前缀不是对象（键空间扁平）：GET 目录键 ⇒ 404，不得打开目录后读失败中断连接。
+	st, objOK := s3ObjectStat(root, rel)
+	if !objOK {
+		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
+		return
+	}
 	// 加密卷与明文卷统一走**用户可见**入口（加密卷透明解密；raw Open 会下发密文）。
 	// 加密卷完整性由卷内 GCM 认证保证，sidecar 逐分块校验不适用（filesMetaPolicy 亦已跳过）；
 	// 两条路径共用同一 ServeContent 出口，Range/Content-Length/ETag/条件请求保持一致。
@@ -613,10 +642,9 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 	if etag := s.s3ObjectETag(r.Context(), root, rel); etag != "" {
 		w.Header().Set("ETag", etag)
 	}
-	st, serr := root.Stat(rel)
 	logicalSize, lerr := rootfs.UserVisibleSize(root, rel)
-	if serr != nil || lerr != nil {
-		// stat 失败不阻断内容下发（句柄已开）：退化为整对象流式（无 Range）。
+	if lerr != nil {
+		// 逻辑长度读取失败不阻断内容下发（句柄已开）：退化为整对象流式（无 Range）。
 		if _, cerr := io.Copy(w, rc); cerr != nil {
 			panic(http.ErrAbortHandler)
 		}
