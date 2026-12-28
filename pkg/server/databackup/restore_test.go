@@ -1255,3 +1255,46 @@ func TestApplyRestore_EmptyStorageRoot(t *testing.T) {
 		t.Fatalf("空目标 root 应保持空: err=%v entries=%v", err, entries)
 	}
 }
+
+func TestApplyRestore_CanceledContextRollsBack(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	target := filepath.Join(base, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(base, "j.json")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ApplyRestore(ctx, archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": target},
+		ConfigOut:   filepath.Join(base, "new.yaml"),
+		JournalPath: journal,
+		Force:       true,
+	}); err == nil {
+		t.Fatal("已取消 ctx 应导致恢复失败")
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "old.txt")); err != nil || string(data) != "old" {
+		t.Fatalf("取消后旧目标应保持: %v %q", err, data)
+	}
+	if _, err := os.Stat(filepath.Join(target, "alice")); !os.IsNotExist(err) {
+		t.Fatalf("取消后不应残留新恢复内容: %v", err)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("取消回滚后 journal 应清理: %v", err)
+	}
+	if list, _ := filepath.Glob(filepath.Join(base, ".sproxy-restore-*")); len(list) != 0 {
+		t.Fatalf("取消回滚后 staging 应清理: %v", list)
+	}
+}
