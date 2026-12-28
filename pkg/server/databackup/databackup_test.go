@@ -610,3 +610,73 @@ func TestCompareEntries_RejectsModeAndMtimeMismatch(t *testing.T) {
 		t.Fatal("mtime 不一致应拒绝")
 	}
 }
+
+func TestBuildPlan_LegacyExtraRootAndSecretsVolume(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "storage")
+	keys := filepath.Join(base, "keys")
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	mustWrite(t, filepath.Join(root, "alice", "user", "a.txt"), []byte("x"))
+	mustMkdir(t, filepath.Join(keys, "secrets"))
+	mustWrite(t, filepath.Join(keys, "secrets", "datakey"), []byte("key"))
+	cfg := &config.Config{
+		StorageRoot: root,
+		Volumes: []config.VolumeConfig{
+			{Name: "default", Type: volume.TypeLocal, Extra: map[string]any{"root": root}},
+			{Name: "mykeys", Type: "secrets", Extra: map[string]any{"target": "local", "root": keys}},
+			{Name: "mydisk", Type: "baidupcs", Extra: map[string]any{"root": "/remote"}},
+		},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secrets *RootSpec
+	for i := range plan.Roots {
+		if plan.Roots[i].ID == "volume:mykeys" {
+			secrets = &plan.Roots[i]
+		}
+	}
+	if secrets == nil || secrets.Kind != RootSecrets || secrets.OriginalPath != canonicalRootPath(keys) {
+		t.Fatalf("静态 secrets 卷 root 应作为 RootSecrets 枚举: %+v", plan.Roots)
+	}
+	var buf bytes.Buffer
+	m, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range m.Entries {
+		if e.Root == "volume:mykeys" && e.Path == "secrets/datakey" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("full 归档应包含 secrets 卷密钥文件: %+v", m.Entries)
+	}
+	if _, verr := Verify(bytes.NewReader(buf.Bytes())); verr != nil {
+		t.Fatalf("Verify: %v", verr)
+	}
+	metaPlan, err := BuildPlan(cfg, ProfileMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metaBuf bytes.Buffer
+	if _, cerr := Create(context.Background(), metaPlan, CreateOptions{ConfigVersion: 1}, &metaBuf); cerr != nil {
+		t.Fatal(cerr)
+	}
+	meta, _, err := VerifyArchive(bytes.NewReader(metaBuf.Bytes()))
+	if err != nil {
+		t.Fatalf("meta VerifyArchive: %v", err)
+	}
+	found = false
+	for _, e := range meta.Entries {
+		if e.Root == "volume:mykeys" && e.Path == "secrets/datakey" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("meta 归档应包含 secrets 卷密钥文件: %+v", meta.Entries)
+	}
+}

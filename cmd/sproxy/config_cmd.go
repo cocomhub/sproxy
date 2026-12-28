@@ -35,11 +35,10 @@ func newCmdConfig() *cobra.Command {
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	}
 	migrate := &cobra.Command{
-		Use:           "migrate",
-		Short:         "将原始配置文件迁移到当前 config_version（--check 仅检查；--output 另存；省略则就地写回并备份原文件）",
-		Args:          cobra.NoArgs,
-		SilenceUsage:  true,
-		SilenceErrors: true,
+		Use:          "migrate",
+		Short:        "将原始配置文件迁移到当前 config_version（--check 仅检查；--output 另存；省略则就地写回并备份原文件）",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runConfigMigrate(cfgFile, opts, cmd.OutOrStdout())
 		},

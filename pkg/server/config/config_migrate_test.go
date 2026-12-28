@@ -125,3 +125,18 @@ func TestMigrateRawYAML_KnownLegacyKeysWarnAndPreserve(t *testing.T) {
 		t.Fatal("历史废弃键与真正未知键同现时仍应拒绝未知键")
 	}
 }
+
+func TestMigrateRawYAML_KnownLegacyNestedKey(t *testing.T) {
+	t.Parallel()
+	raw := []byte("storage_root: /data\ntrusted_volume:\n  direct_download: 500MB\n")
+	out, report, err := MigrateRawYAML(raw, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("trusted_volume.direct_download 历史键应容忍: %v", err)
+	}
+	if len(report.Warnings) == 0 {
+		t.Fatalf("应告警保留历史嵌套键: %+v", report)
+	}
+	if !strings.Contains(string(out), "direct_download: 500MB") {
+		t.Fatalf("历史嵌套键应保留: %s", out)
+	}
+}

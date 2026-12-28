@@ -826,7 +826,7 @@ sproxy config migrate --config sproxy.yaml
 ```
 
 - 默认遇到当前配置模型不认识的 YAML 键会 fail-closed（避免迁移写回时静默丢配置）；
-  确认需要保留时显式 `--keep-unknown`。
+  确认需要保留时显式 `--keep-unknown`。已知历史废弃顶层键（`access_keys`/`tunnel_key`/`log_level`/`log_format`）与嵌套键（`trusted_volume.direct_download`）会告警并原样保留，不当作未知键拒绝。
 - 需要数据动作的升级（例如此前静态 `volumes[]` 废弃迁移）不会由 `config migrate` 自动执行，
   应在迁移链中输出 blocker 并交由专用数据迁移命令处理。
 
@@ -848,7 +848,7 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
 - 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
   末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系；
   `sproxy backup verify` 逐条复核 manifest 与内容哈希。
-- `full` 枚举 `storage_root`、静态本地卷 root、本地自定义 `state_store.dir`、缓存池 storages；嵌套 root 由外层覆盖并记录
+- `full` 枚举 `storage_root`、静态本地卷 root（兼容旧 `extra.root`）、静态 `type: secrets` 卷 root（`secrets_root`，包含 `secrets/**` 密钥文件）、本地自定义 `state_store.dir`、缓存池 storages；嵌套 root 由外层覆盖并记录
   `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。archive 内 root 路径段对含 `:` 等字符的逻辑 ID
   （如 `volume:<name>`、`cache:<pool>:<i>`）使用 `~base64url` 安全编码，恢复时还原。
 - `meta` profile 只打包配置 + 小体积权威元数据（各 root 的 `<owner>/meta/**`、顶层 `meta/**`/`state/**`、
@@ -878,7 +878,7 @@ sproxy restore recover --journal /tmp/restore.json
 - 恢复输出安全：归档、`--config-out`、`--journal` 不得位于任何恢复目标 root 内（避免 staging 提前创建目标父目录或切换时移走归档/journal）；配置输出与 journal 不得同路径。
 - `restore recover` 会校验 journal 内 staging/pre-restore 路径结构（同父目录、内部命名模式、禁止文件系统根）后才执行回滚；journal 文件本身仍应来自可信恢复现场。
 - 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、
-  `local_volume_roots`、`state_store.dir`、缓存池 storages 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写
+  `local_volume_roots`、`state_store.dir`、缓存池 storages、`volumes[].extra.root` 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写
   （保留 `extra_enc`/未知字段）；用户卷记录解析失败/root 非字符串会 fail-closed 中止恢复并回滚；
   配置文件同时执行 `config_version` 迁移与校验。
 - 加密归档：`--encrypt-key-file` 接受 **32 字节原始 AES-256 密钥**（Unix 要求权限 0600，密钥文件不得位于被备份 root 内；

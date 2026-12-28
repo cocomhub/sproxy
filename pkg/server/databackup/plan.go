@@ -119,22 +119,50 @@ func discoverConfigRoots(cfg *config.Config, includeCache bool) []RootSpec {
 func discoverLocalVolumeRoots(cfg *config.Config) []RootSpec {
 	var out []RootSpec
 	for i, vc := range cfg.Volumes {
-		if vc.Type != "" && vc.Type != volume.TypeLocal {
-			continue
+		switch strings.TrimSpace(vc.Type) {
+		case "", volume.TypeLocal:
+			rootPath := localVolumeRootPath(cfg, i, vc)
+			if rootPath == "" {
+				continue
+			}
+			out = append(out, RootSpec{
+				ID: "volume:" + vc.Name, Kind: RootVolume, OriginalPath: canonicalRootPath(rootPath),
+			})
+		case "secrets":
+			rootPath := extraRootPath(vc)
+			if rootPath == "" {
+				rootPath = strings.TrimSpace(vc.Root)
+			}
+			if rootPath == "" {
+				continue
+			}
+			out = append(out, RootSpec{
+				ID: "volume:" + vc.Name, Kind: RootSecrets, OriginalPath: canonicalRootPath(rootPath),
+			})
 		}
-		rootPath := strings.TrimSpace(vc.Root)
-		// 首卷 root 为 DefaultStorageRoot 占位值时，装配期真实根跟随 storage_root（resolveDefaultVolumeRoot 同口径）。
-		if i == 0 && rootPath == config.DefaultStorageRoot {
-			rootPath = cfg.StorageRoot
-		}
-		if rootPath == "" {
-			continue
-		}
-		out = append(out, RootSpec{
-			ID: "volume:" + vc.Name, Kind: RootVolume, OriginalPath: canonicalRootPath(rootPath),
-		})
 	}
 	return out
+}
+
+func localVolumeRootPath(cfg *config.Config, i int, vc config.VolumeConfig) string {
+	rootPath := strings.TrimSpace(vc.Root)
+	if rootPath == "" {
+		rootPath = extraRootPath(vc)
+	}
+	if i == 0 {
+		if rootPath == "" || rootPath == config.DefaultStorageRoot {
+			rootPath = cfg.StorageRoot
+		}
+	}
+	return rootPath
+}
+
+func extraRootPath(vc config.VolumeConfig) string {
+	if vc.Extra == nil {
+		return ""
+	}
+	s, _ := vc.Extra["root"].(string)
+	return strings.TrimSpace(s)
 }
 
 func discoverCacheRoots(cfg *config.Config) []RootSpec {
@@ -250,7 +278,7 @@ func sortRootsForManifest(roots []RootSpec) {
 func discoverExternalDependencies(cfg *config.Config) []ExternalDependency {
 	var deps []ExternalDependency
 	for _, vc := range cfg.Volumes {
-		if vc.Type == "" || vc.Type == volume.TypeLocal {
+		if vc.Type == "" || vc.Type == volume.TypeLocal || vc.Type == "secrets" {
 			continue
 		}
 		deps = append(deps, ExternalDependency{
@@ -276,6 +304,12 @@ func discoverExternalDependencies(cfg *config.Config) []ExternalDependency {
 		deps = append(deps, ExternalDependency{
 			Type: "vault", Name: cfg.CredentialStore.Vault.KeyName, Path: cfg.CredentialStore.Vault.Addr,
 			Detail: "凭据密文依赖 Vault Transit key", Required: true,
+		})
+	}
+	if strings.TrimSpace(cfg.Logging.File) != "" {
+		deps = append(deps, ExternalDependency{
+			Type: "external_file", Name: "logging.file", Path: cfg.Logging.File,
+			Detail: "日志文件不默认纳入归档；跨机恢复时请确认新路径可写或调整 logging.file",
 		})
 	}
 	if cfg.CredentialStore.MasterKeyFile != "" {

@@ -176,7 +176,7 @@ func (aw *archiveWriter) writeMetaRoots(ctx context.Context, plan *Plan) error {
 }
 
 func (aw *archiveWriter) walkMetaRoot(ctx context.Context, root RootSpec) error {
-	if root.Kind == RootStateStore {
+	if root.Kind == RootStateStore || root.Kind == RootSecrets {
 		return aw.walkRoot(ctx, root)
 	}
 	base := root.OriginalPath

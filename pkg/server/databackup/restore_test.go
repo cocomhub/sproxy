@@ -657,3 +657,80 @@ func TestApplyRestore_RejectsExistingConfigStagingPath(t *testing.T) {
 		t.Fatal("已存在的配置 staging 路径应拒绝复用")
 	}
 }
+
+func TestApplyRestore_LegacyExtraRootSecretsAndLegacyKeys(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old-storage")
+	oldKeys := filepath.Join(base, "old-keys")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(oldKeys, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldKeys, "secrets", "datakey"), []byte("secret-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		StorageRoot: oldRoot, ConfigVersion: 1,
+		Volumes: []config.VolumeConfig{
+			{Name: "default", Type: "local", Extra: map[string]any{"root": oldRoot}},
+			{Name: "mykeys", Type: "secrets", Extra: map[string]any{"target": "local", "root": oldKeys}},
+		},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + oldRoot + "\n" +
+		"trusted_volume:\n  direct_download: 500MB\n" +
+		"volumes:\n" +
+		"- name: default\n  type: local\n  extra:\n    root: " + oldRoot + "\n" +
+		"- name: mykeys\n  type: secrets\n  extra:\n    target: local\n    root: " + oldKeys + "\n")
+	archive := filepath.Join(base, "legacy.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cerr := Create(context.Background(), plan, CreateOptions{
+		ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData, CreatedAt: time.Unix(1700000000, 0),
+	}, f); cerr != nil {
+		_ = f.Close()
+		t.Fatal(cerr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	newRoot := filepath.Join(base, "new-storage")
+	newKeys := filepath.Join(base, "new-keys")
+	cfgOut := filepath.Join(base, "new.yaml")
+	report, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot, "volume:mykeys": newKeys},
+		ConfigOut:   cfgOut,
+		JournalPath: filepath.Join(base, "j.json"),
+	})
+	if err != nil {
+		t.Fatalf("ApplyRestore: %v", err)
+	}
+	_ = report
+	out, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := string(out)
+	for _, want := range []string{newRoot, newKeys, "direct_download: 500MB", "config_version: 1"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("恢复配置缺少 %q: %s", want, txt)
+		}
+	}
+	if strings.Contains(txt, oldRoot) || strings.Contains(txt, oldKeys) {
+		t.Fatalf("恢复配置仍含旧路径: %s", txt)
+	}
+	if data, rerr := os.ReadFile(filepath.Join(newKeys, "secrets", "datakey")); rerr != nil || string(data) != "secret-key" {
+		t.Fatalf("secrets 卷数据未恢复: %v %q", rerr, data)
+	}
+}

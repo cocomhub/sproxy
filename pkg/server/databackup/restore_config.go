@@ -88,6 +88,11 @@ func rewriteVolumesNode(seq *yaml.Node, plan *RestorePlan) {
 		if rn, ok := findYamlMapValue(item, "root"); ok {
 			rn.Value = rewriteRestorePathValue(rn.Value, plan)
 		}
+		if extra, ok := findYamlMapValue(item, "extra"); ok && extra.Kind == yaml.MappingNode {
+			if er, eok := findYamlMapValue(extra, "root"); eok && er.Kind == yaml.ScalarNode {
+				er.Value = rewriteRestorePathValue(er.Value, plan)
+			}
+		}
 	})
 }
 

@@ -37,6 +37,7 @@ type RootKind string
 const (
 	RootStorage    RootKind = "storage_root"
 	RootVolume     RootKind = "volume_root"
+	RootSecrets    RootKind = "secrets_root"
 	RootCache      RootKind = "cache_pool"
 	RootCluster    RootKind = "cluster_state"
 	RootStateStore RootKind = "state_store"

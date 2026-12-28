@@ -193,6 +193,12 @@ var knownLegacyConfigKeys = map[string]struct{}{
 	"log_format":  {},
 }
 
+// knownLegacyNestedConfigKeys 是已知历史废弃的嵌套键（父键 → 子键集合）；
+// 例如旧版 trusted_volume.direct_download 已移除，LoadConfig 忽略。
+var knownLegacyNestedConfigKeys = map[string]map[string]struct{}{
+	"trusted_volume": {"direct_download": {}},
+}
+
 func stripKnownLegacyConfigKeys(data []byte) ([]byte, []string, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -203,16 +209,7 @@ func stripKnownLegacyConfigKeys(data []byte) ([]byte, []string, error) {
 		return data, nil, nil
 	}
 	root := doc.Content[0]
-	content := make([]*yaml.Node, 0, len(root.Content))
-	var legacy []string
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		key := root.Content[i].Value
-		if _, ok := knownLegacyConfigKeys[key]; ok {
-			legacy = append(legacy, key)
-			continue
-		}
-		content = append(content, root.Content[i], root.Content[i+1])
-	}
+	content, legacy := stripRootLegacyContent(root)
 	if len(legacy) == 0 {
 		return data, nil, nil
 	}
@@ -225,6 +222,58 @@ func stripKnownLegacyConfigKeys(data []byte) ([]byte, []string, error) {
 		return nil, nil, fmt.Errorf("剥离历史废弃键失败: %w", err)
 	}
 	return out, legacy, nil
+}
+
+func stripRootLegacyContent(root *yaml.Node) ([]*yaml.Node, []string) {
+	content := make([]*yaml.Node, 0, len(root.Content))
+	var legacy []string
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := root.Content[i].Value
+		val := root.Content[i+1]
+		if _, ok := knownLegacyConfigKeys[key]; ok {
+			legacy = append(legacy, key)
+			continue
+		}
+		if nested, ok := knownLegacyNestedConfigKeys[key]; ok && val.Kind == yaml.MappingNode {
+			filtered, removed := stripLegacyMapKeys(val, nested)
+			if len(removed) > 0 {
+				legacy = append(legacy, qualifyLegacyKeys(key, removed)...)
+				content = append(content, root.Content[i], filtered)
+				continue
+			}
+		}
+		content = append(content, root.Content[i], val)
+	}
+	return content, legacy
+}
+
+func qualifyLegacyKeys(parent string, children []string) []string {
+	out := make([]string, 0, len(children))
+	for _, child := range children {
+		out = append(out, parent+"."+child)
+	}
+	return out
+}
+
+func stripLegacyMapKeys(node *yaml.Node, legacy map[string]struct{}) (*yaml.Node, []string) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return node, nil
+	}
+	out := make([]*yaml.Node, 0, len(node.Content))
+	var removed []string
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if _, ok := legacy[node.Content[i].Value]; ok {
+			removed = append(removed, node.Content[i].Value)
+			continue
+		}
+		out = append(out, node.Content[i], node.Content[i+1])
+	}
+	if len(removed) == 0 {
+		return node, nil
+	}
+	cp := *node
+	cp.Content = out
+	return &cp, removed
 }
 
 func checkKnownConfigFields(data []byte) error {
