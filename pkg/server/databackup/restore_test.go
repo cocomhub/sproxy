@@ -744,3 +744,156 @@ func TestApplyRestore_LegacyExtraRootSecretsAndLegacyKeys(t *testing.T) {
 		t.Fatalf("secrets 卷数据未恢复: %v %q", rerr, data)
 	}
 }
+
+func TestApplyRestore_PreservesSymlinkAndHardlink(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user", "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(oldRoot, "alice", "user", "dir", "a.txt")
+	if err := os.WriteFile(src, []byte("link-target"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(oldRoot, "alice", "user", "dir", "hard.txt")
+	hardOK := os.Link(src, hard) == nil
+	sym := filepath.Join(oldRoot, "alice", "user", "dir", "sym.txt")
+	symOK := os.Symlink("a.txt", sym) == nil
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "new")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "new.yaml"),
+		JournalPath: filepath.Join(base, "j.json"),
+	}); err != nil {
+		t.Fatalf("ApplyRestore: %v", err)
+	}
+	newFile := filepath.Join(newRoot, "alice", "user", "dir", "a.txt")
+	if data, err := os.ReadFile(newFile); err != nil || string(data) != "link-target" {
+		t.Fatalf("主文件恢复不符: %v %q", err, data)
+	}
+	if hardOK {
+		newHard := filepath.Join(newRoot, "alice", "user", "dir", "hard.txt")
+		fi1, err1 := os.Stat(newFile)
+		fi2, err2 := os.Stat(newHard)
+		if err1 != nil || err2 != nil || !os.SameFile(fi1, fi2) {
+			t.Fatalf("硬链接关系丢失: err1=%v err2=%v same=%v", err1, err2, os.SameFile(fi1, fi2))
+		}
+	}
+	if symOK {
+		newSym := filepath.Join(newRoot, "alice", "user", "dir", "sym.txt")
+		target, err := os.Readlink(newSym)
+		if err != nil || filepath.ToSlash(target) != "a.txt" {
+			t.Fatalf("符号链接恢复不符: %v %q", err, target)
+		}
+	}
+}
+
+func TestApplyRestore_ConfigProfileOnly(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	cfg := &config.Config{StorageRoot: oldRoot, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "cfg.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + oldRoot + "\nlogging:\n  file: " + filepath.Join(base, "old.log") + "\n")
+	if _, cerr := Create(context.Background(), plan, CreateOptions{
+		ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData, CreatedAt: time.Unix(1700000000, 0),
+	}, f); cerr != nil {
+		_ = f.Close()
+		t.Fatal(cerr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	cfgOut := filepath.Join(base, "out.yaml")
+	if _, aerr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		ConfigOut: cfgOut, JournalPath: filepath.Join(base, "j.json"),
+	}); aerr != nil {
+		t.Fatalf("config restore: %v", aerr)
+	}
+	data, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "config_version: 1") || !strings.Contains(string(data), "storage_root: "+oldRoot) {
+		t.Fatalf("config profile 恢复结果不符: %s", data)
+	}
+}
+
+func TestApplyRestore_MetaProfileKeepsMetaOnly(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	oldKeys := filepath.Join(base, "keys")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "secret-data.txt"), []byte("user-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "meta", "volume"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "meta", "volume", "v.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(oldKeys, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldKeys, "secrets", "datakey"), []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		StorageRoot: oldRoot, ConfigVersion: 1,
+		Volumes: []config.VolumeConfig{
+			{Name: "default", Type: "local", Root: oldRoot},
+			{Name: "mykeys", Type: "secrets", Extra: map[string]any{"target": "local", "root": oldKeys}},
+		},
+	}
+	plan, err := BuildPlan(cfg, ProfileMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "meta.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + oldRoot + "\nvolumes:\n- name: default\n  type: local\n  root: " + oldRoot + "\n- name: mykeys\n  type: secrets\n  extra:\n    target: local\n    root: " + oldKeys + "\n")
+	if _, cerr := Create(context.Background(), plan, CreateOptions{
+		ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData, CreatedAt: time.Unix(1700000000, 0),
+	}, f); cerr != nil {
+		_ = f.Close()
+		t.Fatal(cerr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	newRoot := filepath.Join(base, "new")
+	newKeys := filepath.Join(base, "newkeys")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot, "volume:mykeys": newKeys},
+		ConfigOut:   filepath.Join(base, "out.yaml"),
+		JournalPath: filepath.Join(base, "j.json"),
+	}); err != nil {
+		t.Fatalf("meta restore: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(newRoot, "alice", "meta", "volume", "v.json")); err != nil {
+		t.Fatalf("元数据未恢复: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(newRoot, "alice", "user", "secret-data.txt")); !os.IsNotExist(err) {
+		t.Fatalf("meta 恢复不应包含用户数据: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(newKeys, "secrets", "datakey")); err != nil || string(data) != "key" {
+		t.Fatalf("secrets 未恢复: %v %q", err, data)
+	}
+}
