@@ -35,6 +35,27 @@ func TestDeleteEntry_ExactMatchOnly(t *testing.T) {
 	}
 }
 
+// TestDeleteEntry_ExactVolume 同 owner 同 path 在不同卷各有缓存条目时，单条删除只删指定卷，
+// 不得因匹配条件漏掉 Volume 而误删另一卷的条目。
+func TestDeleteEntry_ExactVolume(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	refA := cache.EntryRef{Owner: "alice", Volume: "volA", Path: "alice/user/same.bin"}
+	refB := cache.EntryRef{Owner: "alice", Volume: "volB", Path: "alice/user/same.bin"}
+	writeEntry(t, p, refA, "payload-a")
+	writeEntry(t, p, refB, "payload-b")
+
+	if _, err := p.DeleteEntry("volA", refA.Path, false); err != nil {
+		t.Fatalf("DeleteEntry(volA): %v", err)
+	}
+	if _, ok := p.Entry(refA); ok {
+		t.Fatal("volA 条目应删除")
+	}
+	if _, ok := p.Entry(refB); !ok {
+		t.Fatal("volB 同 path 条目不得被误删")
+	}
+}
+
 // TestDeleteEntry_AwaitingUploadNeedsForce 锁定 awaiting_upload 是唯一副本 ⇒ 默认拒绝、force 才删。
 func TestDeleteEntry_AwaitingUploadNeedsForce(t *testing.T) {
 	t.Parallel()
