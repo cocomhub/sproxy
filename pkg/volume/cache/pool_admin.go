@@ -49,7 +49,9 @@ func (p *Pool) DeleteEntry(volume, path string, force bool) (Entry, error) {
 	}
 	matched := make([]Entry, 0, 1)
 	p.store.Range(func(x Entry) bool {
-		if x.Path == path && x.Owner == e.Owner {
+		// 必须同时匹配 Volume：同 owner 同 path 可同时缓存于多个卷（自动定位/多卷同名文件），
+		// 只按 path+owner 会把其它卷的同名条目一并删除。
+		if x.Volume == volume && x.Path == path && x.Owner == e.Owner {
 			matched = append(matched, x)
 		}
 		return true
