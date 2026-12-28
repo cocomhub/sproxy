@@ -20,7 +20,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
+	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -446,5 +448,124 @@ func TestHandler_UnsupportedMethod(t *testing.T) {
 	rec := doDavRequest(t, f.svc, http.MethodPatch, "/dav/x.txt", "", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("PATCH = %d, want 400", rec.Code)
+	}
+}
+
+// ---- 多卷写路由测试替身 ----
+
+type davTestVolumeSet struct {
+	names []string
+	roots map[string]*storage.Root
+	vols  map[string]volume.Volume
+}
+
+func (s *davTestVolumeSet) Default() volume.Volume { return s.vols[s.names[0]] }
+func (s *davTestVolumeSet) All() []volume.Volume {
+	out := make([]volume.Volume, 0, len(s.names))
+	for _, n := range s.names {
+		out = append(out, s.vols[n])
+	}
+	return out
+}
+func (s *davTestVolumeSet) ByName(n string) (volume.Volume, bool) { v, ok := s.vols[n]; return v, ok }
+func (s *davTestVolumeSet) Root(n string) *storage.Root           { return s.roots[n] }
+func (s *davTestVolumeSet) HasLocalRoot(n string) bool            { return s.roots[n] != nil }
+func (s *davTestVolumeSet) Pool(string) *quota.Pool               { return nil }
+
+type davTestVolumeRouter struct {
+	set     *davTestVolumeSet
+	tenants map[string]*storage.Tenant
+}
+
+func (r *davTestVolumeRouter) Volumes() files.VolumeSet { return r.set }
+func (r *davTestVolumeRouter) Tenant(vol, owner string) *storage.Tenant {
+	if vol == "" {
+		vol = r.set.names[0]
+	}
+	return r.tenants[vol]
+}
+func (r *davTestVolumeRouter) Locate(owner, rel string) (files.FileLocation, bool) {
+	vol := r.set.names[0]
+	tnt := r.tenants[vol]
+	if tnt == nil || tnt.Root() == nil {
+		return files.FileLocation{}, false
+	}
+	if _, err := tnt.Root().Stat(rel); err != nil {
+		return files.FileLocation{}, false
+	}
+	return files.FileLocation{VolumeName: vol, Tenant: tnt}, true
+}
+func (r *davTestVolumeRouter) route(owner, rel, vol string, size int64) (files.UploadRoute, error) {
+	if vol == "" {
+		vol = r.set.names[0]
+	}
+	tnt := r.tenants[vol]
+	if tnt == nil || tnt.Root() == nil {
+		return files.UploadRoute{}, &files.HTTPError{Status: http.StatusBadRequest, Message: "卷不存在"}
+	}
+	return files.UploadRoute{VolumeName: vol, Tenant: tnt, Release: func() {}}, nil
+}
+func (r *davTestVolumeRouter) Route(ctx context.Context, owner, rel, explicitVol string, size int64, forceHomeVol string) (files.UploadRoute, error) {
+	return r.route(owner, rel, explicitVol, size)
+}
+func (r *davTestVolumeRouter) RouteTarget(ctx context.Context, owner, rel, volName string, size int64) (files.UploadRoute, error) {
+	return r.route(owner, rel, volName, size)
+}
+
+type davTestTenantResolver struct{ tnt *storage.Tenant }
+
+func (r davTestTenantResolver) TenantFor(string) *storage.Tenant { return r.tnt }
+
+// TestHandler_ExplicitVolumePutWritesSelectedVolume 显式 `?volume=` 的 PUT 必须写入所选卷：
+// davMetaFS.WriteFile 走统一写内核（WriteTarget）时必须传 d.volName；此前未传 ⇒ Volume=""
+// 自动路由落默认卷，用户从所选卷 GET 不到（数据写错卷）。
+func TestHandler_ExplicitVolumePutWritesSelectedVolume(t *testing.T) {
+	t.Parallel()
+	defRoot, _ := newTestRoot(t)
+	workRoot, _ := newTestRoot(t)
+	defTnt := newTestTenant(t, defRoot, "alice")
+	workTnt := newTestTenant(t, workRoot, "alice")
+	set := &davTestVolumeSet{
+		names: []string{"vdef", "vwork"},
+		roots: map[string]*storage.Root{"vdef": defRoot, "vwork": workRoot},
+		vols: map[string]volume.Volume{
+			"vdef":  {Name: "vdef"},
+			"vwork": {Name: "vwork"},
+		},
+	}
+	router := &davTestVolumeRouter{set: set, tenants: map[string]*storage.Tenant{"vdef": defTnt, "vwork": workTnt}}
+	fsvc, err := files.New(davTestTenantResolver{tnt: defTnt}, files.WithVolumes(router))
+	if err != nil {
+		t.Fatalf("files.New: %v", err)
+	}
+	// Handler 显式卷分支需要 *registry.Set（ByNameFor/Tenant）；files 路由用上面的 router
+	// 指向同一对 roots/tenants（真实多卷装配的最小等价替身）。
+	regSet := registry.NewSet(
+		[]volume.Volume{{Name: "vdef"}, {Name: "vwork", ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}}}},
+		map[string]*storage.Root{"vdef": defRoot, "vwork": workRoot}, nil, nil, "vdef",
+	)
+	t.Cleanup(func() { _ = regSet.Close() })
+	svc := New(Deps{
+		Logger:              testLogger(),
+		OwnerFromRequest:    func(*http.Request) string { return "alice" },
+		TenantFor:           func(string) *storage.Tenant { return defTnt },
+		Volumes:             regSet,
+		DefaultVolumeAllows: func(string) bool { return true },
+		FileService:         func() *files.Service { return fsvc },
+		WithAuditVolume:     func(ctx context.Context, _ string) context.Context { return ctx },
+	})
+
+	const payload = "hello-vol"
+	if rec := doDavRequest(t, svc, http.MethodPut, "/dav/a.txt?volume=vwork", payload, nil); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT vwork = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if _, serr := workTnt.Root().Stat("user/a.txt"); serr != nil {
+		t.Fatalf("PUT 应写入所选卷 vwork/user/a.txt: %v", serr)
+	}
+	if _, serr := defTnt.Root().Stat("user/a.txt"); serr == nil {
+		t.Fatal("PUT 不应落默认卷 vdef/user/a.txt")
+	}
+	if got := doDavRequest(t, svc, http.MethodGet, "/dav/a.txt?volume=vwork", "", nil); got.Code != http.StatusOK || got.Body.String() != payload {
+		t.Fatalf("从 vwork GET = %d body=%q", got.Code, got.Body.String())
 	}
 }
