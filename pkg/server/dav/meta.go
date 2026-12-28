@@ -198,11 +198,37 @@ func (d *davMetaFS) deleteViaFileService(ctx context.Context, p string) (bool, e
 }
 
 func (d *davMetaFS) Rename(ctx context.Context, from, to string) error {
+	if handled, err := d.renameViaFileService(ctx, from, to); handled {
+		return err
+	}
 	if err := d.FS.Rename(ctx, from, to); err != nil {
 		return err
 	}
 	d.relinkAfterMove(ctx, from, to)
 	return nil
+}
+
+// renameViaFileService 经统一重命名内核（files.Service.RenameFile）：联动 checksum 台账、
+// 标签、版本目录、meta sidecar、配额转移与审计/事件（旧实现裸 FS.Rename + 手工搬 sidecar
+// 会留下旧路径台账/标签/版本孤儿）。WebDAV MOVE 无 checksum 头 ⇒ SkipChecksumVerify。
+func (d *davMetaFS) renameViaFileService(ctx context.Context, from, to string) (bool, error) {
+	if d.deps.FileService == nil || d.owner == "" {
+		return false, nil
+	}
+	svc := d.deps.FileService()
+	if svc == nil {
+		return false, nil
+	}
+	fromRel := strings.TrimPrefix(d.bucketRel(from), "user/")
+	toRel := strings.TrimPrefix(d.bucketRel(to), "user/")
+	if fromRel == "" || toRel == "" {
+		return false, nil
+	}
+	_, err := svc.RenameFile(ctx, files.RenameFileInput{
+		Owner: d.owner, From: fromRel, To: toRel,
+		ExplicitVol: d.volName, SkipChecksumVerify: true,
+	})
+	return true, err
 }
 
 // relinkAfterMove 改名/移动后重链 sidecar：先清目标旧 sidecar（释放其配额 + 防陈旧），
@@ -305,6 +331,9 @@ func (d *davMetaFS) WriteFromStagedPath(ctx context.Context, p, stagedPath strin
 
 // Move 同卷移动 + meta 重链（内层未实现 → ErrUnsupported）。
 func (d *davMetaFS) Move(ctx context.Context, from, to string) error {
+	if handled, err := d.renameViaFileService(ctx, from, to); handled {
+		return err
+	}
 	if err := syncpkg.MoveVia(ctx, d.FS, from, to); err != nil {
 		return err
 	}

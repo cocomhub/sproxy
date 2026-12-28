@@ -34,6 +34,9 @@ type RenameFileInput struct {
 	// ExpectedChecksum 是客户端声明的源文件 SHA-256（**文件必填**，不符即拒绝；
 	// **目录重命名不需要**——目录没有单一校验和，其安全由「目标不存在 409 + 原子改名」承担）。
 	ExpectedChecksum string
+	// SkipChecksumVerify 为 true 时不要求也不比对 ExpectedChecksum（协议面 MOVE 无 checksum 语义；
+	// 安全由「同 rel 文件锁 + 目标不存在门禁 + 原子改名」承担）。
+	SkipChecksumVerify bool
 	// ExplicitVol 是 `?volume=` 显式卷（空 = 按 owner 卷视图定位源）。
 	ExplicitVol string
 	// Origin 是调用来源标记（"" = 单条 API；auditOriginBatch = 批量族），只影响审计行的
@@ -136,7 +139,7 @@ func (s *Service) RenameFile(ctx context.Context, input RenameFileInput) (Rename
 	}
 
 	// 文件：checksum 门禁（目录分支已在上方返回）。
-	if input.ExpectedChecksum == "" {
+	if !input.SkipChecksumVerify && input.ExpectedChecksum == "" {
 		return RenameFileResult{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgMissingChecksum, Reason: reasonChecksumMissing}
 	}
 
@@ -158,6 +161,8 @@ func (s *Service) RenameFile(ctx context.Context, input RenameFileInput) (Rename
 		from:             from,
 		to:               to,
 		expectedChecksum: input.ExpectedChecksum,
+		skipChecksum:     input.SkipChecksumVerify,
+		explicitVol:      input.ExplicitVol,
 		origin:           input.Origin,
 		force:            input.Force,
 		logger:           logger,
@@ -166,7 +171,10 @@ func (s *Service) RenameFile(ctx context.Context, input RenameFileInput) (Rename
 
 // renameFileInHome 执行文件重命名（RenameFile 的文件分支尾段，独立成函数控制复杂度）。
 func (s *Service) renameFileInHome(ctx context.Context, a renameHomeArgs) (RenameFileResult, error) {
-	input := RenameFileInput{ExpectedChecksum: a.expectedChecksum, Origin: a.origin}
+	input := RenameFileInput{
+		ExpectedChecksum: a.expectedChecksum, Origin: a.origin,
+		SkipChecksumVerify: a.skipChecksum, ExplicitVol: a.explicitVol, Force: a.force,
+	}
 	owner := a.owner
 	from, to := a.from, a.to
 	logger := a.logger
@@ -666,6 +674,8 @@ type renameHomeArgs struct {
 	from             string
 	to               string
 	expectedChecksum string
+	skipChecksum     bool
+	explicitVol      string
 	// origin 是调用来源标记（"" = 单条 API；auditOriginBatch = 批量 API），**只**影响审计行
 	// Detail 的来源标记，便于从审计里区分是哪一族触发的（历史行为：批量族带 (batch) 标记）。
 	origin string
@@ -750,7 +760,7 @@ func (s *Service) renameInHome(ctx context.Context, a renameHomeArgs) error {
 		// atomicRename 按 POSIX 替换语义覆盖。见 RenameFileInput.Force 的说明。
 		s.clearOverwrittenDerived(a.owner, a.to, a.logger)
 	}
-	if !verifyFileWithChecksumRoot(a.root, a.fromRel, a.expectedChecksum) {
+	if !a.skipChecksum && !verifyFileWithChecksumRoot(a.root, a.fromRel, a.expectedChecksum) {
 		s.rt.recordFileAudit(ctx, "rename", a.from, auditResultDenied, renameAuditDetail("checksum 不匹配", a.to, a.origin))
 		a.logger.WarnContext(ctx, "rename checksum 校验失败", "from", a.from)
 		return &HTTPError{Status: http.StatusBadRequest, Message: errMsgSrcChecksumFailed}
