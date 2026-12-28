@@ -35,7 +35,10 @@ const (
 
 // HashSharePassword 派生分享口令的哈希串（空口令 → 空串，表示无口令保护）。
 func HashSharePassword(plain string) (string, error) {
-	if strings.TrimSpace(plain) == "" {
+	// 访问侧 sharePasswordFromRequest 会 TrimSpace；此处必须用同一归一，
+	// 否则带首尾空格的创建口令与访问口令永不匹配（看似设了口令却无法访问）。
+	plain = strings.TrimSpace(plain)
+	if plain == "" {
 		return "", nil
 	}
 	salt := make([]byte, sharePWSaltLen)
@@ -52,6 +55,7 @@ func HashSharePassword(plain string) (string, error) {
 
 // VerifySharePassword 校验口令是否匹配给定哈希串（空哈希串 = 无口令保护，任何输入都通过）。
 func VerifySharePassword(stored, plain string) bool {
+	plain = strings.TrimSpace(plain)
 	if stored == "" {
 		return true
 	}

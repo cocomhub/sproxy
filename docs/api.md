@@ -1023,6 +1023,7 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 - `max_downloads`：下载次数上限（0 = 不限；负数 ⇒ 400）；`one_time`：下载一次后失效。
 - `password`：**访问口令（可选）**。服务端只存 `scrypt` 哈希（随机盐、N=2^15），
   明文不落盘、不入审计；访问时校验，**未通过不消耗下载计数**。
+  口令首尾空白按 `TrimSpace` 归一（创建与访问两侧一致；全空白等价未设口令）。
 - `readonly` / `watermark`：只读标志（响应头 `X-Share-ReadOnly`）与水印种子（`X-Share-Watermark`）。
 - 响应：`{success, token, filename, created_at, expires_at, ...}`。
 - **持久化**：分享链接落 `<默认卷根>/anonymous/meta/share/<token>.json`（原子写，重启恢复未过期链接；
