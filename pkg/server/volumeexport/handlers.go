@@ -649,6 +649,11 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 		ic.res.Errors = append(ic.res.Errors, fmt.Sprintf("%s: checksum 与 manifest 不符（跳过）", ic.name))
 		return nil
 	}
+	if manifestSizeMismatch(ic.name, ic.blob.size, ic.haveManifest, ic.manifestSize) {
+		ic.res.Skipped++
+		ic.res.Errors = append(ic.res.Errors, fmt.Sprintf("%s: 大小与 manifest 不符（跳过）", ic.name))
+		return nil
+	}
 
 	// 复用既有写路径（files.WriteFile：原子写 + checksum 门禁 + 台账登记，不 bypass 台账）。
 	// 写前先探测同名已存在：未显式 overwrite → 跳过 + 报告（幂等防误覆盖）。
@@ -726,6 +731,15 @@ func manifestChecksumMismatch(name, gotCS string, haveManifest bool, manifestCS 
 		return false
 	}
 	return gotCS != wantCS
+}
+
+// manifestSizeMismatch 校验条目大小与 manifest 一致（无清单/无条目放行；size=0 为合法空文件）。
+func manifestSizeMismatch(name string, size int64, haveManifest bool, manifestSize map[string]int64) bool {
+	if !haveManifest {
+		return false
+	}
+	want, ok := manifestSize[filepath.ToSlash(name)]
+	return ok && want != size
 }
 
 // writeImportBlob 按需重开 spool 文件作为 WriteFile 请求体（流式，不整文件入内存）。
