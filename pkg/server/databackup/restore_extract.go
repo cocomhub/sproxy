@@ -177,6 +177,9 @@ func (v *restoreExtractVerifier) handleRootEntry(tr io.Reader, roots map[string]
 	if v.seen[key] {
 		return fmt.Errorf("databackup: 重复归档条目 %s/%s", rootID, rel)
 	}
+	if exp.MtimeNS != 0 && hdr.ModTime.UnixNano() != exp.MtimeNS {
+		return fmt.Errorf("databackup: 归档条目 %s/%s mtime 与 manifest 不一致", rootID, rel)
+	}
 	v.seen[key] = true
 	root, ok := roots[rootID]
 	if !ok {

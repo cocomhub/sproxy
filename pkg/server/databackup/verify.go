@@ -353,6 +353,12 @@ func compareEntries(exp, act Entry) error {
 	if exp.Type != act.Type {
 		return fmt.Errorf("databackup: 条目 %s/%s 类型不符（manifest=%s 实际=%s）", exp.Root, exp.Path, exp.Type, act.Type)
 	}
+	if exp.Mode != act.Mode {
+		return fmt.Errorf("databackup: 条目 %s/%s 权限不符（manifest=%o 实际=%o）", exp.Root, exp.Path, exp.Mode, act.Mode)
+	}
+	if exp.MtimeNS != 0 && act.MtimeNS != 0 && exp.MtimeNS != act.MtimeNS {
+		return fmt.Errorf("databackup: 条目 %s/%s mtime 不符（manifest=%d 实际=%d）", exp.Root, exp.Path, exp.MtimeNS, act.MtimeNS)
+	}
 	switch exp.Type {
 	case "file":
 		if exp.Size != act.Size || exp.SHA256 != act.SHA256 {

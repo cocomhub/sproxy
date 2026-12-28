@@ -592,3 +592,21 @@ func TestScanAwaitingSidecarFile_WorksWithoutMainManifest(t *testing.T) {
 		t.Fatalf("仅侧文件时待上传汇总不符: summary=%+v warn=%q", summary, warn)
 	}
 }
+
+func TestCompareEntries_RejectsModeAndMtimeMismatch(t *testing.T) {
+	t.Parallel()
+	exp := Entry{Root: "storage", Path: "a.txt", Type: "file", Size: 1, SHA256: "aa", Mode: 0o600, MtimeNS: 100}
+	act := exp
+	if err := compareEntries(exp, act); err != nil {
+		t.Fatalf("相同条目应通过: %v", err)
+	}
+	act.Mode = 0o644
+	if err := compareEntries(exp, act); err == nil {
+		t.Fatal("mode 不一致应拒绝")
+	}
+	act = exp
+	act.MtimeNS = 200
+	if err := compareEntries(exp, act); err == nil {
+		t.Fatal("mtime 不一致应拒绝")
+	}
+}
