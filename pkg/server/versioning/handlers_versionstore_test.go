@@ -4,6 +4,7 @@
 package versioning
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -295,5 +296,42 @@ func TestHandleList_NewestFirst(t *testing.T) {
 	}
 	if resp.Versions[0].Size != int64(len("second-long")) || resp.Versions[1].Size != int64(len("one")) {
 		t.Fatalf("大小应与目录顺序对应: %+v", resp.Versions)
+	}
+}
+
+// TestHandleList_EncryptedVersionSizeLogical 加密卷的版本列表 size 必须是用户可见明文长度：
+// 版本文件落盘经 OpenFileEncrypted（含头/分块 tag，物理长度 > 明文）；旧 BuildVersionList
+// 直接取 e.Info.Size() ⇒ 列表显示密文字节，与前向恢复/文件列表口径矛盾。
+func TestHandleList_EncryptedVersionSizeLogical(t *testing.T) {
+	t.Parallel()
+	f := newVerFixture(t, 10)
+	if err := f.root.SetEncryption(bytes.Repeat([]byte{0x03}, 32)); err != nil {
+		t.Fatalf("SetEncryption: %v", err)
+	}
+	body := "hello"
+	sum := sha256.Sum256([]byte(body))
+	if _, err := f.fsvc.WriteFile(context.Background(), files.WriteFileInput{
+		Owner: "alice", RemotePath: "enc.txt",
+		ExpectedChecksum: hex.EncodeToString(sum[:]), ClientSize: int64(len(body)),
+	}, strings.NewReader(body)); err != nil {
+		t.Fatalf("WriteFile encrypted: %v", err)
+	}
+	f.saveVersion(t, "enc.txt")
+
+	rec := httptest.NewRecorder()
+	f.svc.HandleList(rec, vreq(http.MethodGet, "/api/versions?filename=enc.txt", "alice", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Versions []struct {
+			Size int64 `json:"size"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("parse: %v body=%s", err, rec.Body.String())
+	}
+	if len(out.Versions) != 1 || out.Versions[0].Size != int64(len(body)) {
+		t.Fatalf("加密卷版本列表 size=%v want %d（应为明文逻辑长度，不是密文物理长度）", out.Versions, len(body))
 	}
 }

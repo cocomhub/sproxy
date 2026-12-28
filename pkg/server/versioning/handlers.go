@@ -174,10 +174,14 @@ func (s *Service) BuildVersionList(w http.ResponseWriter, owner, remotePath, rel
 	csStore, _ := s.checksums(context.Background(), owner, "")
 	versions := make([]VersionInfo, 0, len(entries))
 	for _, e := range entries {
+		size := e.Info.Size()
+		if e.HasLogicalSize {
+			size = e.LogicalSize
+		}
 		fi := VersionInfo{
 			Filename:  filepath.ToSlash(remotePath),
 			VersionID: e.VersionID,
-			Size:      e.Info.Size(),
+			Size:      size,
 			// 版本 ID 为毫秒时间戳×1000+随机后缀（见 pkg/files 的 newVersionID），/1000 还原毫秒
 			// 时间戳。`VersionIDTime` 的"回落 mtime"分支在此**已不可达**（非正 ID 被列表侧的
 			// `parseVersionID` 过滤掉，见 version > 0 不变量），保留它只作防御——供未来若出现
