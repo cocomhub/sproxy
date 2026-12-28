@@ -3501,6 +3501,7 @@ WebDAV 子树挂载（RFC 4918）：把请求者 owner 的 `user` 桶暴露为 W
   封装卷封印生效（被封源目录直连读写恒拒 409 / 读视为 404）
 - `PUT` 覆盖写刷新 mtime 为当前时间（不再沿用旧条目的 mtime；`Last-Modified` / 弱 ETag 会随写入更新）。
 - 元数据 sidecar 随操作重链：`COPY` / 硬链接只为目标重建 sidecar 并**保留源 sidecar**；`MOVE` 才迁移源 sidecar（源清除、目标重建）。
+- 删除走统一删除内核：`DELETE` 文件释放主文件配额/卷池、清理 checksum 台账/标签/事件并联动 sidecar（不再裸 FS 删除只清 sidecar）。
 - 错误：`400` 卷集未装配 / 卷不存在；`403` 卷不可用（ACL）；`500` user 桶预建失败；其它状态码由
   WebDAV handler 按 RFC 4918 返回
 - `COPY`/`MOVE` 目标非法 ⇒ **403**：源自身 / 源集合子树 / 源的祖先（含根）——不递归自复制、
