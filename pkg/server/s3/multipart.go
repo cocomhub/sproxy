@@ -691,9 +691,14 @@ func (s *Service) s3AbortMultipart(w http.ResponseWriter, r *http.Request, key s
 		http.Error(w, "s3: 缺 uploadId", http.StatusBadRequest)
 		return
 	}
+	// 会话归属/存在性/key 校验：越权或不存在一律 404，不得删除他人会话的 parts/meta
+	// （也不得用调用方账本去释放他人凭证背书的 part 记账）。
+	root := tnt.Root()
+	if !s.requireMultipartSession(w, root, owner, key, uploadID) {
+		return
+	}
 	// 清全部 parts（遍历 chunk 桶匹配前缀），并**逐个删除即释放**在途 part 记账：abort 是
 	// 「客户端主动放弃」路径，字节已消失，账本必须同步回收（设计 §12.1 第 1 项）。
-	root := tnt.Root()
 	if entries, rerr := root.ReadDir("chunk"); rerr == nil {
 		led := s.newS3PartLedger(owner, tnt)
 		if n, bytes := led.removeSessionParts(root, entries, uploadID); n > 0 {

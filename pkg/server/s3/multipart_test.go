@@ -11,6 +11,7 @@ package s3
 import (
 	"bytes"
 	"crypto/md5" //nolint:gosec // G501: S3 复合 ETag 协议要求 MD5（测试参照实现）
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -553,6 +554,66 @@ func TestMultipartAbort_ClearsSessionAndLedger(t *testing.T) {
 			t.Fatalf("卷不可用 abort = %d, want 400", rec.Code)
 		}
 	})
+}
+
+// TestMultipartAbort_RequiresOwnerAndMatchingKey abort 必须校验会话归属与 key：
+// 否则任意 owner 凭 uploadID 可删除他人会话的 parts/meta（越权破坏），且用自己账本
+// 释放他人背书的分块记账（配额失真）。不存在/不匹配一律 404 且不得触碰会话数据。
+func TestMultipartAbort_RequiresOwnerAndMatchingKey(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	key := "EXAMPLE-mp.bin"
+	uploadID := f.initiate(key)
+	if rec := f.putPart(key, uploadID, 1, []byte("abc")); rec.Code != http.StatusOK {
+		t.Fatalf("putPart = %d", rec.Code)
+	}
+	assertIntact := func(tag string) {
+		t.Helper()
+		if !f.exists(f.partRel(uploadID, 1)) {
+			t.Fatalf("%s 后 part 仍应存在（不得越权删除）", tag)
+		}
+		if !f.exists(f.metaRel(uploadID)) {
+			t.Fatalf("%s 后会话 meta 仍应存在", tag)
+		}
+	}
+
+	// 1) 键不匹配：同一 owner 用其它 key 的 DELETE 不得删除会话。
+	if rec := f.abortSession("EXAMPLE-other.bin", uploadID); rec.Code != http.StatusNotFound {
+		t.Fatalf("key 不匹配 abort = %d, want 404 body=%q", rec.Code, rec.Body.String())
+	}
+	assertIntact("key 不匹配 abort")
+
+	// 2) 跨 owner：另一个 AK（不同 owner）凭同一 uploadID abort 必须 404。
+	const bobAK = "EXAMPLEACCESSKEY0002"
+	const bobOwner = "EXAMPLE-bob-owner"
+	bobSK := bytes.Repeat([]byte{0x3b}, 32)
+	if err := f.ring.UpsertAK(bobAK, bobOwner); err != nil {
+		t.Fatalf("UpsertAK bob: %v", err)
+	}
+	if _, err := f.ring.AddKey(bobAK, bobSK); err != nil {
+		t.Fatalf("AddKey bob: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodDelete, "/s3/"+key+"?uploadId="+uploadID, nil)
+	req.Host = testS3Host
+	now := time.Now()
+	req.Header.Set("x-amz-date", now.UTC().Format("20060102T150405Z"))
+	req.Header.Set("x-amz-content-sha256", hex.EncodeToString(sha256Bytes(nil)))
+	req.Header.Set("Authorization", sigV4Sign(bobAK, hex.EncodeToString(bobSK),
+		req.Method, req.URL.EscapedPath(), req.URL.RawQuery, nil, now))
+	rec := httptest.NewRecorder()
+	f.svc.Handler(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("跨 owner abort = %d, want 404 body=%q", rec.Code, rec.Body.String())
+	}
+	assertIntact("跨 owner abort")
+
+	// 合法 owner+key 仍可正常 abort。
+	if rec := f.abortSession(key, uploadID); rec.Code != http.StatusNoContent {
+		t.Fatalf("合法 abort = %d, want 204", rec.Code)
+	}
+	if f.exists(f.partRel(uploadID, 1)) || f.exists(f.metaRel(uploadID)) {
+		t.Fatal("合法 abort 后会话数据应清除")
+	}
 }
 
 // TestS3CompleteReadBody_ReadError complete 请求体读失败按 400（不是 413）。
