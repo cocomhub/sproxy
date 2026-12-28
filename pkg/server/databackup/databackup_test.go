@@ -9,7 +9,9 @@ import (
 	"compress/gzip"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -678,5 +680,52 @@ func TestBuildPlan_LegacyExtraRootAndSecretsVolume(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("meta 归档应包含 secrets 卷密钥文件: %+v", meta.Entries)
+	}
+}
+
+func TestCreate_RejectsOutOfRootSymlink(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	link := filepath.Join(root, "alice", "user", "escape")
+	if err := os.Symlink("../../../outside", link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf); err == nil ||
+		!strings.Contains(err.Error(), "不安全") {
+		t.Fatalf("越界 symlink 应拒绝归档, got %v", err)
+	}
+}
+
+func TestCreate_RejectsSpecialFile(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix FIFO")
+	}
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skip("mkfifo not available")
+	}
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	fifo := filepath.Join(root, "alice", "user", "pipe.fifo")
+	if out, ferr := exec.Command(mkfifo, fifo).CombinedOutput(); ferr != nil {
+		t.Skipf("mkfifo failed: %v %s", ferr, out)
+	}
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf); err == nil ||
+		!strings.Contains(err.Error(), "不支持的条目类型") {
+		t.Fatalf("FIFO 特殊文件应 fail-closed 拒绝, got %v", err)
 	}
 }

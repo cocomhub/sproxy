@@ -1229,3 +1229,29 @@ func TestRollbackRestoreJournal_RemovesReadOnlyPromotedTarget(t *testing.T) {
 		t.Fatalf("旧目标应恢复: %v %q", err, data)
 	}
 }
+
+func TestApplyRestore_EmptyStorageRoot(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old-empty")
+	if err := os.MkdirAll(oldRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "new-empty")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "new.yaml"),
+		JournalPath: filepath.Join(base, "j.json"),
+	}); err != nil {
+		t.Fatalf("empty root restore: %v", err)
+	}
+	fi, err := os.Stat(newRoot)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("空目标 root 应恢复为目录: %v %+v", err, fi)
+	}
+	entries, err := os.ReadDir(newRoot)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("空目标 root 应保持空: err=%v entries=%v", err, entries)
+	}
+}
