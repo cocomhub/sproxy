@@ -141,20 +141,43 @@ func validateRootCoverageGraph(roots []RootSpec) error {
 		if r.CoveredBy == "" {
 			continue
 		}
-		if r.CoveredBy == r.ID {
-			return fmt.Errorf("databackup: root %q 不能 covered_by 自身", r.ID)
+		if err := validateOneCoveredRoot(r, byID); err != nil {
+			return err
 		}
-		if _, ok := byID[r.CoveredBy]; !ok {
-			return fmt.Errorf("databackup: root %q covered_by 未知 root %q", r.ID, r.CoveredBy)
+	}
+	return nil
+}
+
+func validateOneCoveredRoot(r RootSpec, byID map[string]RootSpec) error {
+	if r.CoveredBy == r.ID {
+		return fmt.Errorf("databackup: root %q 不能 covered_by 自身", r.ID)
+	}
+	outer, ok := byID[r.CoveredBy]
+	if !ok {
+		return fmt.Errorf("databackup: root %q covered_by 未知 root %q", r.ID, r.CoveredBy)
+	}
+	if r.RelativePath == "" {
+		return fmt.Errorf("databackup: root %q covered_by 缺少 relative_path", r.ID)
+	}
+	if r.RelativePath != "." {
+		if err := validateRelEntryPath(r.RelativePath); err != nil {
+			return fmt.Errorf("databackup: root %q relative_path 非法: %w", r.ID, err)
 		}
-		if r.RelativePath == "" {
-			return fmt.Errorf("databackup: root %q covered_by 缺少 relative_path", r.ID)
-		}
-		if r.RelativePath != "." {
-			if err := validateRelEntryPath(r.RelativePath); err != nil {
-				return fmt.Errorf("databackup: root %q relative_path 非法: %w", r.ID, err)
-			}
-		}
+	}
+	return validateCoveredOriginalPath(r, outer)
+}
+
+func validateCoveredOriginalPath(r, outer RootSpec) error {
+	if outer.OriginalPath == "" || r.OriginalPath == "" {
+		return nil
+	}
+	want := filepath.Clean(outer.OriginalPath)
+	if r.RelativePath != "." {
+		want = filepath.Clean(filepath.Join(want, filepath.FromSlash(r.RelativePath)))
+	}
+	if filepath.Clean(r.OriginalPath) != want {
+		return fmt.Errorf("databackup: root %q original_path 与 covered_by=%q relative_path=%q 不一致",
+			r.ID, r.CoveredBy, r.RelativePath)
 	}
 	return nil
 }

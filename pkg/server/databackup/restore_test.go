@@ -557,3 +557,25 @@ func TestRecoverRestoreJournal_RejectsUnsafePathStructure(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRestorePlan_RejectsInconsistentCoveredOriginalPath(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileFull,
+		Roots: []RootSpec{
+			{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true},
+			{
+				ID: "volume:nested", Kind: RootVolume, OriginalPath: filepath.Join(base, "other"),
+				CoveredBy: "storage", RelativePath: "nested", LayoutVer: "2", Exists: true,
+			},
+		},
+	}
+	_, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{"storage": filepath.Join(base, "new")},
+	})
+	if err == nil || !strings.Contains(err.Error(), "original_path") {
+		t.Fatalf("original_path 与 relative_path 不一致应拒绝，got %v", err)
+	}
+}
