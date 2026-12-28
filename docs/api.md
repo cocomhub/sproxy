@@ -897,7 +897,7 @@ n
 
 恢复条目回 `user/` 原路径。
 
-- `file`（必填）：`GET /api/trash` 返回的 `trash_rel`
+- `file`（必填）：`GET /api/trash` 返回的 `trash_rel`；缺省/非归一形态（含 `..`/`.`/重复斜杠）/meta sidecar ⇒ `400`
 - `volume`（可选）：缺省 = **跨卷定位**（条目只存在于软删时所在卷）
 - 响应：`{"success": true, "message": "已恢复"}`
 - 错误：`400` file 为空；条目不存在/目标已存在等 → `files.HTTPError` 状态直传；其它 `500`
@@ -907,7 +907,7 @@ n
 
 **彻底删除单个**回收站条目（回收站内的删除恒为硬删，不受「默认删除方式」配置影响）。
 
-- `file`（必填）：`GET /api/trash` 返回的 `trash_rel`；缺省 ⇒ `400`
+- `file`（必填）：`GET /api/trash` 返回的 `trash_rel`；缺省/非归一形态（含 `..`/`.`/重复斜杠）/meta sidecar ⇒ `400`
 - `volume`（可选）：缺省 = **跨卷定位**（条目只存在于软删时所在卷）
 - 行为：删除主文件 → 删除**同代** meta sidecar（同代 = 同一 `__deleted__` 后缀的 nano；多代软删不会误删别代 meta）；
   **删除成功后**才按原 rel 释放主文件与已删 meta sidecar 的配额（主删除失败不释放、不双放；meta 删除失败保留其配额并打 WARN）
