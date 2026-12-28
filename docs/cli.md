@@ -1006,6 +1006,7 @@ sclient cloud-download --url-file <file>     # 每行 URL 或 URL<TAB>FILENAME
 通过 sproxy 服务端从外部 URL 下载文件（服务端异步执行，落服务端存储后打包 tar.gz 下载到本地）：
 
 - `--keep-files` 跳过清理；`--output-dir` 本地输出目录；`--archive-name` 归档名；
+- `--expect-checksum` / `--fallback-url`（可重复）与 `--meta-extra` 相互独立，链式与 `submit` 均透传服务端；
 - 子命令分步：`submit` / `wait` / `archive` / `download` / `download-archive` / `delete` / `list` /
   `cancel` / `resume-chain` / `resume-download` / `group`（任务组）/ `resume`；
 - 任务状态：`pending | downloading | completed | failed | cancelled`；失败自动重试（`cloud_max_retries`）。
