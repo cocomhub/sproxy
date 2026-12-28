@@ -1048,3 +1048,43 @@ func TestBuildRestorePlan_RejectsWindowsReservedName(t *testing.T) {
 		t.Fatalf("Windows 保留名应拒绝，got %v", err)
 	}
 }
+
+func TestApplyRestore_ForceOverwritesExistingConfig(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	cfgOut := filepath.Join(base, "existing.yaml")
+	if err := os.WriteFile(cfgOut, []byte("old-config"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newRoot := filepath.Join(base, "new")
+	report, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   cfgOut,
+		JournalPath: filepath.Join(base, "j.json"),
+		Force:       true,
+	})
+	if err != nil {
+		t.Fatalf("force 覆盖已有配置应成功: %v", err)
+	}
+	data, rerr := os.ReadFile(cfgOut)
+	if rerr != nil || !strings.Contains(string(data), newRoot) {
+		t.Fatalf("配置未更新: %v %s", rerr, data)
+	}
+	foundBackup := false
+	for _, b := range report.PreRestoreBackups {
+		if content, rerr := os.ReadFile(b); rerr == nil && string(content) == "old-config" {
+			foundBackup = true
+		}
+	}
+	if !foundBackup {
+		t.Fatalf("应保留旧配置 pre-restore 备份: %+v", report.PreRestoreBackups)
+	}
+}

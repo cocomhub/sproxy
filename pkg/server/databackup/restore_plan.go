@@ -341,6 +341,23 @@ func validateRestoreTarget(rootID, target string, force bool) error {
 	return nil
 }
 
+func validateRestoreConfigTarget(target string, force bool) error {
+	fi, err := os.Stat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("databackup: 检查配置输出 %q 失败: %w", target, err)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("databackup: 配置输出路径已存在且是目录: %q", target)
+	}
+	if !force {
+		return fmt.Errorf("databackup: 配置输出路径已存在: %q（如确认覆盖请加 --force，旧文件将先备份为 .pre-restore-*）", target)
+	}
+	return nil
+}
+
 func buildRestoreRoots(manifest Manifest, opts RestoreOptions, physical map[string]string) ([]RestoreRoot, []PathMapping, []string, error) {
 	byID := make(map[string]RootSpec, len(manifest.Roots))
 	for _, r := range manifest.Roots {
@@ -424,7 +441,7 @@ func finalizeRestorePaths(plan *RestorePlan, manifest Manifest, opts RestoreOpti
 			return fmt.Errorf("databackup: --config-out 必须为绝对路径: %q", configRaw)
 		}
 		cfgOut := canonicalRootPath(configRaw)
-		if err := validateRestoreTarget("config", cfgOut, opts.Force); err != nil {
+		if err := validateRestoreConfigTarget(cfgOut, opts.Force); err != nil {
 			return err
 		}
 		plan.ConfigOut = cfgOut
