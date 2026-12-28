@@ -616,6 +616,51 @@ func TestMultipartAbort_RequiresOwnerAndMatchingKey(t *testing.T) {
 	}
 }
 
+// TestCompleteMultipart_RejectsOtherOwner complete 必须校验会话 meta 的 owner：
+// 只比 metaKey 时任意已认证 owner 凭 uploadId+key 可完成/窃取他人会话对象并删除其 parts。
+func TestCompleteMultipart_RejectsOtherOwner(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	key := "EXAMPLE-complete-owner.bin"
+	uploadID := f.initiate(key)
+	recPart := f.putPart(key, uploadID, 1, []byte("abc"))
+	if recPart.Code != http.StatusOK {
+		t.Fatalf("putPart = %d", recPart.Code)
+	}
+	body := completePartsXML([]CompletePart{{PartNumber: 1, ETag: NormalizeETag(recPart.Header().Get("ETag"))}})
+
+	const bobAK = "EXAMPLEACCESSKEY0002"
+	const bobOwner = "EXAMPLE-bob-owner"
+	bobSK := bytes.Repeat([]byte{0x3b}, 32)
+	if err := f.ring.UpsertAK(bobAK, bobOwner); err != nil {
+		t.Fatalf("UpsertAK bob: %v", err)
+	}
+	if _, err := f.ring.AddKey(bobAK, bobSK); err != nil {
+		t.Fatalf("AddKey bob: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/s3/"+key+"?uploadId="+uploadID, bytes.NewReader(body))
+	signRequestAs(req, body, time.Now(), bobAK, hex.EncodeToString(bobSK))
+	rec := httptest.NewRecorder()
+	f.svc.Handler(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("跨 owner complete = %d, want 409 body=%q", rec.Code, rec.Body.String())
+	}
+	if !f.exists(f.partRel(uploadID, 1)) || !f.exists(f.metaRel(uploadID)) {
+		t.Fatal("跨 owner complete 不得删除原会话 part/meta")
+	}
+	if f.exists("user/" + key) {
+		t.Fatal("跨 owner complete 不得生成目标对象")
+	}
+
+	// 会话仍完好：合法 owner 随后可正常 complete。
+	if rec := f.complete(key, uploadID, []CompletePart{{PartNumber: 1, ETag: NormalizeETag(recPart.Header().Get("ETag"))}}); rec.Code != http.StatusOK {
+		t.Fatalf("合法 complete = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if !f.exists("user/" + key) {
+		t.Fatal("合法 complete 后应生成对象")
+	}
+}
+
 // TestS3CompleteReadBody_ReadError complete 请求体读失败按 400（不是 413）。
 func TestS3CompleteReadBody_ReadError(t *testing.T) {
 	t.Parallel()

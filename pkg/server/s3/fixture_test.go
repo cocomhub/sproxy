@@ -305,11 +305,16 @@ func sha256Bytes(b []byte) []byte {
 
 // signRequest 给请求补齐三个签名头（Host 固定 testS3Host / x-amz-date=now）。
 func signRequest(req *http.Request, body []byte, now time.Time, skHex string) {
+	signRequestAs(req, body, now, testS3AK, skHex)
+}
+
+// signRequestAs 指定 AK 签名（多 owner 越权用例）。
+func signRequestAs(req *http.Request, body []byte, now time.Time, ak, skHex string) {
 	req.Host = testS3Host
 	req.Header.Set("x-amz-date", now.UTC().Format("20060102T150405Z"))
 	req.Header.Set("x-amz-content-sha256", hex.EncodeToString(sha256Bytes(body)))
 	req.Header.Set("Authorization",
-		sigV4Sign(testS3AK, skHex, req.Method, req.URL.EscapedPath(), req.URL.RawQuery, body, now))
+		sigV4Sign(ak, skHex, req.Method, req.URL.EscapedPath(), req.URL.RawQuery, body, now))
 }
 
 // do 直调 Handler（不监听端口）：构造请求、按需补签名、返回 recorder。

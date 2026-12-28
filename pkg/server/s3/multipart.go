@@ -342,9 +342,10 @@ func (s *Service) s3CompletePrepare(w http.ResponseWriter, r *http.Request, key 
 		http.Error(w, "s3: "+verr.Error(), http.StatusBadRequest)
 		return nil, false
 	}
-	// 6. 会话归属校验：meta 缺失或内容 != 当前 key → 409。
-	_, metaKey, merr := ReadMultipartMeta(root, uploadID)
-	if merr != nil || metaKey != key {
+	// 6. 会话归属校验：meta 缺失 / owner 不匹配 / 内容 != 当前 key → 409
+	// （chunk 桶按卷共享，meta owner 是跨 owner 越权的唯一判据，不能只看 key）。
+	metaOwner, metaKey, merr := ReadMultipartMeta(root, uploadID)
+	if merr != nil || metaOwner != owner || metaKey != key {
 		http.Error(w, "s3: 会话无效或 key 不匹配", http.StatusConflict)
 		return nil, false
 	}
