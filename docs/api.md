@@ -2909,6 +2909,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 删除用户卷。
 
 - owner 校验：跨 owner 404（防枚举）；被**活跃同步任务引用**（pending/syncing/retrying）→ 409
+- 删除成功同步清理该卷缓存事实/条目与**运行期缓存池绑定**（不残留绑定阻塞删池／同名重建继承旧池）
 - 响应：`{"success": true}`
 
 ### Web UI

@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -200,5 +201,53 @@ func TestUpdateCacheSettings_RejectsUnknownPool(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "meta", "cache-bindings.ui.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("被拒后不应写覆盖文件: %v", err)
+	}
+}
+
+// TestForgetVolume_ClearsRuntimeBinding 卷删除/回滚清除缓存事实时必须同步清运行期绑定：
+// 否则已删用户卷仍以 boundVolumesForPool 占住缓存池（PoolUsers 阻塞删池），同名重建还会
+// 继承旧池绑定（指向错误远端内容）。
+func TestForgetVolume_ClearsRuntimeBinding(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.StorageRoot = root
+	cfg.CachePools = []config.CachePoolConfig{
+		{Name: "p1", Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}}},
+		{Name: "p2", Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}}},
+	}
+	cfg.Volumes = []config.VolumeConfig{
+		{Name: "main", Root: root},
+		{Name: "ext", Type: "webdav", Extra: map[string]any{"cache": map[string]any{"enabled": true, "pool": "p1"}}},
+	}
+	w, err := Build(t.Context(), cfg, cfg.StorageRoot, testLogger())
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	w.stopEvictWorkersForTest()
+	t.Cleanup(func() { _ = w.Close() })
+	w.setRuntimeBinding("ext", "p2")
+	if err := w.saveRuntimeBindings(); err != nil {
+		t.Fatalf("saveRuntimeBindings: %v", err)
+	}
+	if got := w.runtimeBinding("ext"); got != "p2" {
+		t.Fatalf("前置 runtimeBinding=%q want p2", got)
+	}
+	if users := w.PoolUsers("p2"); len(users) == 0 {
+		t.Fatal("前置 PoolUsers(p2) 应包含 ext")
+	}
+	w.ForgetVolume("ext")
+	if got := w.runtimeBinding("ext"); got != "" {
+		t.Fatalf("ForgetVolume 后 runtimeBinding 应清空, got %q", got)
+	}
+	if users := w.PoolUsers("p2"); len(users) != 0 {
+		t.Fatalf("ForgetVolume 后 PoolUsers(p2) 应不含已删卷: %v", users)
+	}
+	raw, rerr := os.ReadFile(filepath.Join(root, "meta", "cache-bindings.ui.yaml"))
+	if rerr != nil {
+		t.Fatalf("读取绑定文件: %v", rerr)
+	}
+	if strings.Contains(string(raw), "ext") {
+		t.Fatalf("绑定覆盖文件不应残留已删卷: %s", raw)
 	}
 }
