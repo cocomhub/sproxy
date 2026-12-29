@@ -395,7 +395,7 @@ func cleanArchiveEntryName(name string) (string, error) {
 		return "", fmt.Errorf("databackup: 非法归档路径 %q", name)
 	}
 	raw := strings.TrimSuffix(name, "/")
-	for _, seg := range strings.Split(raw, "/") {
+	for seg := range strings.SplitSeq(raw, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return "", fmt.Errorf("databackup: 非法归档路径段 %q", name)
 		}

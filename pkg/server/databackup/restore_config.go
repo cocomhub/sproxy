@@ -166,7 +166,7 @@ func rewriteRestoreLoggingFile(root *yaml.Node, plan *RestorePlan, warnings *[]s
 func relocatedLogPath(plan *RestorePlan, oldPath string) string {
 	baseDir := filepath.Dir(plan.ConfigOut)
 	baseName := filepath.Base(oldPath)
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		sub := "logs"
 		if i > 0 {
 			sub = fmt.Sprintf("logs-%d", i)

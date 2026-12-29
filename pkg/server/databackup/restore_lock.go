@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/cocomhub/sproxy/pkg/leader"
@@ -86,9 +87,9 @@ func acquireRestoreLocks(paths []string) ([]*leader.FileLock, error) {
 }
 
 func releaseRestoreLocks(locks []*leader.FileLock) {
-	for i := len(locks) - 1; i >= 0; i-- {
-		if locks[i] != nil {
-			_ = locks[i].Release()
+	for _, lock := range slices.Backward(locks) {
+		if lock != nil {
+			_ = lock.Release()
 		}
 	}
 }

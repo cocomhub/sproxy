@@ -166,7 +166,7 @@ func validatePlatformEntryPath(rel string) error {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	for _, seg := range strings.Split(rel, "/") {
+	for seg := range strings.SplitSeq(rel, "/") {
 		if err := validateWindowsPathSegment(seg); err != nil {
 			return err
 		}
