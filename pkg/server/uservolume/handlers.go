@@ -376,13 +376,17 @@ func (s *Service) CreatePlainUserVolume(
 	// Capacity 回填（B3-I1）：委托配额经底层池子 Scope 生效，Volume.Capacity 一并带配额，
 	// 使 /api/volumes（卷仪表）与 /api/volumes/user（卷管理）对封装卷显示一致容量——此前
 	// 建卷不加 Capacity，仪表读 v.Capacity 恒 0 显示「不限」与实际 507 冲突。
+	// 生效上限必须先于 backend/卷集登记计算并回填到 v（可能来自持久化继承而非请求值）：
+	// 旧实现用请求 v（capacity=0）进 Set ⇒ `/api/volumes` 等运行时视图显示「不限」，
+	// 但 WrapStorageVolume 已按继承的 limit 强制配额（两侧口径不一致）。
+	limitPath := capacity.VolumeLimitPath(s.userVolumes.Root(), owner, req.Name)
+	limit, baselineUsed := loadUserVolumeAccounting(limitPath, req)
+	v.Capacity = limit
 	be, err := registry.NewBackend(volCtx, v)
 	if err != nil {
 		sendJSON(w, map[string]string{"error": "type 未注册或 extra 非法: " + err.Error()}, http.StatusBadRequest)
 		return
 	}
-	limitPath := capacity.VolumeLimitPath(s.userVolumes.Root(), owner, req.Name)
-	limit, baselineUsed := loadUserVolumeAccounting(limitPath, req)
 	// 缓存装饰的卷事实登记：必须在 WrapStorageVolume 之前——运行期建卷此刻尚未落盘/
 	// 注册进卷集合，装饰器查不到卷事实就不会缓存（配置了 extra.cache 却无声不生效）。
 	//
