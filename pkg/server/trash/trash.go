@@ -120,7 +120,7 @@ func (s *Service) walkEntries(trashAbs, volumeName string, out *[]Entry) fs.Walk
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		idx := strings.Index(rel, files.TrashDeletedSuffix())
+		idx := strings.LastIndex(rel, files.TrashDeletedSuffix())
 		if idx < 0 {
 			return nil
 		}
