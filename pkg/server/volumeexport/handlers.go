@@ -397,6 +397,12 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
 	explicitVol := r.URL.Query().Get("volume")
 	overwrite := r.URL.Query().Get("overwrite") == "true"
+	// 显式卷的 ACL/存在性预检（与导出 ListSources 同口径）：在读取/暂存请求体之前拒绝
+	// 未知/无权卷，避免先把整份 tar spool 到临时目录再逐条 WriteFile 失败。
+	if explicitVol != "" && !s.importVolumeAllowed(owner, explicitVol) {
+		sendJSON(w, resp{Success: false, Message: msgVolumeNotAllowed}, http.StatusForbidden)
+		return
+	}
 
 	res := ImportResult{Success: true, Message: "导入完成"}
 
@@ -470,6 +476,15 @@ func (s *Service) rejectMalformedManifest(w http.ResponseWriter, r *http.Request
 			res.Skipped, res.Failed, overwrite),
 	})
 	sendJSON(w, res, http.StatusOK)
+}
+
+// importVolumeAllowed 判断显式目标卷是否存在于 owner 视图且 ACL 放行（导出同口径）。
+func (s *Service) importVolumeAllowed(owner, name string) bool {
+	if s == nil || s.set() == nil {
+		return false
+	}
+	v, ok := s.set().ByNameFor(owner, name)
+	return ok && v.Authorize(owner)
 }
 
 // maxImportEntryBytes 是导入单条目上限（超过拒绝，不截断）。

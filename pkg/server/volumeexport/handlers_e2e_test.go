@@ -532,3 +532,25 @@ func TestHandleExport_ManifestUsesStreamedEntry(t *testing.T) {
 			mf.Files[0].Checksum, hex.EncodeToString(want[:]))
 	}
 }
+
+// TestHandleImport_UnauthorizedVolumeIs403BeforeBody 锁定导入的显式卷也必须像导出一样
+// 在读取/落盘请求体前做 ACL/存在性拒绝：旧实现不校验显式卷，先 spool 整个 tar，再逐条
+// WriteFile 失败，回 200 + failed/errors（且大 body 已写满临时目录）。
+func TestHandleImport_UnauthorizedVolumeIs403BeforeBody(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	read := false
+	body := readerFunc(func(p []byte) (int, error) { read = true; return 0, io.EOF })
+	rec := httptest.NewRecorder()
+	f.svc.HandleImport(rec, req(http.MethodPost, "/api/volumes/import?volume=no-such-vol", "alice", body))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("未知/无权显式卷应 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if read {
+		t.Fatal("显式卷校验失败时不得读取请求体（避免无谓 spool 大 tar）")
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
