@@ -408,17 +408,29 @@ func (s *Store) Delete(owner, name string) error {
 }
 
 // ForgetIndexedVolume 把**本 owner** 的卷从按名索引中移除（删除成功后调用；索引未建立
-// 时为空操作）。不同 owner 的同名卷不受影响；若该名字此前是重名哨兵，删除后已无从得知
-// 剩余唯一 owner ⇒ 保持 nil（下次重建索引时恢复）。
+// 时为空操作）。不同 owner 的同名卷不受影响；删除后按 byKey 重新计算按名归属：
+// 恰好剩一个 owner 的唯一卷 ⇒ 恢复可按名查到（旧实现遇到重名 nil 哨兵直接 return，
+// 存活卷直到进程重启都不可按名解析）；仍重名 ⇒ 继续 nil fail-closed；无剩余 ⇒ 删除键。
 func (s *Store) ForgetIndexedVolume(owner, name string) {
 	s.muMu.Lock()
 	defer s.muMu.Unlock()
 	delete(s.byKey, indexVolumeKey(owner, name))
-	entry, ok := s.byName[name]
-	if !ok || entry == nil || entry.owner != owner {
-		return
+	var sole *IndexedVolume
+	n := 0
+	for _, e := range s.byKey {
+		if e != nil && e.vol.Name == name {
+			sole = e
+			n++
+		}
 	}
-	delete(s.byName, name)
+	switch n {
+	case 0:
+		delete(s.byName, name)
+	case 1:
+		s.byName[name] = sole
+	default:
+		s.byName[name] = nil
+	}
 }
 
 // ScanRestore 扫描全部 owner 的 meta/volume/，返回全部用户卷（重启装配恢复用）。
