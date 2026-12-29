@@ -211,3 +211,25 @@ func TestBackupCLI_ConfigProfileDoesNotCreateMissingStorageRoot(t *testing.T) {
 		t.Fatalf("config profile 不应创建缺失的 storage_root: %v", err)
 	}
 }
+
+func TestBackupCLI_ExistingOutputRejectedBeforeLockArtifacts(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(root), "existing.tar.gz")
+	if err := os.WriteFile(archive, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "输出文件已存在") {
+		t.Fatalf("已存在输出应拒绝, got %v", err)
+	}
+	if data, rerr := os.ReadFile(archive); rerr != nil || string(data) != "keep" {
+		t.Fatalf("已存在输出不得被改写: %v %q", rerr, data)
+	}
+	if _, serr := os.Stat(filepath.Join(root, ".__locks")); !os.IsNotExist(serr) {
+		t.Fatalf("输出已存在应在加锁前拒绝，不得创建 .__locks: %v", serr)
+	}
+}

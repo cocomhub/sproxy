@@ -172,8 +172,21 @@ func loadBackupCreateKey(plan *databackup.Plan, keyFile string) ([]byte, error) 
 	return loadArchiveKey(keyFile)
 }
 
+func ensureBackupOutputAbsent(output string) error {
+	cleaned := filepath.Clean(output)
+	if _, err := os.Stat(cleaned); err == nil {
+		return fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", cleaned)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("检查输出路径 %q: %w", cleaned, err)
+	}
+	return nil
+}
+
 func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOptions, out io.Writer) error {
 	if err := validateBackupCreateOptions(opts); err != nil {
+		return err
+	}
+	if err := ensureBackupOutputAbsent(opts.Output); err != nil {
 		return err
 	}
 	rawCfg, err := os.ReadFile(configPath)
@@ -221,10 +234,8 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 
 func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte) (string, string, error) {
 	output = filepath.Clean(output)
-	if _, serr := os.Stat(output); serr == nil {
-		return "", "", fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", output)
-	} else if !os.IsNotExist(serr) {
-		return "", "", fmt.Errorf("检查输出路径 %q: %w", output, serr)
+	if oerr := ensureBackupOutputAbsent(output); oerr != nil {
+		return "", "", oerr
 	}
 	dir := filepath.Dir(output)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
