@@ -26,6 +26,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,6 +86,13 @@ type volumeExportSource struct {
 	rel     string        // 租户根相对路径（user/<relName>）
 }
 
+// volumeExportWritten 是已成功写入 tar 的条目及其摘要（manifest 只列实际写入项；
+// checksum 在流式写入 tar 的同时计算，保证与 tar 字节一致）。
+type volumeExportWritten struct {
+	src   volumeExportSource
+	entry ManifestEntry
+}
+
 // exportVolumeHandler 处理 GET /api/volumes/export?volume=<name>[&strict=true]。
 //
 // 流式语义：枚举 owner 卷视图内（或指定卷）user 桶全部文件（递归）→ 逐文件 tar 写入
@@ -123,18 +132,14 @@ func (s *Service) HandleExport(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	tw := tar.NewWriter(w)
-	warnings, werr := s.writeEntries(r.Context(), tw, sources, strict)
+	written, warnings, werr := s.writeEntries(r.Context(), tw, sources, strict)
 	if werr != nil {
 		_ = tw.Close()
 		return
 	}
 
 	// 尾部 manifest.json（每一条目相对路径 + SHA-256 + size + mtime + 台账交叉校验）。
-	mf, merr := s.buildManifest(owner, sources, volName, strict)
-	if merr != nil {
-		_ = tw.Close()
-		return
-	}
+	mf := s.buildManifest(owner, written, volName)
 	mf.Warn = warnings
 	writeExportManifest(tw, mf)
 	_ = tw.Close()
@@ -156,48 +161,39 @@ func (s *Service) resolveVolName(explicitVol string) string {
 
 // writeExportEntries 逐文件写入 tar 条目（strict=false 时失败记 warning 继续；
 // strict=true 时首个条目失败即中止并返回错误）。
-func (s *Service) writeEntries(ctx context.Context, tw *tar.Writer, sources []volumeExportSource, strict bool) ([]string, error) {
+func (s *Service) writeEntries(ctx context.Context, tw *tar.Writer, sources []volumeExportSource, strict bool) ([]volumeExportWritten, []string, error) {
+	var written []volumeExportWritten
 	var warnings []string
 	for _, sv := range sources {
-		if err := s.writeEntry(ctx, tw, sv); err != nil {
+		entry, err := s.writeEntry(ctx, tw, sv)
+		if err != nil {
 			if strict {
 				s.logger.Warn("导出卷：strict 中止", "file", sv.relName, "error", err)
-				return warnings, err
+				return written, warnings, err
 			}
 			warnings = append(warnings, fmt.Sprintf("%s: %v", sv.relName, err))
 			continue
 		}
+		written = append(written, volumeExportWritten{src: sv, entry: entry})
 	}
-	return warnings, nil
+	return written, warnings, nil
 }
 
 // buildExportManifest 构造导出 manifest（含台账交叉校验）。strict=true 且单文件读失败时
 // 返回错误（调用方中止导出）。
-func (s *Service) buildManifest(owner string, sources []volumeExportSource, volName string, strict bool) (Manifest, error) {
+func (s *Service) buildManifest(owner string, written []volumeExportWritten, volName string) Manifest {
 	mf := Manifest{Volume: volName}
 	ledger := s.checksums(owner)
-	for _, src := range sources {
-		cs, cerr := s.checksumOf(src.root, src.rel)
-		if cerr != nil {
-			if strict {
-				return mf, cerr
-			}
-			continue // 单文件读失败（并发删）：manifest 缺该条目（宽松）
-		}
-		entry := ManifestEntry{
-			Path:     filepath.ToSlash(src.rel),
-			Size:     src.size,
-			MTime:    src.mtime.UnixNano(),
-			Checksum: cs,
-		}
+	for _, w := range written {
+		entry := w.entry
 		if ledger != nil {
-			if v, ok := ledgerGetVolume(ledger, src.volName, filepath.ToSlash(src.rel)); ok {
+			if v, ok := ledgerGetVolume(ledger, w.src.volName, entry.Path); ok {
 				entry.Ledger = v
 			}
 		}
 		mf.Files = append(mf.Files, entry)
 	}
-	return mf, nil
+	return mf
 }
 
 // writeExportManifest 把 manifest.json 条目写入 tar 末尾（序列化失败时静默跳过）。
@@ -344,19 +340,19 @@ func (w *volumeUserWalker) addFile(childRel string, e os.DirEntry) {
 
 // writeVolumeExportEntry 把单个文件以 user/<relName> 条目写入 tar（流式边读边写）。
 // 源在写前被并发删除/修改导致 Open 失败 → 返回错误（调用方按宽松/严格处置）。
-func (s *Service) writeEntry(ctx context.Context, tw *tar.Writer, src volumeExportSource) error {
+func (s *Service) writeEntry(ctx context.Context, tw *tar.Writer, src volumeExportSource) (ManifestEntry, error) {
 	f, err := rootfs.OpenUserVisibleRead(src.root, src.rel)
 	if err != nil {
-		return err
+		return ManifestEntry{}, err
 	}
 	defer func() { _ = f.Close() }()
 	stater, ok := f.(interface{ Stat() (os.FileInfo, error) })
 	if !ok {
-		return fmt.Errorf("导出句柄不支持 Stat: %T", f)
+		return ManifestEntry{}, fmt.Errorf("导出句柄不支持 Stat: %T", f)
 	}
 	info, serr := stater.Stat()
 	if serr != nil {
-		return serr
+		return ManifestEntry{}, serr
 	}
 	if err := tw.WriteHeader(&tar.Header{
 		Name:    "user/" + filepath.ToSlash(src.relName),
@@ -364,12 +360,26 @@ func (s *Service) writeEntry(ctx context.Context, tw *tar.Writer, src volumeExpo
 		Size:    info.Size(),
 		ModTime: info.ModTime(),
 	}); err != nil {
-		return err
+		return ManifestEntry{}, err
 	}
-	if _, err := iocopy.CopyWithContext(ctx, tw, f); err != nil {
-		return err
+	// 单次流式写入：checksum/size 直接来自实际写入 tar 的字节（限长到 header size，
+	// 防止读期间文件增长导致 tar 溢出；短读则报错不写 manifest）。不再在写完后二次重读
+	// 源文件——那会与 tar 内容不一致（并发修改）且漏记实际未写入的条目。
+	h := sha256.New()
+	limited := io.LimitReader(f, info.Size())
+	n, cerr := iocopy.CopyWithContext(ctx, tw, io.TeeReader(limited, h))
+	if cerr != nil {
+		return ManifestEntry{}, cerr
 	}
-	return nil
+	if n != info.Size() {
+		return ManifestEntry{}, fmt.Errorf("文件在导出中被截断（期望 %d 字节，实际 %d）", info.Size(), n)
+	}
+	return ManifestEntry{
+		Path:     filepath.ToSlash(src.rel),
+		Size:     n,
+		MTime:    info.ModTime().UnixNano(),
+		Checksum: hex.EncodeToString(h.Sum(nil)),
+	}, nil
 }
 
 // importVolumeHandler 处理 POST /api/volumes/import?volume=<name>[&overwrite=true]。

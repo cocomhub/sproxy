@@ -40,7 +40,6 @@ func (h *Handlers) wireVolumeExport() {
 			return nil
 		},
 		h.localVolumeFileExists,
-		FileChecksumRoot,
 		h.logger,
 		func(ctx context.Context, evt volumeexport.Record) {
 			h.RecordAudit(ctx, AuditEvent{

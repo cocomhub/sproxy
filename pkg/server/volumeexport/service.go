@@ -29,7 +29,6 @@ type Service struct {
 	fileService      func() *files.Service
 	checksumStoreFor func(owner string) ChecksumStore
 	localFileExists  func(volName, owner, rel string) (bool, error)
-	fileChecksum     func(root *storage.Root, rel string) (string, error)
 	logger           *slog.Logger
 	recordAudit      func(ctx context.Context, evt Record)
 }
@@ -51,7 +50,6 @@ func (s *Service) SetDeps(volSet func() *registry.Set,
 	fileService func() *files.Service,
 	checksumStoreFor func(owner string) ChecksumStore,
 	localFileExists func(volName, owner, rel string) (bool, error),
-	fileChecksum func(root *storage.Root, rel string) (string, error),
 	logger *slog.Logger,
 	recordAudit func(context.Context, Record)) {
 	if s == nil {
@@ -59,7 +57,7 @@ func (s *Service) SetDeps(volSet func() *registry.Set,
 	}
 	s.volSet, s.volumeTenant, s.tenantFor = volSet, volumeTenant, tenantFor
 	s.fileService, s.checksumStoreFor = fileService, checksumStoreFor
-	s.localFileExists, s.fileChecksum = localFileExists, fileChecksum
+	s.localFileExists = localFileExists
 	s.logger, s.recordAudit = logger, recordAudit
 }
 
@@ -145,11 +143,3 @@ type volumeKeyedGetter interface {
 
 // msgExportUnavailable 是「导出功能未装配」文案。
 const msgExportUnavailable = "卷导出功能未装配"
-
-// checksumOf 计算文件摘要（能力未注入 ⇒ 显式报错，**绝不**静默返回空摘要）。
-func (s *Service) checksumOf(root *storage.Root, rel string) (string, error) {
-	if s == nil || s.fileChecksum == nil {
-		return "", errNotWired
-	}
-	return s.fileChecksum(root, rel)
-}

@@ -91,19 +91,7 @@ func newFixtureWithQuotaLimit(t *testing.T, limit int64) *fixture {
 			}
 			return true, nil
 		},
-		func(r *storage.Root, rel string) (string, error) {
-			// 真实语义：整文件 SHA-256（这里用 Root 读明文）。
-			f, oerr := r.Open(rel)
-			if oerr != nil {
-				return "", oerr
-			}
-			defer func() { _ = f.Close() }()
-			h := sha256.New()
-			if _, cerr := io.Copy(h, f); cerr != nil {
-				return "", cerr
-			}
-			return hex.EncodeToString(h.Sum(nil)), nil
-		},
+
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		func(context.Context, Record) {})
 	return &fixture{svc: s, root: root, dir: dir, set: set, tnt: tnt, quota: scope}
@@ -284,7 +272,7 @@ func TestListSources_LegacyNoVolSet(t *testing.T) {
 		func(owner string) *storage.Tenant { return tnt },
 		nil, nil,
 		func(volName, owner, rel string) (bool, error) { return false, nil },
-		nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+		slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 
 	srcs, lerr := s.ListSources("alice", "")
 	if lerr != nil {
@@ -519,5 +507,28 @@ func checkMalformedManifestRejected(t *testing.T, badManifest string) {
 	}
 	if _, serr := os.Stat(filepath.Join(f.dir, "alice", "user", "a.txt")); !os.IsNotExist(serr) {
 		t.Fatalf("畸形 manifest 时不得写入目标文件: %v", serr)
+	}
+}
+
+// TestHandleExport_ManifestUsesStreamedEntry 锁定 manifest 的 checksum 必须来自**实际写入 tar
+// 的字节流**（单次读取），而不是写完后再次读源文件（旧 buildManifest 二次重算：并发修改/
+// 删除会让 manifest 与 tar 内容不一致，且失败跳过的条目仍可能被列进 manifest）。
+func TestHandleExport_ManifestUsesStreamedEntry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.writeUserFile(t, "a.txt", "alpha")
+	rec := httptest.NewRecorder()
+	f.svc.HandleExport(rec, req(http.MethodGet, "/api/volumes/export?volume=main", "alice", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	files, mf := parseTar(t, rec.Body.Bytes())
+	if mf == nil || len(mf.Files) != 1 {
+		t.Fatalf("manifest 应有 1 条, got %+v", mf)
+	}
+	want := sha256.Sum256(files["user/a.txt"])
+	if mf.Files[0].Checksum != hex.EncodeToString(want[:]) {
+		t.Fatalf("manifest checksum=%q, want tar 内容摘要 %q（不得二次重读源文件）",
+			mf.Files[0].Checksum, hex.EncodeToString(want[:]))
 	}
 }
