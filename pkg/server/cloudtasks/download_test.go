@@ -484,3 +484,48 @@ func TestCreateTaskEndpoints_RejectUnsafeFallbackURL(t *testing.T) {
 		}
 	}
 }
+
+// captureQuerierTasks 记录 ListTasks 构造的 TaskFilter（嵌入 stubTasks 复用接口实现）。
+type captureQuerierTasks struct {
+	*stubTasks
+	got cloud.TaskFilter
+}
+
+func (c *captureQuerierTasks) QueryTasks(f cloud.TaskFilter, _ string) ([]*cloud.CloudTask, int) {
+	c.got = f
+	return nil, 0
+}
+
+func (c *captureQuerierTasks) VolumeCounts(cloud.TaskFilter, string) map[string]int { return nil }
+
+// TestListTasks_NoSinceMeansZeroFilter 锁定 since 缺省不得构造成 1970 过滤时间：
+// 旧实现 parseInt64Param("")=0 ⇒ time.Unix(0,0) 非零 ⇒ 会静默滤掉 UpdatedAt 为零值的
+// 历史/合成任务（与「Since 非零时才过滤」契约不符）。
+func TestListTasks_NoSinceMeansZeroFilter(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		query string
+		zero  bool
+		unix  int64
+	}{
+		{"", true, 0},
+		{"status=completed", true, 0},
+		{"since=100", false, 100},
+	}
+	for _, tc := range cases {
+		ct := &captureQuerierTasks{stubTasks: &stubTasks{}}
+		svc := &Service{deps: Deps{Tasks: ct, Audit: &stubAudit{}}}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/cloud/tasks?"+tc.query, nil)
+		svc.ListTasks(rec, req, "o")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("query=%q status=%d", tc.query, rec.Code)
+		}
+		if ct.got.Since.IsZero() != tc.zero {
+			t.Fatalf("query=%q Since.IsZero=%v, want %v (got %v)", tc.query, ct.got.Since.IsZero(), tc.zero, ct.got.Since)
+		}
+		if !tc.zero && ct.got.Since.Unix() != tc.unix {
+			t.Fatalf("query=%q Since.Unix=%d, want %d", tc.query, ct.got.Since.Unix(), tc.unix)
+		}
+	}
+}
