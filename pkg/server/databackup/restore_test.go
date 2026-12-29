@@ -47,7 +47,7 @@ func buildTestArchive(t *testing.T, root string, cfgData []byte) string {
 
 func TestApplyRestore_FullRoundTripAndPathRewrite(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	oldRoot := filepath.Join(base, "old-data")
 	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestBuildRestorePlan_RejectsCrossLayoutVersion(t *testing.T) {
 
 func TestApplyRestore_RewritesStateStoreDir(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	oldRoot := filepath.Join(base, "old-data")
 	oldState := filepath.Join(base, "old-state")
 	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
@@ -664,7 +664,7 @@ func TestApplyRestore_RejectsExistingConfigStagingPath(t *testing.T) {
 
 func TestApplyRestore_LegacyExtraRootSecretsAndLegacyKeys(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	oldRoot := filepath.Join(base, "old-storage")
 	oldKeys := filepath.Join(base, "old-keys")
 	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
@@ -1054,7 +1054,7 @@ func TestBuildRestorePlan_RejectsWindowsReservedName(t *testing.T) {
 
 func TestApplyRestore_ForceOverwritesExistingConfig(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	oldRoot := filepath.Join(base, "old")
 	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1302,7 +1302,7 @@ func TestApplyRestore_CanceledContextRollsBack(t *testing.T) {
 
 func TestRewriteRestoreConfig_LogPathAvoidsTargetRoot(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	targetLogs := filepath.Join(base, "logs")
 	plan := &RestorePlan{
 		ConfigOut: filepath.Join(base, "sproxy.yaml"),
@@ -1326,7 +1326,7 @@ func TestRewriteRestoreConfig_LogPathAvoidsTargetRoot(t *testing.T) {
 
 func TestBuildPlanAndRestore_DynamicLocalUserVolumeRootOutsideStorage(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	storage := filepath.Join(base, "storage")
 	extRoot := filepath.Join(base, "external-local-vol")
 	if err := os.MkdirAll(filepath.Join(storage, "alice", "meta", "volume"), 0o755); err != nil {
@@ -1522,7 +1522,7 @@ func TestRecoverRestoreJournal_ConfigStagedAndOldMoved(t *testing.T) {
 
 func TestApplyRestore_CacheAwaitingUploadPreserved(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	storage := filepath.Join(base, "storage")
 	cacheDir := filepath.Join(base, "cache-disk")
 	if err := os.MkdirAll(filepath.Join(storage, "meta", "cache"), 0o755); err != nil {

@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -385,13 +386,7 @@ func TestGracefulRestart_StartChildPassesProcessLock(t *testing.T) {
 		t.Fatalf("ExtraFiles 应含 listener + 进程锁，got %d", len(cmd.ExtraFiles))
 	}
 	wantEnv := envProcessLockFD + "=" + strconv.Itoa(restartLockFD)
-	found := false
-	for _, e := range cmd.Env {
-		if e == wantEnv {
-			found = true
-			break
-		}
-	}
+	found := slices.Contains(cmd.Env, wantEnv)
 	if !found {
 		t.Fatalf("子进程环境缺少 %s", wantEnv)
 	}

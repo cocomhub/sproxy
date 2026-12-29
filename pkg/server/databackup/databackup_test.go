@@ -548,7 +548,7 @@ func TestBuildPlanWithOptions_ExternalSnapshotRootClearsStateBlocker(t *testing.
 
 func TestCanonicalRootPathAndOutputCheckFollowSymlinkAncestors(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := canonicalRootPath(t.TempDir())
 	realRoot := filepath.Join(base, "real-root")
 	mustMkdir(t, realRoot)
 	link := filepath.Join(base, "link-root")
