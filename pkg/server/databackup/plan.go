@@ -41,10 +41,15 @@ func BuildPlanWithOptions(cfg *config.Config, profile Profile, opts PlanOptions)
 	if err != nil {
 		return nil, err
 	}
-	if profile == ProfileFull {
+	switch profile {
+	case ProfileFull:
 		dyn, warnings := discoverDynamicLocalVolumeRoots(cfg)
 		candidates = append(candidates, dyn...)
 		plan.Warnings = append(plan.Warnings, warnings...)
+	case ProfileMeta:
+		dyn, warnings := discoverDynamicLocalVolumeRoots(cfg)
+		plan.Warnings = append(plan.Warnings, warnings...)
+		plan.Warnings = append(plan.Warnings, metaExternalLocalVolumeWarnings(dyn, plan.StorageRoot)...)
 	}
 	plan.Roots = buildRootGraph(candidates)
 	plan.Excluded = append(plan.Excluded, planExcludedRules(profile)...)
@@ -620,6 +625,17 @@ func discoverDynamicLocalVolumeRoots(cfg *config.Config) ([]RootSpec, []string) 
 		warnings = append(warnings, warns...)
 	}
 	return out, warnings
+}
+
+func metaExternalLocalVolumeWarnings(roots []RootSpec, storageRoot string) []string {
+	var warnings []string
+	for _, r := range roots {
+		if _, ok := pathWithin(r.OriginalPath, storageRoot); ok {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("meta profile 不包含动态本地用户卷 %s 的物理数据 root %q；恢复后该卷记录路径保持不变，需单独恢复/映射数据", r.ID, r.OriginalPath))
+	}
+	return warnings
 }
 
 func discoverOwnerLocalVolumeRoots(storageRoot, owner string) ([]RootSpec, []string) {

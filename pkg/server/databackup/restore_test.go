@@ -1618,3 +1618,128 @@ func TestApplyRestore_CacheAwaitingUploadPreserved(t *testing.T) {
 		t.Fatalf("恢复后重新计划应仍识别缓存待上传: %+v", restoredPlan.CachePending)
 	}
 }
+
+func TestBuildPlan_MetaProfileWarnsDynamicExternalLocalVolume(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	storage := filepath.Join(base, "storage")
+	extRoot := filepath.Join(base, "external-local-vol")
+	if err := os.MkdirAll(filepath.Join(storage, "alice", "meta", "volume"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(extRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec, merr := json.Marshal(map[string]any{
+		"name": "localv", "type": "local", "owner": "alice", "root": extRoot,
+	})
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if werr := os.WriteFile(filepath.Join(storage, "alice", "meta", "volume", "localv.json"), rec, 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	cfg := &config.Config{StorageRoot: storage, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundRoot := false
+	for _, r := range plan.Roots {
+		if r.ID == "user:alice:localv" {
+			foundRoot = true
+		}
+	}
+	if foundRoot {
+		t.Fatalf("meta profile 不应把外部数据 root 纳入归档 roots: %+v", plan.Roots)
+	}
+	joined := strings.Join(plan.Warnings, "\n")
+	if !strings.Contains(joined, "user:alice:localv") || !strings.Contains(joined, "meta profile 不包含") {
+		t.Fatalf("meta profile 应对未归档的外部动态卷 root 告警: %v", plan.Warnings)
+	}
+}
+
+func TestBuildPlanAndRestore_TwoOwnersSameLocalVolumeName(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	storage := filepath.Join(base, "storage")
+	type vol struct {
+		owner string
+		root  string
+	}
+	vols := []vol{
+		{owner: "alice", root: filepath.Join(base, "alice-localv")},
+		{owner: "bob", root: filepath.Join(base, "bob-localv")},
+	}
+	for _, v := range vols {
+		if err := os.MkdirAll(filepath.Join(storage, v.owner, "meta", "volume"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(v.root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v.root, v.owner+".txt"), []byte(v.owner), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := json.Marshal(map[string]any{"name": "localv", "type": "local", "owner": v.owner, "root": v.root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(storage, v.owner, "meta", "volume", "localv.json"), rec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.Config{StorageRoot: storage, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, r := range plan.Roots {
+		if strings.HasPrefix(r.ID, "user:") {
+			seen[r.ID] = true
+		}
+	}
+	if !seen["user:alice:localv"] || !seen["user:bob:localv"] {
+		t.Fatalf("两个 owner 同名本地卷应生成不同 root ID: %v", seen)
+	}
+	archive := filepath.Join(base, "two-owners.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + storage + "\nconfig_version: 1\n")
+	if _, cErr := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData,
+		CreatedAt: time.Unix(1700000000, 0),
+	}, f); cErr != nil {
+		_ = f.Close()
+		t.Fatalf("Create: %v", cErr)
+	}
+	if clErr := f.Close(); clErr != nil {
+		t.Fatal(clErr)
+	}
+	newStorage := filepath.Join(base, "new-storage")
+	newAlice := filepath.Join(base, "new-alice")
+	newBob := filepath.Join(base, "new-bob")
+	if _, aErr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap: map[string]string{
+			"storage":           newStorage,
+			"user:alice:localv": newAlice,
+			"user:bob:localv":   newBob,
+		},
+		ConfigOut:   filepath.Join(base, "out.yaml"),
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); aErr != nil {
+		t.Fatalf("ApplyRestore: %v", aErr)
+	}
+	for _, tc := range []struct{ path, want string }{
+		{filepath.Join(newAlice, "alice.txt"), "alice"},
+		{filepath.Join(newBob, "bob.txt"), "bob"},
+	} {
+		data, rErr := os.ReadFile(tc.path)
+		if rErr != nil || string(data) != tc.want {
+			t.Fatalf("恢复卷文件不符 %s: %v %q", tc.path, rErr, data)
+		}
+	}
+}
