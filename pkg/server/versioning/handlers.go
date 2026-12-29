@@ -269,7 +269,8 @@ func (s *Service) HandleRestore(w http.ResponseWriter, r *http.Request) {
 
 	// P4/P5 配额对账：覆盖写 Adjust(prev, written) + Release 预留；新文件 Commit(written)。
 	// owner 全局 scope 与卷容量池同语义（卷池侧同样 reserve-then-commit，物理字节入卷池）。
-	s.SettleRestoreQuota(scope, pool, res, poolRes, prev, written)
+	// `written` 是明文逻辑字节；加密卷记账口径必须是物理字节（与上传/删除同源）。
+	s.SettleRestoreQuota(scope, pool, res, poolRes, prev, restorePhysSize(dstRoot, written))
 
 	// 更新 checksum（per-tenant store，key = user 桶相对路径）
 	checksum, ok := s.UpdateRestoredChecksum(w, r, dstRoot, dstVol, targetRel, remotePath, versionIDStr)
@@ -411,6 +412,12 @@ func (s *Service) BackupBeforeRestore(w http.ResponseWriter, r *http.Request, re
 func (s *Service) ReserveRestoreQuota(w http.ResponseWriter, r *http.Request, remotePath, owner, targetRel string, dstTnt *storage.Tenant, verSize int64) (*quota.Scope, *quota.Pool, *quota.Reservation, *quota.Reservation, int64, func(), bool) {
 	scope := s.scopeFor(owner, targetRel)
 	pool := s.poolForTenant(dstTnt)
+	phys := files.RootPhysSizer(dstTnt.Root())
+	reserveSize := verSize
+	if phys != nil {
+		// verSize 是版本文件逻辑（明文）长度；加密卷上写入落盘是物理字节，双账本按物理口径预留。
+		reserveSize = phys(verSize)
+	}
 	prev := int64(0)
 	if st, statErr := dstTnt.Root().Stat(targetRel); statErr == nil {
 		prev = st.Size()
@@ -420,7 +427,7 @@ func (s *Service) ReserveRestoreQuota(w http.ResponseWriter, r *http.Request, re
 		// **暂不排队**（保留 TryReserve）：本路径的等待语义需先定（哪些调用方期望「立即 507」、
 		// 哪些期望「排队等空间」），否则会把测试/交互从「立即失败」变成 30s 等待（实测 pkg/server 整包超时 ✗）。
 		// 排队收敛待「该路径的等待语义」裁定后单独进行（R36-a 已登记为 pending）。
-		rr, reserveErr := scope.TryReserve(verSize)
+		rr, reserveErr := scope.TryReserve(reserveSize)
 		if reserveErr != nil {
 			s.audit(r.Context(), Record{
 				Action: "version_restore", ObjectType: "file", Object: remotePath,
@@ -435,7 +442,7 @@ func (s *Service) ReserveRestoreQuota(w http.ResponseWriter, r *http.Request, re
 		// **暂不排队**（保留 TryReserve）：本路径的等待语义需先定（哪些调用方期望「立即 507」、
 		// 哪些期望「排队等空间」），否则会把测试/交互从「立即失败」变成 30s 等待（实测 pkg/server 整包超时 ✗）。
 		// 排队收敛待「该路径的等待语义」裁定后单独进行（R36-a 已登记为 pending）。
-		rr, reserveErr := pool.TryReserve(verSize)
+		rr, reserveErr := pool.TryReserve(reserveSize)
 		if reserveErr != nil {
 			if res != nil {
 				res.Release()
@@ -458,6 +465,15 @@ func (s *Service) ReserveRestoreQuota(w http.ResponseWriter, r *http.Request, re
 		}
 	}
 	return scope, pool, res, poolRes, prev, releaseRes, true
+}
+
+// restorePhysSize 把恢复写入的逻辑字节换算为目标卷的记账字节（物理口径，与上传/删除同源）；
+// 非加密卷恒等返回。
+func restorePhysSize(root *storage.Root, n int64) int64 {
+	if f := files.RootPhysSizer(root); f != nil {
+		return f(n)
+	}
+	return n
 }
 
 // versionRestoreCopyCtx 承载版本恢复还原所需的上下文（响应端点 + 版本来源 + 目标位置 +
