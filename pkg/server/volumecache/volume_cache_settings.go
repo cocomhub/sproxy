@@ -308,7 +308,6 @@ type cacheUpdatePlan struct {
 	effEx         config.VolumeCacheExtra
 	pool          *cache.Pool
 	policy        *cache.Policy
-	oldBinding    string
 	targetBinding string
 	poolChanged   bool
 	enabledGiven  bool
@@ -365,7 +364,7 @@ func (s *Service) planCacheUpdate(ctx context.Context, name string, ex config.Vo
 	}
 	info, _ := s.VolumeInfo(name)
 	baseEx, baseConfigured, _ := volumeCacheExtra(name, info.extra)
-	plan := &cacheUpdatePlan{curVer: curVer, oldBinding: s.runtimeBinding(name), targetBinding: s.runtimeBinding(name)}
+	plan := &cacheUpdatePlan{curVer: curVer, targetBinding: s.runtimeBinding(name)}
 	if p.Pool != nil {
 		want := strings.TrimSpace(*p.Pool)
 		if want != plan.targetBinding {
@@ -431,19 +430,29 @@ func (s *Service) validatePlannedPool(name string, ex config.VolumeCacheExtra) (
 }
 
 // persistCacheUpdate 先写运行期绑定覆盖文件，再以 CAS 写 enabled 覆盖；后一步失败回滚绑定。
+//
+// 绑定「改内存 → 落盘 → 设置 CAS → 失败回滚」必须整体持 bindingUpdateMu 且回滚目标取
+// **进入临界区时的实际绑定**（不能用规划阶段捕获的 oldBinding）：两个并发 PUT 基于同一
+// 旧版本规划（A=p2, B=p3）时，A 成功后 B 的 CAS 冲突回滚若写回旧值 "" 会把 A 的成功绑定
+// 清掉（响应成功但池绑定丢失，重启后不一致）。
 func (s *Service) persistCacheUpdate(ctx context.Context, name string, store registry.SettingsStore, plan *cacheUpdatePlan) (int64, error) {
-	if plan.poolChanged {
-		s.setRuntimeBinding(name, plan.targetBinding)
-		if serr := s.saveRuntimeBindings(); serr != nil {
-			s.setRuntimeBinding(name, plan.oldBinding)
-			return 0, fmt.Errorf("保存运行期缓存绑定失败: %w", serr)
-		}
+	if !plan.poolChanged {
+		return store.Save(ctx, cacheSettingsStoreKey(name), plan.storePayload, plan.curVer)
+	}
+	s.bindingUpdateMu.Lock()
+	defer s.bindingUpdateMu.Unlock()
+	prev := s.runtimeBinding(name)
+	s.setRuntimeBinding(name, plan.targetBinding)
+	if serr := s.saveRuntimeBindings(); serr != nil {
+		s.setRuntimeBinding(name, prev)
+		return 0, fmt.Errorf("保存运行期缓存绑定失败: %w", serr)
 	}
 	newVer, serr := store.Save(ctx, cacheSettingsStoreKey(name), plan.storePayload, plan.curVer)
 	if serr != nil {
-		if plan.poolChanged {
-			s.setRuntimeBinding(name, plan.oldBinding)
-			_ = s.saveRuntimeBindings()
+		s.setRuntimeBinding(name, prev)
+		if rerr := s.saveRuntimeBindings(); rerr != nil && s.log != nil {
+			s.log.Warn("恢复缓存运行期绑定失败（本次设置已回滚，内存已恢复；重启后可能残留）",
+				"volume", name, "error", rerr)
 		}
 		return 0, serr // ErrSettingsVersionConflict 由装配层映射 409
 	}
