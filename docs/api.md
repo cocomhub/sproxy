@@ -1193,7 +1193,7 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
   服务端未实现该能力时返回 **501**（fail-closed），绝不静默退化成"只过滤已取回子集"。
 - 排序：`sort=updated|created|size|name` + `order=asc|desc`（默认 `updated`/`desc`）。
   **必须在服务端排序**：客户端只能对已取回的一页排序（那只是"这一页的排序"）。
-- 时间过滤：`since=`（unix 秒）只保留 `UpdatedAt >= since` 的任务 —— 「近 1 小时失败数」这类 KPI
+- 时间过滤：`since=`（unix 秒）只保留 `UpdatedAt >= since` 的任务（缺省/非法/≤0 ⇒ 不设时间过滤，不是 1970 过滤）—— 「近 1 小时失败数」这类 KPI
   用它 + `limit=1` 读 `total`，不要在前端对一页计数（会少算）。
 管理员可见全部）。
 
