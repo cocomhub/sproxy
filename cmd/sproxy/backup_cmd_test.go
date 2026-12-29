@@ -1,0 +1,235 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeBackupFixture(t *testing.T) (root, cfgPath string) {
+	t.Helper()
+	base := t.TempDir()
+	root = filepath.Join(base, "data")
+	if err := os.MkdirAll(filepath.Join(root, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alice", "user", "a.txt"), []byte("backup-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath = filepath.Join(base, "sproxy.yaml")
+	if err := os.WriteFile(cfgPath, []byte("storage_root: "+root+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root, cfgPath
+}
+
+func TestBackupCLI_CreateVerifyRoundTrip(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(root), "backup.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if !strings.Contains(out.String(), "备份完成") {
+		t.Fatalf("create 输出缺失: %s", out.String())
+	}
+	if _, err := os.Stat(archive + ".sha256"); err != nil {
+		t.Fatalf("缺少 sidecar: %v", err)
+	}
+	out.Reset()
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !strings.Contains(out.String(), "校验通过") {
+		t.Fatalf("verify 输出缺失: %s", out.String())
+	}
+	// 无 --offline 拒绝
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{Output: archive + "2"}, &out); err == nil {
+		t.Fatal("缺 --offline 应拒绝")
+	}
+	// 未显式允许明文拒绝
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{Output: archive + "3", Offline: true}, &out); err == nil {
+		t.Fatal("未 --allow-plaintext 应拒绝")
+	}
+}
+
+func TestBackupCLI_RejectsRunningServiceAndUnsafeOutput(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	lock, err := acquireServerProcessLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: filepath.Join(filepath.Dir(root), "b.tar.gz"), Offline: true, AllowPlaintext: true,
+	}, &out); err == nil || !strings.Contains(err.Error(), "占用") {
+		_ = lock.Release()
+		t.Fatalf("服务持锁时 create 应拒绝，got %v", err)
+	}
+	_ = lock.Release()
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: filepath.Join(root, "inside.tar.gz"), Offline: true, AllowPlaintext: true,
+	}, &out); err == nil {
+		t.Fatal("输出位于 storage_root 内应拒绝")
+	}
+}
+
+func TestBackupCLI_VerifyDetectsTamperAndMissingSidecar(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(root), "b.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, Profile: "config",
+	}, &out); err != nil {
+		t.Fatalf("create config profile: %v", err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive, SHA256: strings.Repeat("0", 64)}, &out); err == nil {
+		t.Fatal("错误期望 sha256 应失败")
+	}
+	if err := os.Remove(archive + ".sha256"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err == nil {
+		t.Fatal("无 sidecar 应拒绝")
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive, AllowNoSHA256: true}, &out); err != nil {
+		t.Fatalf("--allow-no-sha256 应通过: %v", err)
+	}
+}
+
+func TestBackupCLI_PlanJSON(t *testing.T) {
+	t.Parallel()
+	_, cfgPath := writeBackupFixture(t)
+	var out bytes.Buffer
+	if err := runBackupPlan(cfgPath, backupPlanOptions{Profile: "full", JSON: true}, &out); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if !strings.Contains(out.String(), `"profile":"full"`) || !strings.Contains(out.String(), `"id":"storage"`) {
+		t.Fatalf("plan JSON 不符: %s", out.String())
+	}
+}
+
+func TestBackupCLI_ExternalStateRequiresExplicitAccept(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	cfgData, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData = append(cfgData, []byte("state_store:\n  type: mongo\n  mongo:\n    uri: mongodb://127.0.0.1:27017\n")...)
+	if err := os.WriteFile(cfgPath, cfgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(filepath.Dir(root), "ext.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err == nil || !strings.Contains(err.Error(), "外部状态") {
+		t.Fatalf("外部 StateStore 未确认应拒绝，got %v", err)
+	}
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, AcceptExternalState: true,
+	}, &out); err != nil {
+		t.Fatalf("--accept-external-state 后应成功: %v", err)
+	}
+}
+
+func TestBackupCLI_ExternalStateSnapshotIncluded(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	cfgData, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData = append(cfgData, []byte("state_store:\n  type: mongo\n  mongo:\n    uri: mongodb://127.0.0.1:27017\n")...)
+	if err := os.WriteFile(cfgPath, cfgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(filepath.Dir(root), "snapshot")
+	if err := os.MkdirAll(snapshot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshot, "dump.json"), []byte("{\"ok\":true}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(filepath.Dir(root), "with-snapshot.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, ExternalStateSnapshot: snapshot,
+	}, &out); err != nil {
+		t.Fatalf("with external snapshot create: %v", err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+}
+
+func TestBackupCLI_RejectsConflictingPlaintextAndEncryptFlags(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	keyPath := filepath.Join(base, "k.bin")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{1}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: filepath.Join(base, "b.tar.gz"), Offline: true, AllowPlaintext: true, EncryptKeyFile: keyPath,
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "不能同时使用") {
+		t.Fatalf("互斥参数应拒绝，got %v", err)
+	}
+}
+
+func TestBackupCLI_ConfigProfileDoesNotCreateMissingStorageRoot(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	missingRoot := filepath.Join(base, "not-created")
+	cfgPath := filepath.Join(base, "sproxy.yaml")
+	if err := os.WriteFile(cfgPath, []byte("storage_root: "+missingRoot+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "cfg.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "config", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("config profile create: %v", err)
+	}
+	if _, err := os.Stat(missingRoot); !os.IsNotExist(err) {
+		t.Fatalf("config profile 不应创建缺失的 storage_root: %v", err)
+	}
+}
+
+func TestBackupCLI_ExistingOutputRejectedBeforeLockArtifacts(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(root), "existing.tar.gz")
+	if err := os.WriteFile(archive, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "输出文件已存在") {
+		t.Fatalf("已存在输出应拒绝, got %v", err)
+	}
+	if data, rerr := os.ReadFile(archive); rerr != nil || string(data) != "keep" {
+		t.Fatalf("已存在输出不得被改写: %v %q", rerr, data)
+	}
+	if _, serr := os.Stat(filepath.Join(root, ".__locks")); !os.IsNotExist(serr) {
+		t.Fatalf("输出已存在应在加锁前拒绝，不得创建 .__locks: %v", serr)
+	}
+}

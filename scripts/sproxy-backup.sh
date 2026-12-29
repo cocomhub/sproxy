@@ -16,6 +16,8 @@
 
 set -euo pipefail
 
+echo "WARN: scripts/sproxy-backup.sh 已弃用（旧归档格式）；请改用 sproxy backup plan/create/verify（新格式不兼容旧 restore）" >&2
+
 STORAGE_ROOT=""
 OUTPUT_DIR="backups"
 INCLUDE_AUDIT=0

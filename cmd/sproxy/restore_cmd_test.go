@@ -1,0 +1,196 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/databackup"
+)
+
+func TestRestoreCLI_PlanApplyAndConfigRewrite(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(root), "b.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	newRoot := filepath.Join(filepath.Dir(root), "restored")
+	cfgOut := filepath.Join(filepath.Dir(root), "restored.yaml")
+	journal := filepath.Join(filepath.Dir(root), "restore.json")
+	targets := []string{"storage=" + newRoot}
+	// plan 不触碰目标
+	if err := runRestorePlan(restorePlanOptions{
+		Archive: archive, TargetMap: targets, ConfigOut: cfgOut, Journal: journal,
+	}, &out); err != nil {
+		t.Fatalf("restore plan: %v", err)
+	}
+	if _, err := os.Stat(newRoot); !os.IsNotExist(err) {
+		t.Fatalf("plan 不应创建目标: %v", err)
+	}
+	// 缺 --offline 拒绝
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetMap: targets, ConfigOut: cfgOut, Journal: journal,
+	}, &out); err == nil {
+		t.Fatal("缺 --offline 应拒绝")
+	}
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetMap: targets, ConfigOut: cfgOut, Journal: journal, Offline: true,
+	}, &out); err != nil {
+		t.Fatalf("restore apply: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(newRoot, "alice", "user", "a.txt")); err != nil || string(data) != "backup-content" {
+		t.Fatalf("恢复内容不符: %v %q", err, data)
+	}
+	cfgData, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgData), newRoot) || strings.Contains(string(cfgData), root) {
+		t.Fatalf("恢复配置未重写路径: %s", cfgData)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("成功后 journal 应删除: %v", err)
+	}
+}
+
+func TestRestoreCLI_RejectsRunningTarget(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "src")
+	if err := os.MkdirAll(filepath.Join(root, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(base, "sproxy.yaml")
+	if err := os.WriteFile(cfgPath, []byte("storage_root: "+root+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "b.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquireServerProcessLock(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	manifest, err := loadArchiveManifest(archive, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := databackup.BuildRestorePlan(archive, manifest, databackup.RestoreOptions{
+		TargetMap:   map[string]string{"storage": target},
+		ConfigOut:   filepath.Join(base, "cfg.yaml"),
+		JournalPath: filepath.Join(base, "j.json"), Force: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRestoreStorageNotRunning(plan); err == nil || !strings.Contains(err.Error(), "占用") {
+		t.Fatalf("目标有服务持锁应拒绝，got %v", err)
+	}
+}
+
+func TestBackupRestoreCLI_EncryptedArchiveRoundTrip(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	keyPath := filepath.Join(base, "archive.key")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{0x5a}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "encrypted.sproxy.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, EncryptKeyFile: keyPath,
+	}, &out); err != nil {
+		t.Fatalf("encrypted create: %v", err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err == nil {
+		t.Fatal("无密钥校验加密归档应拒绝")
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive, EncryptKeyFile: keyPath}, &out); err != nil {
+		t.Fatalf("加密归档 verify: %v", err)
+	}
+	newRoot := filepath.Join(base, "restored")
+	cfgOut := filepath.Join(base, "restored.yaml")
+	journal := filepath.Join(base, "restore.json")
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetMap: []string{"storage=" + newRoot},
+		ConfigOut: cfgOut, Journal: journal, Offline: true, EncryptKeyFile: keyPath,
+	}, &out); err != nil {
+		t.Fatalf("encrypted restore: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(newRoot, "alice", "user", "a.txt")); err != nil || string(data) != "backup-content" {
+		t.Fatalf("恢复内容不符: %v %q", err, data)
+	}
+	wrongKey := filepath.Join(base, "wrong.key")
+	if err := os.WriteFile(wrongKey, bytes.Repeat([]byte{0x6b}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRestorePlan(restorePlanOptions{
+		Archive: archive, TargetMap: []string{"storage=" + filepath.Join(base, "x")},
+		ConfigOut: filepath.Join(base, "x.yaml"), Journal: filepath.Join(base, "x.json"),
+		EncryptKeyFile: wrongKey,
+	}, &out); err == nil {
+		t.Fatal("错误密钥应拒绝")
+	}
+}
+
+func TestRestoreCLI_StoppedTargetCheckDoesNotCreateLockArtifacts(t *testing.T) {
+	t.Parallel()
+	target := filepath.Join(t.TempDir(), "existing")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plan := &databackup.RestorePlan{Roots: []databackup.RestoreRoot{{RootID: "storage", Target: target}}}
+	if err := checkRestoreStorageNotRunning(plan); err != nil {
+		t.Fatalf("无锁目标应视为未运行: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".__locks")); !os.IsNotExist(err) {
+		t.Fatalf("检查停止状态不应在被覆盖目标内创建锁目录/文件: %v", err)
+	}
+}
+
+func TestRestoreCLI_ChecksAllPhysicalTargetsForRunningService(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	storageTarget := filepath.Join(base, "storage")
+	stateTarget := filepath.Join(base, "state-store")
+	for _, d := range []string{storageTarget, stateTarget} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := acquireServerProcessLock(stateTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	plan := &databackup.RestorePlan{Roots: []databackup.RestoreRoot{
+		{RootID: "storage", Target: storageTarget},
+		{RootID: "state_store", Target: stateTarget},
+	}}
+	if err := checkRestoreStorageNotRunning(plan); err == nil || !strings.Contains(err.Error(), "占用") {
+		t.Fatalf("任意物理目标被占用都应拒绝，got %v", err)
+	}
+}

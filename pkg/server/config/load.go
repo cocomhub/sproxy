@@ -24,6 +24,9 @@ func LoadFromProvider(p provider.Provider) (*Config, error) {
 	if err := p.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("配置解码失败: %w", err)
 	}
+	if verr := checkConfigVersion(cfg.ConfigVersion); verr != nil {
+		return nil, fmt.Errorf("配置校验失败: %w", verr)
+	}
 	cfg.SetDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -38,25 +41,32 @@ func LoadFromProvider(p provider.Provider) (*Config, error) {
 
 // LoadConfig 加载配置文件。路径为空或文件不存在时返回默认配置，不自动创建文件。
 func LoadConfig(path string) (*Config, error) {
-	cfg := Default()
 	if path == "" {
-		return cfg, nil
+		return Default(), nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return cfg, nil
+			return Default(), nil
 		}
 		return nil, fmt.Errorf("读取配置文件失败: %w", err)
 	}
+	return LoadConfigBytes(data)
+}
+
+// LoadConfigBytes 从已读取的原始 YAML 字节加载配置（供 backup 等需要同一份字节做
+// 解析与归档的调用方使用，避免读文件两次导致解析配置与归档原文不一致）。
+func LoadConfigBytes(data []byte) (*Config, error) {
+	cfg := Default()
 	if len(data) == 0 {
 		return cfg, nil
 	}
-
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("解析配置文件失败: %w", err)
 	}
-
+	if verr := checkConfigVersion(cfg.ConfigVersion); verr != nil {
+		return nil, fmt.Errorf("配置校验失败: %w", verr)
+	}
 	cfg.SetDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("配置校验失败: %w", err)
@@ -64,7 +74,6 @@ func LoadConfig(path string) (*Config, error) {
 	if len(cfg.Auth.AllowIPs) > 0 && !netutil.AllowIPsCoverLoopback(cfg.Auth.AllowIPs) {
 		slog.Warn("auth.allow_ips 已启用但未包含 127.0.0.1/::1——运维本机来源将被 403，请确认有意为之")
 	}
-
 	return cfg, nil
 }
 

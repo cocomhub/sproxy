@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/httpc"
+	"github.com/cocomhub/sproxy/pkg/leader"
 	"github.com/cocomhub/sproxy/pkg/server"
 )
 
@@ -39,6 +40,9 @@ const restartEnvKey = "SPROXY_INHERIT_FD"
 
 // restartFd 是 ExtraFiles 注入的 fd 序号（ExtraFiles[0] → fd 3）。
 const restartFd = 3
+
+// restartLockFD 是继承锁在子进程中的 fd 序号（ExtraFiles[1] → fd 4）。
+const restartLockFD = 4
 
 // inheritRestartFd 读取 SPROXY_INHERIT_FD（子进程启动时存在 = 继承模式）。
 // 缺失/非法（非正整数）返回 (0,false)。供 inheritListener（各平台实现）消费。
@@ -68,6 +72,13 @@ func getRestartListener() net.Listener {
 // startRestartChild 启动同命令行的子进程，把已绑定 listener 作为 fd 3 传给子进程
 // （ExtraFiles[0]）。环境追加 SPROXY_INHERIT_FD=3。子进程 stdout/stderr 接当前进程。
 func startRestartChild(ln net.Listener) (*exec.Cmd, error) {
+	return startRestartChildWithLock(ln, activeProcessLock.Load())
+}
+
+// startRestartChildWithLock 按给定进程锁构造子进程（测试注入用；生产传当前锁）。
+// 锁 fd 经 ExtraFiles[1] 传为 fd 4，子进程 Adopt 同一 open file description：父进程退出
+// 关闭自身 fd 后锁仍由子进程持有，避免优雅重启被服务进程锁阻塞。
+func startRestartChildWithLock(ln net.Listener, procLock *leader.FileLock) (*exec.Cmd, error) {
 	if ln == nil {
 		return nil, errors.New("优雅重启：无已绑定 listener（启动未完成）")
 	}
@@ -88,8 +99,16 @@ func startRestartChild(ln net.Listener) (*exec.Cmd, error) {
 	// #nosec G702 -- 参数与可执行路径均来自本进程自身（os.Executable + os.Args），
 	// 是运维可控的固定输入，非外部注入面；nginx 风格重启的既有形态。
 	cmd := exec.Command(exe, os.Args[1:]...)
-	cmd.Env = append(os.Environ(), restartEnvKey+"="+strconv.Itoa(restartFd))
-	cmd.ExtraFiles = []*os.File{f}
+	env := append(os.Environ(), restartEnvKey+"="+strconv.Itoa(restartFd))
+	extraFiles := []*os.File{f}
+	if procLock != nil {
+		if lf := procLock.File(); lf != nil {
+			extraFiles = append(extraFiles, lf)
+			env = append(env, envProcessLockFD+"="+strconv.Itoa(restartLockFD))
+		}
+	}
+	cmd.Env = env
+	cmd.ExtraFiles = extraFiles
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin

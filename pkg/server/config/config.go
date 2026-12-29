@@ -698,6 +698,9 @@ type RotationConfig struct {
 // （base64 编码 32B）。master_key_file 非空时优先读文件；仅文件未配置时读本变量。
 const CredentialMasterKeyEnv = "SPROXY_CREDENTIAL_MASTER_KEY"
 
+// ConfigVersionCurrent 是当前配置 schema 版本。缺省/无 config_version 的历史配置视为 1。
+const ConfigVersionCurrent = 1
+
 // DefaultStorageRoot 是 storage_root 与合成默认卷的缺省挂载根。Default()/SetDefaults()
 // 共用同一常量（单一事实源），避免魔数在多处漂移。
 const DefaultStorageRoot = "./storage"
@@ -940,7 +943,10 @@ type TierPolicyConfig struct {
 }
 
 type Config struct {
-	Addr string `yaml:"addr" mapstructure:"addr"`
+	// ConfigVersion 是配置 schema 版本（显式版本化与配置升级迁移的锚点；缺省=1，高于当前版本拒绝启动）。
+	// omitempty 仅避免零值手工构造测试结构写出 0；Default()/SetDefaults 恒给当前版本。
+	ConfigVersion int    `yaml:"config_version,omitempty" mapstructure:"config_version"`
+	Addr          string `yaml:"addr" mapstructure:"addr"`
 	// ProtocolSaltKey 是协议域分离盐自定义密钥（64 hex；派生替换默认 sproxy 盐
 	// 防协议指纹识别）。⚠️ 必须与握手对端（sclient/stealth 二进制）使用相同 key，
 	// 否则 ECDH 会话密钥派生不一致 → 握手失败。空 = 默认 sproxy 盐（零回归）。

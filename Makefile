@@ -819,13 +819,18 @@ report: cover-html cover-trend bench bench-web timing-trend
 run: build
 	$(BIN_NAME) --config $(CONFIG_FILE)
 
-# 备份/恢复：storage_root 多租户布局的打包与恢复（脚本用法见 scripts/sproxy-backup.sh）。
-# backup 默认把备份产出到 build/backups/；restore 需要 BACKUP=<tar.gz> 指定备份文件。
+# 备份/恢复：优先使用新 CLI（sproxy-backup/v1 归档）；旧 scripts/sproxy-*.sh 已弃用。
+# backup 产出到 build/backups/sproxy-backup-<时间戳>.tar.gz（可 BACKUP_ARCHIVE=... 覆盖）。
+# restore 需要 BACKUP=<tar.gz>；默认恢复到 $(STORAGE_ROOT) 并写出 RESTORE_CONFIG（--force 需 RESTORE_FORCE=--force）。
+BACKUP_ARCHIVE ?= $(BUILD_DIR)/backups/sproxy-backup-$(shell date +%Y%m%d-%H%M%S).tar.gz
+RESTORE_CONFIG ?= $(CONFIG_FILE)
+RESTORE_FORCE ?=
 .PHONY: backup restore
-backup:
-	@bash scripts/sproxy-backup.sh --storage-root "$(STORAGE_ROOT)" --output $(BUILD_DIR)/backups
-restore:
-	@bash scripts/sproxy-restore.sh --backup "$(BACKUP)" --target "$(STORAGE_ROOT)"
+backup: prepare
+	@$(GO) run ./cmd/sproxy backup create --config "$(CONFIG_FILE)" --output "$(BACKUP_ARCHIVE)" --offline --allow-plaintext
+restore: prepare
+	@test -n "$(BACKUP)" || { echo "restore 需要 BACKUP=<archive.tar.gz>（新格式，由 make backup 产出）" >&2; exit 2; }
+	@$(GO) run ./cmd/sproxy restore apply --archive "$(BACKUP)" --target-map "storage=$(STORAGE_ROOT)" --config-out "$(RESTORE_CONFIG)" --offline $(RESTORE_FORCE)
 
 .PHONY: show-version
 show-version:

@@ -1,0 +1,363 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/leader"
+	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/server/databackup"
+	"github.com/spf13/cobra"
+)
+
+type backupPlanOptions struct {
+	Profile               string
+	ExternalStateSnapshot string
+	JSON                  bool
+}
+
+type backupCreateOptions struct {
+	Profile               string
+	Output                string
+	Offline               bool
+	AllowPlaintext        bool
+	AcceptExternalState   bool
+	ExternalStateSnapshot string
+	EncryptKeyFile        string
+	JSON                  bool
+}
+
+type backupVerifyOptions struct {
+	Archive        string
+	SHA256         string
+	AllowNoSHA256  bool
+	EncryptKeyFile string
+	JSON           bool
+}
+
+func newCmdBackup() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "backup",
+		Short: "离线数据备份（计划/创建/校验；归档为流式 tar.gz + manifest + sha256 sidecar）",
+		// 不走根服务 Provider 预加载：backup 自己读原始配置（不应用 env/flag 覆盖；避免把运行态覆盖固化）。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	}
+	cmd.AddCommand(newCmdBackupPlan(), newCmdBackupCreate(), newCmdBackupVerify())
+	return cmd
+}
+
+func newCmdBackupPlan() *cobra.Command {
+	opts := backupPlanOptions{}
+	cmd := &cobra.Command{
+		Use:          "plan",
+		Short:        "输出备份计划（root 图、排除项、外部依赖；只读）",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runBackupPlan(cfgFile, opts, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|meta|config")
+	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（如 mongodump 输出目录；纳入归档并豁免 state_store 阻断项）")
+	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出")
+	return cmd
+}
+
+func newCmdBackupCreate() *cobra.Command {
+	opts := backupCreateOptions{}
+	cmd := &cobra.Command{
+		Use:          "create",
+		Short:        "创建离线备份归档（要求服务已停止：--offline + 进程锁）",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runBackupCreate(cmd.Context(), cfgFile, opts, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|meta|config")
+	cmd.Flags().StringVar(&opts.Output, "output", "", "归档输出路径（不得位于任何被备份 root 内）")
+	cmd.Flags().BoolVar(&opts.Offline, "offline", false, "确认服务已停止（配合存储根进程锁校验）")
+	cmd.Flags().BoolVar(&opts.AllowPlaintext, "allow-plaintext", false, "显式允许未加密归档包含配置（0600 权限；Phase1 尚未实现归档加密）")
+	cmd.Flags().BoolVar(&opts.AcceptExternalState, "accept-external-state", false, "确认外部 StateStore/集群状态已独立快照（仅豁免 full 备份阻断项）")
+	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（纳入归档并豁免 state_store 阻断项）")
+	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "32B 原始 AES-256 归档加密密钥文件（0600，须在备份 root 外；替代 --allow-plaintext）")
+	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
+	return cmd
+}
+
+func newCmdBackupVerify() *cobra.Command {
+	opts := backupVerifyOptions{}
+	cmd := &cobra.Command{
+		Use:          "verify",
+		Short:        "校验备份归档（sha256 sidecar/显式期望摘要 + manifest/条目哈希）",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runBackupVerify(opts, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVar(&opts.Archive, "archive", "", "备份归档路径")
+	cmd.Flags().StringVar(&opts.SHA256, "sha256", "", "显式期望的归档 sha256（优先于 sidecar）")
+	cmd.Flags().BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/期望摘要时仍允许仅校验归档内容")
+	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
+	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出报告")
+	return cmd
+}
+
+func runBackupPlan(configPath string, opts backupPlanOptions, out io.Writer) error {
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	plan, err := databackup.BuildPlanWithOptions(cfg, databackup.Profile(opts.Profile), databackup.PlanOptions{
+		ExternalStateSnapshot: opts.ExternalStateSnapshot,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSON {
+		return json.NewEncoder(out).Encode(plan)
+	}
+	printBackupPlan(out, plan)
+	return nil
+}
+
+func validateBackupCreateOptions(opts backupCreateOptions) error {
+	if strings.TrimSpace(opts.Output) == "" {
+		return errors.New("--output 必填")
+	}
+	if !opts.Offline {
+		return errors.New("backup create 需要显式 --offline（确认服务已停止；进程锁仍会校验）")
+	}
+	if opts.AllowPlaintext && opts.EncryptKeyFile != "" {
+		return errors.New("--allow-plaintext 与 --encrypt-key-file 不能同时使用")
+	}
+	if !opts.AllowPlaintext && opts.EncryptKeyFile == "" {
+		return errors.New("归档包含配置/数据：请用 --encrypt-key-file 加密，或显式 --allow-plaintext（未加密归档权限 0600）")
+	}
+	return nil
+}
+
+func acquireBackupCreateLock(cfg *config.Config, profile databackup.Profile) (*leader.FileLock, error) {
+	if profile == databackup.ProfileConfig {
+		if err := checkStorageTargetStopped(cfg.StorageRoot); err != nil {
+			return nil, err
+		}
+		return nil, nil // config 归档不动数据根；锁文件不存在时亦不创建 .__locks 污染存储根
+	}
+	if !dirExistsCLI(cfg.StorageRoot) {
+		return nil, fmt.Errorf("storage_root 不存在或不是目录: %s", cfg.StorageRoot)
+	}
+	return acquireServerProcessLock(cfg.StorageRoot)
+}
+
+func loadBackupCreateKey(plan *databackup.Plan, keyFile string) ([]byte, error) {
+	if keyFile == "" {
+		return nil, nil
+	}
+	if err := plan.CheckPathOutsideRoots(keyFile, "加密密钥文件"); err != nil {
+		return nil, err
+	}
+	return loadArchiveKey(keyFile)
+}
+
+func ensureBackupOutputAbsent(output string) error {
+	cleaned := filepath.Clean(output)
+	if _, err := os.Stat(cleaned); err == nil {
+		return fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", cleaned)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("检查输出路径 %q: %w", cleaned, err)
+	}
+	return nil
+}
+
+func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOptions, out io.Writer) error {
+	if err := validateBackupCreateOptions(opts); err != nil {
+		return err
+	}
+	if err := ensureBackupOutputAbsent(opts.Output); err != nil {
+		return err
+	}
+	rawCfg, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("读取配置 %q 失败（full/config 归档须包含配置）: %w", configPath, err)
+	}
+	cfg, err := config.LoadConfigBytes(rawCfg)
+	if err != nil {
+		return err
+	}
+	lock, err := acquireBackupCreateLock(cfg, databackup.Profile(opts.Profile))
+	if err != nil {
+		return fmt.Errorf("无法确认服务已停止: %w", err)
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
+	plan, err := databackup.BuildPlanWithOptions(cfg, databackup.Profile(opts.Profile), databackup.PlanOptions{
+		ExternalStateSnapshot: opts.ExternalStateSnapshot,
+	})
+	if err != nil {
+		return err
+	}
+	if oerr := plan.CheckOutputPath(opts.Output); oerr != nil {
+		return oerr
+	}
+	key, err := loadBackupCreateKey(plan, opts.EncryptKeyFile)
+	if err != nil {
+		return err
+	}
+	archivePath, digest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState, key)
+	if err != nil {
+		return err
+	}
+	if err := databackup.WriteSHA256Sidecar(archivePath, digest); err != nil {
+		return err
+	}
+	if opts.JSON {
+		m := map[string]any{"archive": archivePath, "sha256": digest, "profile": plan.Profile}
+		return json.NewEncoder(out).Encode(m)
+	}
+	fmt.Fprintf(out, "备份完成：%s\nsha256：%s\n", archivePath, digest)
+	return nil
+}
+
+func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte) (string, string, error) {
+	output = filepath.Clean(output)
+	if oerr := ensureBackupOutputAbsent(output); oerr != nil {
+		return "", "", oerr
+	}
+	dir := filepath.Dir(output)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", fmt.Errorf("创建输出目录失败: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".sproxy-backup-*.tmp")
+	if err != nil {
+		return "", "", fmt.Errorf("创建临时归档失败: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if cerr := tmp.Chmod(0o600); cerr != nil {
+		_ = tmp.Close()
+		return "", "", cerr
+	}
+	h := sha256.New()
+	workDir, _ := os.Getwd()
+	dst := io.Writer(io.MultiWriter(tmp, h))
+	var enc io.WriteCloser
+	if len(key) > 0 {
+		enc, err = databackup.NewArchiveEncryptWriter(key, dst)
+		if err != nil {
+			_ = tmp.Close()
+			return "", "", err
+		}
+		dst = enc
+	}
+	_, err = databackup.Create(ctx, plan, databackup.CreateOptions{
+		ToolVersion: Version, WorkDir: workDir, ConfigVersion: cfg.ConfigVersion, ConfigPath: configPath, ConfigData: rawCfg,
+		AcceptExternalState: acceptExternal,
+	}, dst)
+	if err != nil {
+		_ = tmp.Close()
+		return "", "", err
+	}
+	if enc != nil {
+		if cerr := enc.Close(); cerr != nil {
+			_ = tmp.Close()
+			return "", "", fmt.Errorf("加密归档收尾失败: %w", cerr)
+		}
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", "", fmt.Errorf("同步归档失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", "", err
+	}
+	if err := os.Rename(tmpName, output); err != nil {
+		return "", "", fmt.Errorf("提交归档失败: %w", err)
+	}
+	return output, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
+	if strings.TrimSpace(opts.Archive) == "" {
+		return errors.New("--archive 必填")
+	}
+	archive := filepath.Clean(opts.Archive)
+	if err := verifyArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256); err != nil {
+		return err
+	}
+	key, err := loadArchiveKey(opts.EncryptKeyFile)
+	if err != nil {
+		return err
+	}
+	rd, err := openArchiveForRead(archive, key)
+	if err != nil {
+		return err
+	}
+	defer rd.Close()
+	rep, err := databackup.Verify(rd)
+	if err != nil {
+		return err
+	}
+	if opts.JSON {
+		return json.NewEncoder(out).Encode(rep)
+	}
+	fmt.Fprintf(out, "校验通过：%s（format=%s profile=%s entries=%d roots=%d）\n",
+		archive, rep.Format, rep.Profile, rep.Entries, rep.Roots)
+	return nil
+}
+
+func verifyArchiveDigest(archive, expected string, allowNoSHA256 bool) error {
+	expected = strings.TrimSpace(expected)
+	if expected == "" {
+		sd, ok, err := databackup.ReadSHA256Sidecar(archive)
+		if err != nil {
+			return err
+		}
+		if ok {
+			expected = sd
+		} else if !allowNoSHA256 {
+			return errors.New("缺少 sha256 sidecar（用 --sha256 指定期望摘要，或 --allow-no-sha256 降级仅校验内容）")
+		}
+	}
+	actual, err := databackup.SHA256File(archive)
+	if err != nil {
+		return fmt.Errorf("计算归档 sha256 失败: %w", err)
+	}
+	if expected != "" && !strings.EqualFold(expected, actual) {
+		return fmt.Errorf("归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
+	}
+	return nil
+}
+
+func printBackupPlan(out io.Writer, plan *databackup.Plan) {
+	fmt.Fprintf(out, "备份计划：profile=%s storage_root=%s\n", plan.Profile, plan.StorageRoot)
+	for _, r := range plan.Roots {
+		extra := ""
+		if r.CoveredBy != "" {
+			extra = " covered_by=" + r.CoveredBy + " rel=" + r.RelativePath
+		}
+		if !r.Exists {
+			extra += " (missing)"
+		}
+		fmt.Fprintf(out, "  root %s kind=%s path=%s%s\n", r.ID, r.Kind, r.OriginalPath, extra)
+	}
+	for _, d := range plan.ExternalDependencies {
+		fmt.Fprintf(out, "  external %s %s path=%s required=%v %s\n", d.Type, d.Name, d.Path, d.Required, d.Detail)
+	}
+	for _, w := range plan.Warnings {
+		fmt.Fprintf(out, "  warning: %s\n", w)
+	}
+}

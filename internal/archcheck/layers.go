@@ -113,6 +113,8 @@ var Managed = map[string]bool{
 	// 配额/后端构造）。依赖 volume/enclosure、volume/registry、storage、sync、quota（下层/同层）
 	// ⇒ 零反向依赖；装配态（卷集）经显式参数传入，不持有 *Handlers。
 	"github.com/cocomhub/sproxy/pkg/server/enclosure": true,
+	// 离线备份计划/归档/校验核心（server 作用域）：依赖 config(L2)/volume/storage ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/databackup": true,
 	// T3-a：凭据的存储后端与主密钥解析（StateStore 快照 store / 加密包装 / master key 与
 	// Vault token 来源解析 / Ring 凭据选取）。依赖 accesskey(G0)/state(G0)/storage(G0)/
 	// config(L2) ⇒ 零反向依赖；启动编排与凭据轮换仍留装配层。
@@ -149,7 +151,9 @@ var Levels = map[string]int{
 	// ⇒ **同为 G0**（各层都要用它构造规范客户端，若抬高为 L1 会让所有 L0 包违规）。
 	"github.com/cocomhub/sproxy/pkg/httpc": 0,
 	// 本工作新增（audit 域）：通用审计日志包，零 pkg/* 依赖（仅标准库），故 G0。
-	"github.com/cocomhub/sproxy/pkg/audit":   0,
+	"github.com/cocomhub/sproxy/pkg/audit": 0,
+	// 选主与跨进程排他文件锁原语（零 pkg/* 内部依赖）⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/leader":  0,
 	"github.com/cocomhub/sproxy/pkg/certmgr": 0,
 	// 压缩/解压基础库（G0：零 pkg/* 内部依赖）——转存内核预处理使用。
 	"github.com/cocomhub/sproxy/pkg/compressx": 0,
@@ -351,6 +355,8 @@ var Levels = map[string]int{
 	// 封装卷翻译与装配（server 作用域 T3-b）：依赖 volume/enclosure(L2)/volume/registry(L2)/
 	// storage(0)/sync(0)/quota(0) ⇒ 取 max+0 = G2（与装配根同层，装配根 import 它合法）。
 	"github.com/cocomhub/sproxy/pkg/server/enclosure": 2,
+	// 离线备份计划/归档/校验核心（server 作用域）：依赖 config(L2)/volume/storage ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/databackup": 2,
 	// 凭据存储与主密钥解析（server 作用域 T3-a）：依赖 config(L2)/accesskey(0)/state(0)/
 	// storage(0) ⇒ 取 max+0 = G2（与装配根同层，装配根与 cmd/sproxy 均可 import）。
 

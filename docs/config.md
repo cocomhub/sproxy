@@ -30,7 +30,8 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `addr` | string | `:18083` | HTTP 监听地址（`host:port` 或 `:port`） |
-| `storage_root` | string | `./storage` | 多租户存储根目录，自动创建 |
+| `config_version` | int | `1` | 配置 schema 版本（缺省/历史无此键 = 1）；高于当前二进制支持版本时拒绝启动；升级用 `sproxy config migrate` |
+| `storage_root` | string | `./storage` | 多租户存储根目录，自动创建。同一 `storage_root` 同一时刻仅允许一个服务实例：启动时持有 `<storage_root>/.__locks/server.lock` 排他进程锁（`.__` 内部目录不参与租户扫描；优雅重启经 fd 继承锁） |
 | `owner_quotas` | map[string]ByteSize | (空) | 按 owner 配额上限：显式 owner > `"*"` 默认 > 0（不限制）。值支持人类可读大小（`"5GiB"`/`"2GB"`）或纯数字字节 |
 | `meta_audit_interval` | duration | `0`（关闭） | **周期元数据审计**间隔：>0 时调度器按周期对每个支持 `MetaAuditor` 的卷跑 `meta-audit`，把 `missing_chunks`（数据分块在远端丢失）/`unreadable` 结论登记为事项（`blob_chunk_missing`，`needs_human`）。**默认关闭**：全卷审计要遍历所有容器 meta，外部网盘上有分钟级成本。典型值 `24h` |
 | `max_upload_bytes` | ByteSize | `1 GiB` | 普通（非分块）上传请求体上限（roadmap P0 恢复可配；`0`/缺省 = 1 GiB 默认，超过 413） |
@@ -808,18 +809,95 @@ SIGHUP 与凭据无关；轮换/管理凭据请用 `sclient trust renew` / `/api
 - 台账损坏/缺失的租户记 `skipped` 跳过（不因单租户失败中止全卷巡检）；
   巡检进行中并发上传可能瞬时不一致（报告标注 `concurrent` 提示重跑）。
 
-## 备份与恢复
+## 配置 schema 版本与迁移
 
-多租户布局（`<tenant>/{user,cloud,archive,chunk,version,meta}/` 桶）的整根备份与恢复：
+- `config_version` 当前为 `1`；历史配置未写该键按 `1` 处理。新版本二进制遇到更高的
+  `config_version` 拒绝启动（fail-closed，防止旧/新 schema 静默混用）。
+- `sproxy config migrate` 只操作**原始配置文件 YAML**（保留注释/格式），不读取/写回
+  CLI 旗标、环境变量或 Viper 生效后的覆盖值：
 
 ```bash
-# 备份：产出 build/backups/sproxy-backup-<时间戳>.tar.gz（内嵌 manifest.json）
-make backup                # 或 scripts/sproxy-backup.sh --storage-root <path> --output <dir>
-
-# 恢复：BACKUP=<tar.gz> 指定备份文件，恢复到 storage_root
-make restore BACKUP=build/backups/sproxy-backup-xxx.tar.gz
-# 或 scripts/sproxy-restore.sh --backup <tar.gz> --target <storage_root>
+# 只检查并输出迁移报告（不写文件）
+sproxy config migrate --config sproxy.yaml --check
+# 输出到新文件（已有目标会先写备份 <target>.bak-<timestamp>）
+sproxy config migrate --config sproxy.yaml --output sproxy.upgraded.yaml
+# 就地升级（原文件自动备份 .bak-<timestamp>）
+sproxy config migrate --config sproxy.yaml
 ```
+
+- 默认遇到当前配置模型不认识的 YAML 键会 fail-closed（避免迁移写回时静默丢配置）；
+  确认需要保留时显式 `--keep-unknown`。已知历史废弃顶层键（`access_keys`/`tunnel_key`/`log_level`/`log_format`）与嵌套键（`trusted_volume.direct_download`）会告警并原样保留，不当作未知键拒绝。
+- 需要数据动作的升级（例如此前静态 `volumes[]` 废弃迁移）不会由 `config migrate` 自动执行，
+  应在迁移链中输出 blocker 并交由专用数据迁移命令处理。
+
+## 备份与恢复
+
+### 离线备份归档计划/创建/校验（Phase 1 当前切片）
+
+```bash
+# 1) 只读计划：root 图（含嵌套覆盖）、外部依赖、排除项与警告
+sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--external-state-snapshot /path/to/dump] [--json]
+
+# 2) 离线创建（要求服务已停止 + 存储根进程锁；含配置需 --encrypt-key-file 或显式 --allow-plaintext）
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config]    [--external-state-snapshot /path/to/dump] [--accept-external-state]
+
+# 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定；加密归档需 --encrypt-key-file）
+sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure/archive.key] [--json]
+```
+
+- 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
+  末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系（Unix mode 记录 12 位
+  `07777`，恢复时保留 setuid/setgid/sticky；Windows 仅恢复 `os.Chmod` 支持的属性；兼容旧归档仅含 `0777` 的 manifest）；
+  `sproxy backup verify` 逐条复核 manifest 与内容哈希。
+- `full` 枚举 `storage_root`、静态本地卷 root（兼容旧 `extra.root`）、静态 `type: secrets` 卷 root（`secrets_root`，包含 `secrets/**` 密钥文件）、`<storage_root>/<owner>/meta/volume/*.json` 中 `type=local` 的动态本地用户卷 root（逻辑 ID `user:<owner>:<name>`，嵌套于 storage_root 内的自动由外层覆盖）、本地自定义 `state_store.dir`、缓存池 storages；用户卷元数据解析失败会进入 `warnings`；嵌套 root 由外层覆盖并记录
+  `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。archive 内 root 路径段对含 `:` 等字符的逻辑 ID
+  （如 `volume:<name>`、`cache:<pool>:<i>`）使用 `~base64url` 安全编码，恢复时还原。
+- `meta` profile 只打包配置 + 小体积权威元数据（各 root 的 `<owner>/meta/**`、顶层 `meta/**`/`state/**`、
+  `LAYOUT_VERSION`，以及本地 `state_store.dir` 全部内容），不含用户数据桶与缓存盘内容；适用于配置升级/回滚快照。
+  动态本地用户卷的外部物理 root 不在 meta 归档内时，plan/manifest `warnings` 会逐项列出，恢复后需单独恢复/映射该卷数据。
+- `config` profile 只打包原始配置与 manifest；恢复时不会自动改写 `storage_root`/卷/cache/state_store 等绝对路径，`restore plan` 会在 warnings 中提示按新环境手工调整。
+- 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内。
+- `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建；
+  可传 `--external-state-snapshot <目录>`（如 mongodump 输出目录）将快照作为 `RootStateStore` 纳入归档并自动豁免
+  state_store 阻断项，或先用独立工具快照后显式 `--accept-external-state` 确认（cluster 仍建议显式确认）。
+- 归档创建对每个普通文件复制后复查 size/mtime，备份期间文件被并发修改即失败（不静默产出不一致归档）；
+  恢复计划拒绝 `LAYOUT_VERSION` 与当前支持版本不一致的归档（Phase 1 不做跨布局静默降级）。
+- 缓存池存在 `awaiting_upload`（唯一本地副本）时计划/告警会列出计数与样例；当前 `full` 保守包含整个缓存
+  root 以免静默丢失这些条目（`plan.cache_pending` 同时写入 manifest 供审计）。
+- 离线恢复到新路径（事务 staging + journal；目标/配置已存在需 `--force`，旧目标先备份 `.pre-restore-*`）：
+
+```bash
+# 恢复计划（只读；校验归档/映射/冲突）
+sproxy restore plan --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml --journal /tmp/restore.json [--encrypt-key-file /secure/archive.key]
+
+# 执行恢复（要求 --offline；失败自动回滚；多 root 通过 journal 两阶段切换）
+sproxy restore apply --archive /backup/sproxy.tar.gz   --target-map storage=/new/storage --config-out /new/sproxy.yaml   --journal /tmp/restore.json --offline [--force] [--keep-unknown] [--encrypt-key-file /secure/archive.key]
+
+# 崩溃后按 journal 回滚/清理（journal 为信任的恢复元数据，勿对不可信来源 journal 执行）
+sproxy restore recover --journal /tmp/restore.json
+```
+
+- 恢复输出安全：归档、`--config-out`、`--journal` 不得位于任何恢复目标 root 内（避免 staging 提前创建目标父目录或切换时移走归档/journal）；配置输出与 journal 不得同路径。
+- 并发互斥：`restore apply` / `restore recover` 会为目标 root、配置输出与 journal 获取进程级排他锁（临时目录下 `sproxy-restore-locks/`）；同一路径已有恢复/回滚进行中时 fail-closed 拒绝，避免两个恢复进程互相 rename/回滚破坏目标。
+- `logging.file` 与外部卷 `extra.local_root` 若位于被映射 root 外：恢复时 `logging.file` 重定位到 `<config-out 同目录>/logs/<原文件名>`（若该路径落在恢复目标 root 内则改用 `logs-1`、`logs-2`…），`extra.local_root` 移除（回落后端默认临时目录），并在恢复报告 `warnings` 中显式列出；相对路径保持不变。
+- `restore recover` 会校验 journal 内 staging/pre-restore 路径结构（同父目录、内部命名模式、禁止文件系统根）后才执行回滚；journal 文件本身仍应来自可信恢复现场。
+- 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、
+  `local_volume_roots`、`state_store.dir`、缓存池 storages、`volumes[].extra.root` 与 `meta/volume/*.json` 的 `root` 字段会按同一映射改写
+  （保留 `extra_enc`/未知字段）；用户卷记录解析失败/root 非字符串会 fail-closed 中止恢复并回滚；
+  配置文件同时执行 `config_version` 迁移与校验。
+- 加密归档：`--encrypt-key-file` 接受 **32 字节原始 AES-256 密钥**（Unix 要求权限 0600，密钥文件不得位于被备份 root 内；
+  不做 KDF/不写入归档）；外层格式 `SPBK1 ` + 版本/算法/块大小/随机前缀，分块 AES-256-GCM 的
+  AAD 绑定完整头+块号+末块标志，读取端强制认证末块并拒绝尾随字节/重排/截断；`backup verify`、`restore plan/apply`
+  均需同一 `--encrypt-key-file`（或等价 32B key）。`.sha256` sidecar 计算的是磁盘密文归档的哈希。
+- 新归档格式与旧 `scripts/sproxy-restore.sh` 不兼容，勿用旧脚本恢复新归档。
+
+### Makefile 与旧脚本（已弃用）
+
+`make backup` / `make restore` 已指向新 CLI（见上）；可用变量：
+`CONFIG_FILE`、`BACKUP_ARCHIVE`、`BACKUP`、`STORAGE_ROOT`、`RESTORE_CONFIG`、`RESTORE_FORCE=--force`。
+
+旧 `scripts/sproxy-backup.sh` / `scripts/sproxy-restore.sh` 保留用于兼容**旧归档格式**并打印弃用告警；
+其归档（裸 tar + 根 manifest.json）不能由 `sproxy restore` 读取，新归档也不能由旧脚本恢复。
 
 - 备份包含全部桶（含 meta 桶的凭据 store 与分享持久化文件）；`--include-audit` 可显式带上审计导出。
 - 恢复前校验备份 manifest 版本与当前版本一致，**拒绝跨版本恢复**（防旧布局覆盖新布局）。

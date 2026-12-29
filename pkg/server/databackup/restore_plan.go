@@ -1,0 +1,536 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package databackup
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/cocomhub/sproxy/pkg/storage"
+)
+
+// RestoreOptions 控制恢复计划/执行。
+type RestoreOptions struct {
+	// TargetMap 是物理 root ID → 新绝对路径映射（如 storage=/new/data；必填）。
+	TargetMap map[string]string
+	// JournalPath 是恢复 journal 路径；空则默认放在目标/配置父目录的 .sproxy-restore-journal.json。
+	JournalPath string
+	// ConfigOut 是配置输出路径（归档含配置时必填）。
+	ConfigOut string
+	// Force 允许目标/配置输出已存在（先重命名为 pre-restore 备份）。
+	Force bool
+	// KeepUnknown 透传给配置迁移（默认未知键 fail-closed）。
+	KeepUnknown bool
+	// Now 仅测试注入固定时间（影响 pre-restore 后缀与 journal 时间）。
+	Now time.Time
+	// EncryptKey 是加密归档的 32B 密钥（明文归档为 nil）。
+	EncryptKey []byte `json:"-"`
+}
+
+// RestoreRoot 是恢复计划中的一条 root 映射。
+type RestoreRoot struct {
+	RootID       string   `json:"root_id"`
+	Kind         RootKind `json:"kind"`
+	OldPath      string   `json:"old_path"`
+	Target       string   `json:"target"`
+	CoveredBy    string   `json:"covered_by,omitempty"`
+	RelativePath string   `json:"relative_path,omitempty"`
+	Exists       bool     `json:"exists"`
+	TargetExists bool     `json:"target_exists,omitempty"`
+}
+
+// PathMapping 记录旧 root 前缀 → 新 root 前缀（用于配置与用户卷记录改写；长前缀优先）。
+type PathMapping struct {
+	OldRoot string `json:"old_root"`
+	NewRoot string `json:"new_root"`
+}
+
+// RestorePlan 是验证归档后的恢复计划。
+type RestorePlan struct {
+	ArchivePath string               `json:"archive_path"`
+	Profile     Profile              `json:"profile"`
+	Manifest    Manifest             `json:"manifest"`
+	Roots       []RestoreRoot        `json:"roots"`
+	PathMap     []PathMapping        `json:"path_map"`
+	ConfigOut   string               `json:"config_out,omitempty"`
+	JournalPath string               `json:"journal_path"`
+	Warnings    []string             `json:"warnings,omitempty"`
+	External    []ExternalDependency `json:"external_dependencies,omitempty"`
+}
+
+// BuildRestorePlan 依据已校验的 manifest 与 target-map 计算恢复映射并做冲突预检。
+func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions) (*RestorePlan, error) {
+	if manifest.Format != Format {
+		return nil, fmt.Errorf("databackup: 不支持的 manifest 格式 %q", manifest.Format)
+	}
+	if err := validateRootCoverageGraph(manifest.Roots); err != nil {
+		return nil, err
+	}
+	if err := validateRestoreEntryPathsForPlatform(manifest); err != nil {
+		return nil, err
+	}
+	if err := validateRestoreLayoutVersions(manifest); err != nil {
+		return nil, err
+	}
+	plan := &RestorePlan{
+		ArchivePath: archivePath, Profile: manifest.Profile, Manifest: manifest,
+		JournalPath: strings.TrimSpace(opts.JournalPath), External: manifest.ExternalDependencies,
+	}
+	physical, err := resolvePhysicalTargets(manifest, opts)
+	if err != nil {
+		return nil, err
+	}
+	roots, mappings, warnings, err := buildRestoreRoots(manifest, opts, physical)
+	if err != nil {
+		return nil, err
+	}
+	plan.Roots, plan.PathMap, plan.Warnings = roots, mappings, warnings
+	plan.Warnings = append(plan.Warnings, restoreDependencyWarnings(manifest)...)
+	if manifest.Profile == ProfileConfig {
+		plan.Warnings = append(plan.Warnings, "config profile 仅恢复配置，不包含数据 root；storage_root/卷/cache/state_store 等绝对路径不会自动改写，请在启动前按新环境调整")
+	}
+	if err := finalizeRestorePaths(plan, manifest, opts); err != nil {
+		return nil, err
+	}
+	if err := validateRestorePathSafety(plan); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+// validateRestorePathSafety 拒绝归档/config 输出/journal 位于任何恢复目标 root 内，
+// 避免 staging 提前创建目标父目录或切换时把归档/journal 一起移走。
+func validateRestorePathSafety(plan *RestorePlan) error {
+	check := func(label, p string) error {
+		if strings.TrimSpace(p) == "" {
+			return nil
+		}
+		cand := canonicalRootPath(p)
+		for _, r := range plan.Roots {
+			if r.Target == "" {
+				continue
+			}
+			if _, ok := pathWithin(cand, r.Target); ok {
+				return fmt.Errorf("databackup: %s %q 位于恢复目标 root %s（%s）内，拒绝", label, p, r.RootID, r.Target)
+			}
+		}
+		return nil
+	}
+	if err := check("归档", plan.ArchivePath); err != nil {
+		return err
+	}
+	if err := check("配置文件输出", plan.ConfigOut); err != nil {
+		return err
+	}
+	if err := check("恢复 journal", plan.JournalPath); err != nil {
+		return err
+	}
+	if plan.ConfigOut != "" && plan.JournalPath != "" &&
+		canonicalRootPath(plan.ConfigOut) == canonicalRootPath(plan.JournalPath) {
+		return errors.New("databackup: 配置文件输出不能与恢复 journal 使用同一路径")
+	}
+	return nil
+}
+
+// validateRestoreEntryPathsForPlatform 防跨平台恢复静默覆盖/非法路径：
+// Windows（大小写不敏感）上拒绝大小写折叠冲突与非法/保留设备名；机制 fail-closed。
+func validateRestoreEntryPathsForPlatform(manifest Manifest) error {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		return nil
+	}
+	type pathKey struct{ root, path string }
+	seenFold := make(map[string]pathKey, len(manifest.Entries))
+	for _, e := range manifest.Entries {
+		if err := validatePlatformEntryPath(e.Path); err != nil {
+			return fmt.Errorf("databackup: 条目 %s/%s 在目标平台不安全: %w", e.Root, e.Path, err)
+		}
+		fold := e.Root + "/" + strings.ToLower(e.Path)
+		cur := pathKey{root: e.Root, path: e.Path}
+		if prev, ok := seenFold[fold]; ok && prev != cur {
+			return fmt.Errorf("databackup: 条目 %s/%s 与 %s/%s 在当前平台大小写冲突（拒绝静默覆盖）",
+				e.Root, e.Path, prev.root, prev.path)
+		}
+		seenFold[fold] = cur
+	}
+	return nil
+}
+
+func validatePlatformEntryPath(rel string) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	for seg := range strings.SplitSeq(rel, "/") {
+		if err := validateWindowsPathSegment(seg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateWindowsPathSegment(seg string) error {
+	if strings.ContainsAny(seg, `<>:"|?*`) {
+		return fmt.Errorf("路径段 %q 含 Windows 非法字符", seg)
+	}
+	for _, r := range seg {
+		if r < 0x20 {
+			return fmt.Errorf("路径段 %q 含控制字符", seg)
+		}
+	}
+	if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+		return fmt.Errorf("路径段 %q 以点/空格结尾", seg)
+	}
+	base := seg
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	if isWindowsReservedDevice(strings.ToUpper(base)) {
+		return fmt.Errorf("路径段 %q 是 Windows 保留设备名", seg)
+	}
+	return nil
+}
+
+func isWindowsReservedDevice(name string) bool {
+	switch name {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
+}
+
+// validateRootCoverageGraph 校验 covered_by/relative_path 关系合法且相对路径不能逃逸外层 root。
+func validateRootCoverageGraph(roots []RootSpec) error {
+	byID := make(map[string]RootSpec, len(roots))
+	for _, r := range roots {
+		byID[r.ID] = r
+	}
+	for _, r := range roots {
+		if r.CoveredBy == "" {
+			continue
+		}
+		if err := validateOneCoveredRoot(r, byID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOneCoveredRoot(r RootSpec, byID map[string]RootSpec) error {
+	if r.CoveredBy == r.ID {
+		return fmt.Errorf("databackup: root %q 不能 covered_by 自身", r.ID)
+	}
+	outer, ok := byID[r.CoveredBy]
+	if !ok {
+		return fmt.Errorf("databackup: root %q covered_by 未知 root %q", r.ID, r.CoveredBy)
+	}
+	if r.RelativePath == "" {
+		return fmt.Errorf("databackup: root %q covered_by 缺少 relative_path", r.ID)
+	}
+	if r.RelativePath != "." {
+		if err := validateRelEntryPath(r.RelativePath); err != nil {
+			return fmt.Errorf("databackup: root %q relative_path 非法: %w", r.ID, err)
+		}
+	}
+	return validateCoveredOriginalPath(r, outer)
+}
+
+func validateCoveredOriginalPath(r, outer RootSpec) error {
+	if outer.OriginalPath == "" || r.OriginalPath == "" {
+		return nil
+	}
+	want := filepath.Clean(outer.OriginalPath)
+	if r.RelativePath != "." {
+		want = filepath.Clean(filepath.Join(want, filepath.FromSlash(r.RelativePath)))
+	}
+	if filepath.Clean(r.OriginalPath) != want {
+		return fmt.Errorf("databackup: root %q original_path 与 covered_by=%q relative_path=%q 不一致",
+			r.ID, r.CoveredBy, r.RelativePath)
+	}
+	return nil
+}
+
+// validateRestoreLayoutVersions 拒绝跨 LAYOUT_VERSION 恢复（Phase 1 不静默降级；
+// 旧布局迁移由后续独立工具完成）。
+func validateRestoreLayoutVersions(manifest Manifest) error {
+	if manifest.Profile == ProfileConfig {
+		return nil
+	}
+	for _, r := range manifest.Roots {
+		if r.LayoutVer == "" || r.LayoutVer == storage.LayoutVersion {
+			continue
+		}
+		return fmt.Errorf("databackup: root %s 布局版本 %s 与当前支持的布局版本 %s 不兼容（拒绝跨布局版本恢复）",
+			r.ID, r.LayoutVer, storage.LayoutVersion)
+	}
+	return nil
+}
+
+func restoreDependencyWarnings(manifest Manifest) []string {
+	var out []string
+	out = append(out, manifest.Warnings...)
+	for _, c := range manifest.CachePending {
+		if c.Count > 0 {
+			out = append(out, fmt.Sprintf("缓存池 %s 含 %d 条 awaiting_upload 唯一副本（恢复后请确认补传完成）", c.Pool, c.Count))
+		}
+	}
+	for _, dep := range manifest.ExternalDependencies {
+		if !dep.Required && dep.Type != "external_file" {
+			continue
+		}
+		name := dep.Name
+		if name == "" {
+			name = dep.Type
+		}
+		out = append(out, fmt.Sprintf("外部依赖需恢复后自行确认: type=%s name=%s path=%s %s", dep.Type, name, dep.Path, dep.Detail))
+	}
+	return out
+}
+
+func validateTargetMapKeys(manifest Manifest, targetMap map[string]string) error {
+	known := make(map[string]struct{}, len(manifest.Roots))
+	for _, r := range manifest.Roots {
+		known[r.ID] = struct{}{}
+	}
+	for id := range targetMap {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("databackup: --target-map 的 root ID 不能为空")
+		}
+		if _, ok := known[id]; !ok {
+			return fmt.Errorf("databackup: --target-map 引用未知 root ID %q", id)
+		}
+	}
+	return nil
+}
+
+func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]string, error) {
+	if err := validateTargetMapKeys(manifest, opts.TargetMap); err != nil {
+		return nil, err
+	}
+	targets := map[string]string{}
+	var seen []string
+	for _, r := range manifest.Roots {
+		if r.CoveredBy != "" || !r.Exists {
+			continue
+		}
+		target, err := resolveOnePhysicalTarget(r, opts, targets, seen)
+		if err != nil {
+			return nil, err
+		}
+		targets[r.ID], seen = target, append(seen, r.ID)
+	}
+	return targets, nil
+}
+
+func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targets map[string]string, seen []string) (string, error) {
+	raw := strings.TrimSpace(opts.TargetMap[r.ID])
+	if raw == "" {
+		return "", fmt.Errorf("databackup: 缺少物理 root %q 的目标路径（--target-map %s=<path>）", r.ID, r.ID)
+	}
+	if !filepath.IsAbs(raw) {
+		return "", fmt.Errorf("databackup: root %q 的目标路径必须为绝对路径: %q", r.ID, raw)
+	}
+	target := canonicalRootPath(raw)
+	if err := validateRestoreTarget(r.ID, target, opts.Force); err != nil {
+		return "", err
+	}
+	for _, prior := range seen {
+		if pathOverlaps(target, targets[prior]) {
+			return "", fmt.Errorf("databackup: 目标路径冲突/重叠: %s=%s 与 %s=%s", r.ID, target, prior, targets[prior])
+		}
+	}
+	return target, nil
+}
+
+func validateRestoreTarget(rootID, target string, force bool) error {
+	fi, err := os.Stat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("databackup: 检查 root %q 目标 %q 失败: %w", rootID, target, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("databackup: root %q 目标已存在且不是目录: %q", rootID, target)
+	}
+	if !force {
+		return fmt.Errorf("databackup: root %q 目标已存在: %q（如确认覆盖请加 --force，旧目录将先备份为 .pre-restore-*）", rootID, target)
+	}
+	return nil
+}
+
+func validateRestoreConfigTarget(target string, force bool) error {
+	fi, err := os.Stat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("databackup: 检查配置输出 %q 失败: %w", target, err)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("databackup: 配置输出路径已存在且是目录: %q", target)
+	}
+	if !force {
+		return fmt.Errorf("databackup: 配置输出路径已存在: %q（如确认覆盖请加 --force，旧文件将先备份为 .pre-restore-*）", target)
+	}
+	return nil
+}
+
+func buildRestoreRoots(manifest Manifest, opts RestoreOptions, physical map[string]string) ([]RestoreRoot, []PathMapping, []string, error) {
+	byID := make(map[string]RootSpec, len(manifest.Roots))
+	for _, r := range manifest.Roots {
+		byID[r.ID] = r
+	}
+	var roots []RestoreRoot
+	var warnings []string
+	for _, r := range manifest.Roots {
+		target, err := resolveRootTarget(r, byID, physical, opts.TargetMap, map[string]bool{})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		targetExists := dirExists(target)
+		if r.CoveredBy == "" && targetExists && opts.Force {
+			warnings = append(warnings, fmt.Sprintf("目标 %s 已存在：Force 将先备份为 .pre-restore-*", target))
+		}
+		roots = append(roots, RestoreRoot{
+			RootID: r.ID, Kind: r.Kind, OldPath: r.OriginalPath, Target: target,
+			CoveredBy: r.CoveredBy, RelativePath: r.RelativePath, Exists: r.Exists, TargetExists: targetExists,
+		})
+	}
+	mappings := makePathMappings(roots)
+	return roots, mappings, warnings, nil
+}
+
+func resolveRootTarget(r RootSpec, byID map[string]RootSpec, physical map[string]string,
+	explicit map[string]string, visiting map[string]bool) (string, error) {
+	if r.CoveredBy == "" {
+		return physical[r.ID], nil
+	}
+	if visiting[r.ID] {
+		return "", fmt.Errorf("databackup: root 覆盖关系成环 %q", r.ID)
+	}
+	visiting[r.ID] = true
+	outer, ok := byID[r.CoveredBy]
+	if !ok {
+		return "", fmt.Errorf("databackup: root %q covered_by 未知 root %q", r.ID, r.CoveredBy)
+	}
+	outerTarget, err := resolveRootTarget(outer, byID, physical, explicit, visiting)
+	if err != nil {
+		return "", err
+	}
+	derived := canonicalRootPath(filepath.Join(outerTarget, filepath.FromSlash(r.RelativePath)))
+	if _, ok := pathWithin(derived, outerTarget); !ok {
+		return "", fmt.Errorf("databackup: 逻辑 root %q 推导目标 %q 逃逸外层 %q", r.ID, derived, outerTarget)
+	}
+	if raw := strings.TrimSpace(explicit[r.ID]); raw != "" {
+		if !filepath.IsAbs(raw) {
+			return "", fmt.Errorf("databackup: root %q 映射必须为绝对路径", r.ID)
+		}
+		if canonicalRootPath(raw) != derived {
+			return "", fmt.Errorf("databackup: 逻辑 root %q 映射 %q 与外层 %q 推导 %q 不一致", r.ID, raw, outer.ID, derived)
+		}
+	}
+	return derived, nil
+}
+
+func makePathMappings(roots []RestoreRoot) []PathMapping {
+	seen := map[string]PathMapping{}
+	for _, r := range roots {
+		if r.OldPath == "" || r.Target == "" {
+			continue
+		}
+		seen[r.OldPath] = PathMapping{OldRoot: r.OldPath, NewRoot: r.Target}
+	}
+	out := make([]PathMapping, 0, len(seen))
+	for _, m := range seen {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i].OldRoot) > len(out[j].OldRoot) })
+	return out
+}
+
+func finalizeRestorePaths(plan *RestorePlan, manifest Manifest, opts RestoreOptions) error {
+	configRaw := strings.TrimSpace(opts.ConfigOut)
+	if manifest.Config != nil {
+		if configRaw == "" {
+			return errors.New("databackup: 归档包含配置，恢复必须提供 --config-out <path>")
+		}
+		if !filepath.IsAbs(configRaw) {
+			return fmt.Errorf("databackup: --config-out 必须为绝对路径: %q", configRaw)
+		}
+		cfgOut := canonicalRootPath(configRaw)
+		if err := validateRestoreConfigTarget(cfgOut, opts.Force); err != nil {
+			return err
+		}
+		plan.ConfigOut = cfgOut
+	} else if configRaw != "" {
+		return errors.New("databackup: 归档不含配置，不要指定 --config-out")
+	}
+	if plan.JournalPath != "" {
+		if !filepath.IsAbs(plan.JournalPath) {
+			return fmt.Errorf("databackup: --journal 必须为绝对路径: %q", plan.JournalPath)
+		}
+		plan.JournalPath = filepath.Clean(plan.JournalPath)
+		return nil
+	}
+	baseDir := restoreJournalBaseDir(plan)
+	if baseDir == "" {
+		return errors.New("databackup: 无法确定 journal 目录（请指定 --journal）")
+	}
+	plan.JournalPath = filepath.Join(baseDir, ".sproxy-restore-journal.json")
+	return nil
+}
+
+func restoreJournalBaseDir(plan *RestorePlan) string {
+	if plan.ConfigOut != "" {
+		return filepath.Dir(plan.ConfigOut)
+	}
+	for _, r := range plan.Roots {
+		if r.CoveredBy == "" {
+			return filepath.Dir(r.Target)
+		}
+	}
+	return ""
+}
+
+func dirExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}
+
+func pathOverlaps(a, b string) bool {
+	_, ok1 := pathWithin(a, b)
+	_, ok2 := pathWithin(b, a)
+	return ok1 || ok2
+}
+
+// MapOldPath 将旧 root 下的路径映射到新 target（长前缀优先）；未命中返回原值与 false。
+func (p *RestorePlan) MapOldPath(oldPath string) (string, bool) {
+	if p == nil || oldPath == "" {
+		return oldPath, false
+	}
+	candidates := []string{canonicalRootPath(oldPath)}
+	if abs, err := filepath.Abs(oldPath); err == nil {
+		candidates = append(candidates, filepath.Clean(abs))
+	}
+	for _, m := range p.PathMap {
+		for _, cand := range candidates {
+			rel, ok := pathWithin(cand, m.OldRoot)
+			if !ok {
+				continue
+			}
+			if rel == "." {
+				return m.NewRoot, true
+			}
+			return filepath.Join(m.NewRoot, filepath.FromSlash(rel)), true
+		}
+	}
+	return oldPath, false
+}
