@@ -255,7 +255,7 @@ func applyStagingDirMtimes(staging string, entries []Entry) error {
 	defer func() { _ = root.Close() }()
 	for _, e := range sorted {
 		rel := filepath.FromSlash(e.Path)
-		if cerr := root.Chmod(rel, os.FileMode(e.Mode).Perm()); cerr != nil {
+		if cerr := root.Chmod(rel, fileModeFromEntryMode(e.Mode)); cerr != nil {
 			return fmt.Errorf("databackup: 回填目录权限 %s 失败: %w", e.Path, cerr)
 		}
 		if e.MtimeNS == 0 {

@@ -846,7 +846,8 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
 ```
 
 - 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
-  末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系；
+  末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系（Unix mode 记录 12 位
+  `07777`，恢复时保留 setuid/setgid/sticky；Windows 仅恢复 `os.Chmod` 支持的属性；兼容旧归档仅含 `0777` 的 manifest）；
   `sproxy backup verify` 逐条复核 manifest 与内容哈希。
 - `full` 枚举 `storage_root`、静态本地卷 root（兼容旧 `extra.root`）、静态 `type: secrets` 卷 root（`secrets_root`，包含 `secrets/**` 密钥文件）、`<storage_root>/<owner>/meta/volume/*.json` 中 `type=local` 的动态本地用户卷 root（逻辑 ID `user:<owner>:<name>`，嵌套于 storage_root 内的自动由外层覆盖）、本地自定义 `state_store.dir`、缓存池 storages；用户卷元数据解析失败会进入 `warnings`；嵌套 root 由外层覆盖并记录
   `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。archive 内 root 路径段对含 `:` 等字符的逻辑 ID

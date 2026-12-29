@@ -424,7 +424,7 @@ func entryFromInfo(rootID, rel, typ string, info os.FileInfo, sum string) Entry 
 		size = 0
 	}
 	return Entry{
-		Root: rootID, Path: rel, Type: typ, Size: size, Mode: uint32(info.Mode().Perm()),
+		Root: rootID, Path: rel, Type: typ, Size: size, Mode: entryModeFromFileMode(info.Mode()),
 		MtimeNS: info.ModTime().UnixNano(), SHA256: sum,
 	}
 }

@@ -224,7 +224,7 @@ func (v *archiveVerifier) readRootEntry(name string, hdr *tar.Header) error {
 }
 
 func (v *archiveVerifier) decodeRootEntry(rootID, rel string, hdr *tar.Header) (Entry, bool, error) {
-	e := Entry{Root: rootID, Path: rel, Mode: uint32(hdr.Mode & 0o777), MtimeNS: hdr.ModTime.UnixNano()}
+	e := Entry{Root: rootID, Path: rel, Mode: uint32(hdr.Mode & 0o7777), MtimeNS: hdr.ModTime.UnixNano()}
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		e.Type = "dir"
@@ -359,7 +359,7 @@ func compareEntries(exp, act Entry) error {
 	if exp.Type != act.Type {
 		return fmt.Errorf("databackup: 条目 %s/%s 类型不符（manifest=%s 实际=%s）", exp.Root, exp.Path, exp.Type, act.Type)
 	}
-	if exp.Mode != act.Mode {
+	if !modeCompatible(exp.Mode, act.Mode) {
 		return fmt.Errorf("databackup: 条目 %s/%s 权限不符（manifest=%o 实际=%o）", exp.Root, exp.Path, exp.Mode, act.Mode)
 	}
 	if exp.MtimeNS != 0 && act.MtimeNS != 0 && exp.MtimeNS != act.MtimeNS {

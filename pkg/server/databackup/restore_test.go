@@ -1759,3 +1759,91 @@ func TestBuildRestorePlan_ConfigProfileWarnsManualPaths(t *testing.T) {
 		t.Fatalf("config profile 应提示路径需手工调整: %v", plan.Warnings)
 	}
 }
+
+func TestCreateRestore_PreservesSpecialPermissionBits(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix special mode bits")
+	}
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	stickyDir := filepath.Join(oldRoot, "alice", "user", "sticky")
+	if err := os.MkdirAll(stickyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stickyDir, 0o777|os.ModeSticky); err != nil {
+		t.Skipf("chmod sticky unsupported: %v", err)
+	}
+	suid := filepath.Join(stickyDir, "helper.sh")
+	if err := os.WriteFile(suid, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(suid, 0o750|os.ModeSetuid); err != nil {
+		t.Skipf("chmod setuid unsupported: %v", err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	f, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, _, verr := VerifyArchive(f)
+	_ = f.Close()
+	if verr != nil {
+		t.Fatalf("VerifyArchive: %v", verr)
+	}
+	foundFile, foundDir := false, false
+	for _, e := range manifest.Entries {
+		switch e.Path {
+		case "alice/user/sticky/helper.sh":
+			foundFile = true
+			if e.Mode&0o4000 == 0 {
+				t.Fatalf("manifest 未记录 setuid 位: mode=%o", e.Mode)
+			}
+		case "alice/user/sticky":
+			foundDir = true
+			if e.Mode&0o1000 == 0 {
+				t.Fatalf("manifest 未记录 sticky 位: mode=%o", e.Mode)
+			}
+		}
+	}
+	if !foundFile || !foundDir {
+		t.Fatalf("manifest 缺少特殊权限条目: %v", manifest.Entries)
+	}
+	newRoot := filepath.Join(base, "new")
+	if _, rerr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "out.yaml"),
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); rerr != nil {
+		t.Fatalf("ApplyRestore: %v", rerr)
+	}
+	fi, err := os.Stat(filepath.Join(newRoot, "alice", "user", "sticky", "helper.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSetuid == 0 || fi.Mode().Perm() != 0o750 {
+		t.Fatalf("文件 setuid/权限未保留: mode=%v", fi.Mode())
+	}
+	di, err := os.Stat(filepath.Join(newRoot, "alice", "user", "sticky"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if di.Mode()&os.ModeSticky == 0 || di.Mode().Perm() != 0o777 {
+		t.Fatalf("目录 sticky/权限未保留: mode=%v", di.Mode())
+	}
+}
+
+func TestCompareEntries_LegacyModeCompatibility(t *testing.T) {
+	t.Parallel()
+	base := Entry{Root: "storage", Path: "a.txt", Type: "file", Size: 1, SHA256: "x", Mode: 0o644}
+	legacyTar := base
+	legacyTar.Mode = 0o4644
+	if err := compareEntries(base, legacyTar); err != nil {
+		t.Fatalf("旧归档 manifest 无特殊位、tar 带特殊位应兼容: %v", err)
+	}
+	withSpecial := base
+	withSpecial.Mode = 0o4644
+	if err := compareEntries(withSpecial, base); err == nil {
+		t.Fatal("manifest 声明特殊位但实际缺失应报错")
+	}
+}

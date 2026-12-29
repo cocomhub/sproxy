@@ -197,12 +197,12 @@ func closeRootMap(roots map[string]*os.Root) {
 func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, tr io.Reader, exp Entry) error {
 	switch hdr.Typeflag {
 	case tar.TypeDir:
-		if exp.Type != "dir" || hdr.Size != 0 || uint32(hdr.Mode&0o777) != exp.Mode {
+		if exp.Type != "dir" || hdr.Size != 0 || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
 			return fmt.Errorf("databackup: 目录条目 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
 		return extractDir(root, relOS, hdr)
 	case tar.TypeReg:
-		if exp.Type != "file" || hdr.Size != exp.Size || uint32(hdr.Mode&0o777) != exp.Mode {
+		if exp.Type != "file" || hdr.Size != exp.Size || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
 			return fmt.Errorf("databackup: 文件条目 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
 		return extractFile(root, relOS, hdr, tr, exp)
@@ -259,7 +259,7 @@ func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader, exp E
 	if cerr != nil {
 		return fmt.Errorf("databackup: 写文件 %s 失败: %w", rel, cerr)
 	}
-	_ = root.Chmod(rel, os.FileMode(hdr.Mode).Perm())
+	_ = root.Chmod(rel, fileModeFromTarMode(hdr.Mode))
 	_ = root.Chtimes(rel, hdr.ModTime, hdr.ModTime)
 	return nil
 }
