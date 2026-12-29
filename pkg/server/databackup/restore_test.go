@@ -1407,3 +1407,114 @@ func TestBuildPlanAndRestore_DynamicLocalUserVolumeRootOutsideStorage(t *testing
 		t.Fatalf("用户卷记录的 root 未随映射改写: got %q want %q", recOut.Root, newExt)
 	}
 }
+
+func TestRecoverRestoreJournal_RestoresConfigAndMixedTargets(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "data")
+	preTarget := target + ".pre-restore-a"
+	stagingTarget := filepath.Join(base, ".sproxy-restore-storage-a")
+	if err := os.MkdirAll(preTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(preTarget, "old.txt"), []byte("old-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "new.txt"), []byte("new-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgTarget := filepath.Join(base, "sproxy.yaml")
+	cfgPre := cfgTarget + ".pre-restore-a"
+	cfgStaging := filepath.Join(base, ".sproxy-restore-config-a")
+	if err := os.WriteFile(cfgPre, []byte("old-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgTarget, []byte("new-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(base, ".sproxy-restore-journal.json")
+	j := &RestoreJournal{
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Targets: []JournalTarget{{RootID: "storage", Target: target, Staging: stagingTarget, PreRestore: preTarget, TargetExisted: true, State: JournalStatePromoted}},
+		Config:  &JournalFile{Target: cfgTarget, Staging: cfgStaging, PreRestore: cfgPre, Existed: true, State: JournalStatePromoted},
+	}
+	if err := writeRestoreJournal(journalPath, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverRestoreJournal(journalPath); err != nil {
+		t.Fatalf("RecoverRestoreJournal: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "old.txt")); err != nil || string(data) != "old-data" {
+		t.Fatalf("旧目标应恢复: %v %q", err, data)
+	}
+	if got, err := os.ReadFile(cfgTarget); err != nil || string(got) != "old-config\n" {
+		t.Fatalf("旧配置应恢复: %v %q", err, got)
+	}
+	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
+		t.Fatalf("journal 应删除: %v", err)
+	}
+}
+
+func TestRecoverRestoreJournal_ConfigStagedAndOldMoved(t *testing.T) {
+	t.Parallel()
+	t.Run("staged", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		cfgTarget := filepath.Join(base, "sproxy.yaml")
+		cfgStaging := filepath.Join(base, ".sproxy-restore-config-s")
+		if err := os.WriteFile(cfgTarget, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgStaging, []byte("new\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		journalPath := filepath.Join(base, ".sproxy-restore-journal.json")
+		j := &RestoreJournal{Format: RestoreJournalFormat, Config: &JournalFile{
+			Target: cfgTarget, Staging: cfgStaging, Existed: true, State: JournalStateStaged,
+		}}
+		if err := writeRestoreJournal(journalPath, j); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(journalPath); err != nil {
+			t.Fatalf("RecoverRestoreJournal: %v", err)
+		}
+		if got, err := os.ReadFile(cfgTarget); err != nil || string(got) != "old\n" {
+			t.Fatalf("staged 回滚不得改动旧配置: %v %q", err, got)
+		}
+		if _, err := os.Stat(cfgStaging); !os.IsNotExist(err) {
+			t.Fatalf("config staging 应清理: %v", err)
+		}
+	})
+	t.Run("old_moved", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		cfgTarget := filepath.Join(base, "sproxy.yaml")
+		cfgPre := cfgTarget + ".pre-restore-o"
+		cfgStaging := filepath.Join(base, ".sproxy-restore-config-o")
+		if err := os.WriteFile(cfgPre, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgStaging, []byte("new\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		journalPath := filepath.Join(base, ".sproxy-restore-journal.json")
+		j := &RestoreJournal{Format: RestoreJournalFormat, Config: &JournalFile{
+			Target: cfgTarget, Staging: cfgStaging, PreRestore: cfgPre, Existed: true, State: JournalStateOldMoved,
+		}}
+		if err := writeRestoreJournal(journalPath, j); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(journalPath); err != nil {
+			t.Fatalf("RecoverRestoreJournal: %v", err)
+		}
+		if got, err := os.ReadFile(cfgTarget); err != nil || string(got) != "old\n" {
+			t.Fatalf("old_moved 应恢复旧配置: %v %q", err, got)
+		}
+		if _, err := os.Stat(cfgStaging); !os.IsNotExist(err) {
+			t.Fatalf("config staging 应清理: %v", err)
+		}
+	})
+}
