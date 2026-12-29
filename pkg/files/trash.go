@@ -246,6 +246,18 @@ func (s *Service) trashEntryExists(root *storage.Root, trashRel string) bool {
 	return err == nil
 }
 
+// splitTrashEntryTail 按**最后一个** `.__deleted__` 切分回收站条目名（不含 trash/ 前缀）：
+// 返回 (flat, 后缀之后的 nano 段, ok)。目录名/旧文件名本身可合法包含 `.__deleted__`
+// （ValidSegmentName 只禁 `.__` 前缀），用首个匹配会截错位置（列表 Name/恢复目标/配额释放
+// 全部错位）。
+func splitTrashEntryTail(entry string) (before, after string, ok bool) {
+	idx := strings.LastIndex(entry, trashDeletedSuffix)
+	if idx < 0 {
+		return "", "", false
+	}
+	return entry[:idx], entry[idx+len(trashDeletedSuffix):], true
+}
+
 // restoreTrashAt 在给定卷根上恢复条目（原 RestoreTrash 主体）。
 func (s *Service) restoreTrashAt(ctx context.Context, owner, volumeName string, root *storage.Root, trashRel string) error {
 	// 解析原 rel：去掉 trash/ 前缀 + __deleted__ 后缀。
@@ -253,7 +265,7 @@ func (s *Service) restoreTrashAt(ctx context.Context, owner, volumeName string, 
 		return &HTTPError{Status: 400, Message: "无效的回收站路径"}
 	}
 	inner := strings.TrimPrefix(trashRel, trashPrefix)
-	before, nano, ok := strings.Cut(inner, trashDeletedSuffix)
+	before, nano, ok := splitTrashEntryTail(inner)
 	if !ok {
 		return &HTTPError{Status: 400, Message: "无效的回收站条目"}
 	}
@@ -427,7 +439,7 @@ func trashEntryOrigRel(entryName string) string {
 		return ""
 	}
 	inner := strings.TrimPrefix(entryName, trashPrefix)
-	before, _, ok := strings.Cut(inner, trashDeletedSuffix)
+	before, _, ok := splitTrashEntryTail(inner)
 	if !ok {
 		return ""
 	}
@@ -566,7 +578,7 @@ func trashEntryIsMeta(absPath, trashAbs string) bool {
 // trashRelIsMeta 判断含 trash/ 前缀的条目路径是否为 meta sidecar。
 func trashRelIsMeta(trashRel string) bool {
 	inner := strings.TrimPrefix(trashRel, trashPrefix)
-	before, _, ok := strings.Cut(inner, trashDeletedSuffix)
+	before, _, ok := splitTrashEntryTail(inner)
 	if !ok {
 		return false
 	}
@@ -671,7 +683,7 @@ func (s *Service) planTrashEntryQuotaRelease(owner, volName string, root *storag
 		return noop
 	}
 	inner := strings.TrimPrefix(entryName, trashPrefix)
-	before, _, ok := strings.Cut(inner, trashDeletedSuffix)
+	before, _, ok := splitTrashEntryTail(inner)
 	if !ok {
 		return noop
 	}

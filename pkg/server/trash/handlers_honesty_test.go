@@ -180,6 +180,33 @@ func TestListHandler_DoesNotSkipFileUnderMetaNamedDir(t *testing.T) {
 	}
 }
 
+// TestListHandler_DirContainsDeletedSuffix：用户目录名含 `.__deleted__` 时，列表必须用
+// 最后一个删除后缀解析条目（旧实现用 strings.Index 取首个后缀 → Name 解析在目录名处
+// 截断，解码错位）。
+func TestListHandler_DirContainsDeletedSuffix(t *testing.T) {
+	t.Parallel()
+	f := newTrashFixture(t)
+	const dir = "user/foo.__deleted__dir"
+	flat := dir + "/" + base64.RawURLEncoding.EncodeToString([]byte("ep1.mkv"))
+	f.putTrashEntry(t, flat+files.TrashDeletedSuffix())
+
+	code, body := f.list(t, "")
+	if code != http.StatusOK {
+		t.Fatalf("状态 = %d，want 200", code)
+	}
+	entries := body["entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("应列出 1 条，got %v", entries)
+	}
+	got := entries[0].(map[string]any)
+	if got["name"] != files.UnflattenTrashRel(flat) {
+		t.Fatalf("name = %v, want %q", got["name"], files.UnflattenTrashRel(flat))
+	}
+	if rel, _ := got["trash_rel"].(string); rel != "trash/"+flat+files.TrashDeletedSuffix() {
+		t.Fatalf("trash_rel = %q, want full path", rel)
+	}
+}
+
 // TestListHandler_SkipsMetaSidecar：meta sidecar 条目不得出现在列表（它不是用户文件）。
 func TestListHandler_SkipsMetaSidecar(t *testing.T) {
 	t.Parallel()
