@@ -183,10 +183,12 @@ type Service struct {
 	// nil = 未绑定/无持久化 ⇒ 设置分区只读）。
 	settings atomic.Pointer[registry.SettingsStore]
 	// bindingsPath/bindings 是运行期「卷 → 缓存池」覆盖（见 volume_cache_bindings.go）。
-	// bindingsMu 保护 bindingsPath/bindings 的读写。
-	bindingsMu   sync.Mutex
-	bindingsPath string
-	bindings     map[string]string
+	// bindingsMu 保护 bindingsPath/bindings 的读写；bindingUpdateMu 串行化「改内存绑定 +
+	// 落盘 + 设置 CAS + 失败回滚」复合操作（防止并发更新/回滚互相覆盖）。
+	bindingsMu      sync.Mutex
+	bindingUpdateMu sync.Mutex
+	bindingsPath    string
+	bindings        map[string]string
 	// verifyPools 是已启动核对 worker 的池（生命周期观测/停止；Close 时 StopVerify）。
 	verifyPools map[string]*cache.Pool
 	// verifyVolume 是「池名 → worker 绑定的卷」（重估时判断绑定是否失效）。

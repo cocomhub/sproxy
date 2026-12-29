@@ -233,6 +233,8 @@ func (s *Service) forgetRuntimeBinding(name string) {
 	if s == nil || name == "" {
 		return
 	}
+	s.bindingUpdateMu.Lock()
+	defer s.bindingUpdateMu.Unlock()
 	s.bindingsMu.Lock()
 	_, exists := s.bindings[name]
 	if exists {
