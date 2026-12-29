@@ -151,7 +151,9 @@ var Levels = map[string]int{
 	// ⇒ **同为 G0**（各层都要用它构造规范客户端，若抬高为 L1 会让所有 L0 包违规）。
 	"github.com/cocomhub/sproxy/pkg/httpc": 0,
 	// 本工作新增（audit 域）：通用审计日志包，零 pkg/* 依赖（仅标准库），故 G0。
-	"github.com/cocomhub/sproxy/pkg/audit":   0,
+	"github.com/cocomhub/sproxy/pkg/audit": 0,
+	// 选主与跨进程排他文件锁原语（零 pkg/* 内部依赖）⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/leader":  0,
 	"github.com/cocomhub/sproxy/pkg/certmgr": 0,
 	// 压缩/解压基础库（G0：零 pkg/* 内部依赖）——转存内核预处理使用。
 	"github.com/cocomhub/sproxy/pkg/compressx": 0,

@@ -338,6 +338,16 @@ func RecoverRestoreJournal(journalPath string) error {
 	if err != nil {
 		return err
 	}
+	locks, err := acquireRestoreLocks(restoreJournalLockPaths(journalPath, j))
+	if err != nil {
+		return err
+	}
+	defer releaseRestoreLocks(locks)
+	// 持锁后重新读取，避免等锁期间 journal 已被其它恢复进程更新/删除。
+	j, err = readRestoreJournal(journalPath)
+	if err != nil {
+		return err
+	}
 	if err := rollbackRestoreJournal(j); err != nil {
 		_ = writeRestoreJournal(journalPath, j)
 		return fmt.Errorf("databackup: journal 回滚失败（保留 journal 供人工处理）: %w", err)

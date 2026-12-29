@@ -31,6 +31,11 @@ func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) 
 	if err != nil {
 		return nil, err
 	}
+	locks, err := acquireRestoreLocks(restorePlanLockPaths(plan))
+	if err != nil {
+		return nil, err
+	}
+	defer releaseRestoreLocks(locks)
 	if _, serr := os.Stat(plan.JournalPath); serr == nil {
 		return nil, fmt.Errorf("databackup: 已存在未完成的恢复 journal %q（请先执行 restore recover）", plan.JournalPath)
 	} else if !os.IsNotExist(serr) {
