@@ -157,6 +157,29 @@ func TestListHandler_ListsEntryWithDecodedName(t *testing.T) {
 	}
 }
 
+// TestListHandler_DoesNotSkipFileUnderMetaNamedDir：用户目录名含 `.meta` 不得被误判为
+// meta sidecar（旧实现用 strings.Contains(rel[:idx], ".meta") 扫整段路径 ⇒ 目录
+// `series.meta/` 下的真实回收站条目被隐藏，用户无法从列表找到/恢复）。
+func TestListHandler_DoesNotSkipFileUnderMetaNamedDir(t *testing.T) {
+	t.Parallel()
+	f := newTrashFixture(t)
+	flat := "user/series.meta/" + base64.RawURLEncoding.EncodeToString([]byte("ep1.mkv"))
+	f.putTrashEntry(t, flat+files.TrashDeletedSuffix())
+
+	code, body := f.list(t, "")
+	if code != http.StatusOK {
+		t.Fatalf("状态 = %d，want 200", code)
+	}
+	entries := body["entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("目录名含 .meta 的真实条目应列出 1 条，got %v", entries)
+	}
+	got := entries[0].(map[string]any)
+	if got["name"] != files.UnflattenTrashRel(flat) {
+		t.Fatalf("name = %v, want %q", got["name"], files.UnflattenTrashRel(flat))
+	}
+}
+
 // TestListHandler_SkipsMetaSidecar：meta sidecar 条目不得出现在列表（它不是用户文件）。
 func TestListHandler_SkipsMetaSidecar(t *testing.T) {
 	t.Parallel()
