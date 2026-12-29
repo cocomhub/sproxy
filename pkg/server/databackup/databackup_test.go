@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -727,5 +728,30 @@ func TestCreate_RejectsSpecialFile(t *testing.T) {
 	if _, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf); err == nil ||
 		!strings.Contains(err.Error(), "不支持的条目类型") {
 		t.Fatalf("FIFO 特殊文件应 fail-closed 拒绝, got %v", err)
+	}
+}
+
+func TestCreate_RejectsUnixSocket(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket")
+	}
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	sockPath := filepath.Join(root, "alice", "user", "s.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Skipf("unix socket unsupported: %v", err)
+	}
+	defer ln.Close()
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, cerr := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf); cerr == nil ||
+		!strings.Contains(cerr.Error(), "不支持的条目类型") {
+		t.Fatalf("Unix socket 特殊文件应 fail-closed 拒绝, got %v", cerr)
 	}
 }

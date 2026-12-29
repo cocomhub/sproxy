@@ -93,6 +93,9 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	}
 	plan.Roots, plan.PathMap, plan.Warnings = roots, mappings, warnings
 	plan.Warnings = append(plan.Warnings, restoreDependencyWarnings(manifest)...)
+	if manifest.Profile == ProfileConfig {
+		plan.Warnings = append(plan.Warnings, "config profile 仅恢复配置，不包含数据 root；storage_root/卷/cache/state_store 等绝对路径不会自动改写，请在启动前按新环境调整")
+	}
 	if err := finalizeRestorePaths(plan, manifest, opts); err != nil {
 		return nil, err
 	}

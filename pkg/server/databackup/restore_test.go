@@ -1743,3 +1743,19 @@ func TestBuildPlanAndRestore_TwoOwnersSameLocalVolumeName(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRestorePlan_ConfigProfileWarnsManualPaths(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	manifest := Manifest{Format: Format, Profile: ProfileConfig}
+	plan, err := BuildRestorePlan(filepath.Join(base, "cfg.tar.gz"), manifest, RestoreOptions{
+		JournalPath: filepath.Join(base, "journal.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan.Warnings, "\n")
+	if !strings.Contains(joined, "config profile") || !strings.Contains(joined, "不会自动改写") {
+		t.Fatalf("config profile 应提示路径需手工调整: %v", plan.Warnings)
+	}
+}

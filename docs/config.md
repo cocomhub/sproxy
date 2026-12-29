@@ -854,7 +854,7 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
 - `meta` profile 只打包配置 + 小体积权威元数据（各 root 的 `<owner>/meta/**`、顶层 `meta/**`/`state/**`、
   `LAYOUT_VERSION`，以及本地 `state_store.dir` 全部内容），不含用户数据桶与缓存盘内容；适用于配置升级/回滚快照。
   动态本地用户卷的外部物理 root 不在 meta 归档内时，plan/manifest `warnings` 会逐项列出，恢复后需单独恢复/映射该卷数据。
-- `config` profile 只打包原始配置与 manifest。
+- `config` profile 只打包原始配置与 manifest；恢复时不会自动改写 `storage_root`/卷/cache/state_store 等绝对路径，`restore plan` 会在 warnings 中提示按新环境手工调整。
 - 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内。
 - `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建；
   可传 `--external-state-snapshot <目录>`（如 mongodump 输出目录）将快照作为 `RootStateStore` 纳入归档并自动豁免
