@@ -228,3 +228,32 @@ func TestHandleCreate_SameNameAcrossOwnersIsolated(t *testing.T) {
 		t.Fatal("alice/shared store 记录应删除")
 	}
 }
+
+// TestHandleCreate_InheritedCapacityAppliedToRuntimeVolume 锁定 delete+recreate（capacity:0）
+// 继承持久化上限时，**运行时卷集登记**的 Volume.Capacity 也必须回填为生效上限（不只是 store
+// 落盘值）：旧实现用请求里的 v（Capacity=0）登记 Set ⇒ `/api/volumes` 等运行时视图显示「不限」，
+// 与已生效的配额上限（及 `/api/volumes/user` 的 store 视图）矛盾。
+func TestHandleCreate_InheritedCapacityAppliedToRuntimeVolume(t *testing.T) {
+	t.Parallel()
+	f := newCreateFixture(t)
+	if code, out := f.post(t, "alice", `{"name":"capinh","type":"`+f.typ+`","capacity":1024}`); code != http.StatusOK {
+		t.Fatalf("首次建卷应 200，got %d (%v)", code, out)
+	}
+	// 模拟删除后同名重建（保留容量计数文件/持久化上限）。
+	if err := f.set.RemoveExternalVolumeFor("alice", "capinh"); err != nil {
+		t.Fatalf("RemoveExternalVolumeFor: %v", err)
+	}
+	if derr := f.svc.userVolumes.Delete("alice", "capinh"); derr != nil {
+		t.Fatalf("store.Delete: %v", derr)
+	}
+	if code, out := f.post(t, "alice", `{"name":"capinh","type":"`+f.typ+`","capacity":0}`); code != http.StatusOK {
+		t.Fatalf("重建（capacity:0 继承上限）应 200，got %d (%v)", code, out)
+	}
+	rv, ok := f.set.ByNameFor("alice", "capinh")
+	if !ok {
+		t.Fatal("重建后卷未登记进运行时卷集")
+	}
+	if rv.Capacity != 1024 {
+		t.Fatalf("运行时卷 Volume.Capacity=%d，want 继承上限 1024（旧实现为请求值 0）", rv.Capacity)
+	}
+}
