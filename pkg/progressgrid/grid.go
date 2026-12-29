@@ -124,13 +124,13 @@ func New(total, basis int64) *Builder {
 
 // fit 在单元数超上限时放大 basis（2× 递增），直到满足 maxCells 或 basis > total。
 func (b *Builder) fit() {
-	for b.basis > 0 && b.total > 0 && (b.total+b.basis-1)/b.basis > maxCells {
+	for b.basis > 0 && b.total > 0 && ceilCellCount(b.total, b.basis) > maxCells {
 		b.basis *= 2
 		b.trunc = true
 	}
 	n := 0
 	if b.total > 0 {
-		n = int((b.total + b.basis - 1) / b.basis)
+		n = int(ceilCellCount(b.total, b.basis))
 	}
 	if cap(b.cells) < n {
 		b.cells = make([]Cell, n)
@@ -145,6 +145,12 @@ func (b *Builder) fit() {
 		}
 		b.cells[i] = Cell{Index: i, Offset: off, Length: length}
 	}
+}
+
+// ceilCellCount 计算 ceil(total/basis)（total>0, basis>0）。用 (total-1)/basis+1
+// 避免 total+basis-1 在 basis 接近 MaxInt64 时溢出成负数（会把单元数算成 0）。
+func ceilCellCount(total, basis int64) int64 {
+	return (total-1)/basis + 1
 }
 
 // SetRange 标记 [offset, offset+length) 的覆盖字节与状态（显式状态优先于覆盖率推断）。

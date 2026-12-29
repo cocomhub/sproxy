@@ -4,6 +4,7 @@
 package progressgrid_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/progressgrid"
@@ -217,5 +218,21 @@ func TestBuilder_SpansAreAuthoritativeLogicalCoverage(t *testing.T) {
 	g2 := b2.Finish()
 	if len(g2.Spans) != 1 || g2.Spans[0].Start != 0 || g2.Spans[0].End != mib+mib/2 {
 		t.Fatalf("相邻区间应合并且不按格切断：%+v", g2.Spans)
+	}
+}
+
+// TestNew_HugeBasisDoesNotOverflowCellCount 锁定 ceil(total/basis) 不得用 total+basis-1 计算：
+// basis 接近 MaxInt64 时相加溢出为负 ⇒ n=0（100 字节文件返回 0 格、覆盖区间也无格可落）。
+// 缓存单文件网格的 basis 来自请求 query（用户可控）。
+func TestNew_HugeBasisDoesNotOverflowCellCount(t *testing.T) {
+	t.Parallel()
+	b := progressgrid.New(100, math.MaxInt64)
+	b.SetRange(0, 100, "", nil)
+	g := b.Finish()
+	if len(g.Cells) != 1 {
+		t.Fatalf("巨大 basis 应仍产出 1 个单元, got cells=%d", len(g.Cells))
+	}
+	if g.Cells[0].Length != 100 || g.Covered != 100 || g.Cells[0].State != progressgrid.StateDone {
+		t.Fatalf("单元/覆盖不符: cell=%+v covered=%d state=%s", g.Cells[0], g.Covered, g.Cells[0].State)
 	}
 }
