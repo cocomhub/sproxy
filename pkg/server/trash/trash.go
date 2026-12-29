@@ -124,9 +124,10 @@ func (s *Service) walkEntries(trashAbs, volumeName string, out *[]Entry) fs.Walk
 		if idx < 0 {
 			return nil
 		}
-		// 跳过 meta sidecar 条目（软删随迁的服务端内部文件；trashMetaMarker
-		// 在删除标记前命中 → 不含主文件条目——主文件条目名无 .meta 段）。
-		if strings.Contains(rel[:idx], files.TrashMetaMarker()) {
+		// 跳过 meta sidecar 条目（软删随迁的服务端内部文件）：只看**条目 basename**
+		// 是否以 `files.TrashMetaMarker()` 结尾（主文件条目的 basename 是 base64，不含 `.`；
+		// 不能用 Contains 扫整段路径，否则目录名含 `.meta` 的真实条目会被隐藏）。
+		if strings.HasSuffix(rel[:idx], files.TrashMetaMarker()) {
 			return nil
 		}
 		*out = append(*out, Entry{
