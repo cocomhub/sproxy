@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
 func buildTestArchive(t *testing.T, root string, cfgData []byte) string {
@@ -1517,4 +1518,103 @@ func TestRecoverRestoreJournal_ConfigStagedAndOldMoved(t *testing.T) {
 			t.Fatalf("config staging 应清理: %v", err)
 		}
 	})
+}
+
+func TestApplyRestore_CacheAwaitingUploadPreserved(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	storage := filepath.Join(base, "storage")
+	cacheDir := filepath.Join(base, "cache-disk")
+	if err := os.MkdirAll(filepath.Join(storage, "meta", "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cacheDir, "entries"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "entries", "blob.bin"), []byte("cache-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := cache.OpenStore(filepath.Join(storage, "meta", "cache", "pool.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if putErr := store.Put(cache.Entry{
+		Owner: "alice", Volume: "mydisk", Path: "alice/user/pending.txt",
+		Size: 13, State: cache.StateAwaitingUpload, AccessAt: 1,
+	}); putErr != nil {
+		t.Fatal(putErr)
+	}
+	if flushErr := store.Flush(); flushErr != nil {
+		t.Fatal(flushErr)
+	}
+	cfg := &config.Config{
+		StorageRoot: storage, ConfigVersion: 1,
+		CachePools: []config.CachePoolConfig{{
+			Name: "pool", Storages: []config.CacheStorageConfig{{Path: cacheDir}},
+		}},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.CachePending) != 1 || plan.CachePending[0].Count != 1 {
+		t.Fatalf("源计划缓存待上传汇总不符: %+v", plan.CachePending)
+	}
+	cfgData := []byte("storage_root: " + storage + "\nconfig_version: 1\ncache_pools:\n  - name: pool\n    storages:\n      - path: " + cacheDir + "\n")
+	archive := filepath.Join(base, "cache.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cErr := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData,
+		CreatedAt: time.Unix(1700000000, 0),
+	}, f); cErr != nil {
+		_ = f.Close()
+		t.Fatalf("Create: %v", cErr)
+	}
+	if clErr := f.Close(); clErr != nil {
+		t.Fatal(clErr)
+	}
+	newStorage := filepath.Join(base, "new-storage")
+	newCache := filepath.Join(base, "new-cache-disk")
+	cfgOut := filepath.Join(base, "new.yaml")
+	if _, aErr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap: map[string]string{
+			"storage":      newStorage,
+			"cache:pool:0": newCache,
+		},
+		ConfigOut:   cfgOut,
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); aErr != nil {
+		t.Fatalf("ApplyRestore: %v", aErr)
+	}
+	if data, rErr := os.ReadFile(filepath.Join(newCache, "entries", "blob.bin")); rErr != nil || string(data) != "cache-content" {
+		t.Fatalf("缓存盘内容未恢复: %v %q", rErr, data)
+	}
+	restoredStore, err := cache.OpenStore(filepath.Join(newStorage, "meta", "cache", "pool.json"))
+	if err != nil {
+		t.Fatalf("读取恢复后缓存状态失败: %v", err)
+	}
+	entries := restoredStore.Snapshot()
+	if len(entries) != 1 || entries[0].State != cache.StateAwaitingUpload || entries[0].Path != "alice/user/pending.txt" {
+		t.Fatalf("恢复后 awaiting_upload 状态丢失: %+v", entries)
+	}
+	rawCfg, rErr := os.ReadFile(cfgOut)
+	if rErr != nil || !strings.Contains(string(rawCfg), newCache) {
+		t.Fatalf("恢复配置未改写 cache path: err=%v cfg=%s", rErr, rawCfg)
+	}
+	restoredCfg := &config.Config{
+		StorageRoot: newStorage, ConfigVersion: 1,
+		CachePools: []config.CachePoolConfig{{
+			Name: "pool", Storages: []config.CacheStorageConfig{{Path: newCache}},
+		}},
+	}
+	restoredPlan, err := BuildPlan(restoredCfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restoredPlan.CachePending) != 1 || restoredPlan.CachePending[0].Count != 1 {
+		t.Fatalf("恢复后重新计划应仍识别缓存待上传: %+v", restoredPlan.CachePending)
+	}
 }
