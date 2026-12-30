@@ -233,3 +233,24 @@ func TestBackupCLI_ExistingOutputRejectedBeforeLockArtifacts(t *testing.T) {
 		t.Fatalf("输出已存在应在加锁前拒绝，不得创建 .__locks: %v", serr)
 	}
 }
+
+func TestBackupCLI_CanceledContextCleansTempFiles(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	outDir := t.TempDir()
+	archive := filepath.Join(outDir, "canceled.tar.gz")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out bytes.Buffer
+	if err := runBackupCreate(ctx, cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err == nil {
+		t.Fatal("已取消 ctx 的 backup create 应失败")
+	}
+	if _, err := os.Stat(archive); !os.IsNotExist(err) {
+		t.Fatalf("失败不应产出归档: %v", err)
+	}
+	if list, _ := filepath.Glob(filepath.Join(filepath.Dir(root), ".sproxy-backup-*.tmp")); len(list) != 0 {
+		t.Fatalf("取消后应清理临时归档: %v", list)
+	}
+}

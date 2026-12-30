@@ -879,6 +879,7 @@ sproxy restore recover --journal /tmp/restore.json
 
 - 恢复输出安全：归档、`--config-out`、`--journal` 不得位于任何恢复目标 root 内（避免 staging 提前创建目标父目录或切换时移走归档/journal）；配置输出与 journal 不得同路径。
 - 并发互斥：`restore apply` / `restore recover` 会为目标 root、配置输出与 journal 获取进程级排他锁（临时目录下 `sproxy-restore-locks/`）；同一路径已有恢复/回滚进行中时 fail-closed 拒绝，避免两个恢复进程互相 rename/回滚破坏目标。
+- 失败回滚会清理本次为 staging/配置输出新建的空父目录（记录于 journal `created_dirs`，仅逆序删除仍为空者）；journal 恢复时校验 `created_dirs` 必须是目标父目录祖先，拒绝外部目录。
 - `logging.file` 与外部卷 `extra.local_root` 若位于被映射 root 外：恢复时 `logging.file` 重定位到 `<config-out 同目录>/logs/<原文件名>`（若该路径落在恢复目标 root 内则改用 `logs-1`、`logs-2`…），`extra.local_root` 移除（回落后端默认临时目录），并在恢复报告 `warnings` 中显式列出；相对路径保持不变。
 - `restore recover` 会校验 journal 内 staging/pre-restore 路径结构（同父目录、内部命名模式、禁止文件系统根）后才执行回滚；journal 文件本身仍应来自可信恢复现场。
 - 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、

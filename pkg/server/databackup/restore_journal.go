@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/atomicfile"
@@ -33,6 +34,9 @@ type RestoreJournal struct {
 	ArchiveSHA256 string          `json:"archive_sha256,omitempty"`
 	Targets       []JournalTarget `json:"targets"`
 	Config        *JournalFile    `json:"config,omitempty"`
+	// CreatedDirs 记录本次恢复为 staging/target/config 父目录新建的空目录（由浅到深）；
+	// 失败回滚/崩溃恢复时按逆序仅删除仍为空的目录，避免遗留空父目录。
+	CreatedDirs []string `json:"created_dirs,omitempty"`
 }
 
 // JournalTarget 是单个物理 root 的切换状态。
@@ -108,7 +112,111 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 			return nil, err
 		}
 	}
+	if err := validateJournalCreatedDirs(&j); err != nil {
+		return nil, err
+	}
 	return &j, nil
+}
+
+func validateJournalCreatedDirs(j *RestoreJournal) error {
+	if len(j.CreatedDirs) == 0 {
+		return nil
+	}
+	parents, blocked := collectJournalCreatedDirAnchors(j)
+	seen := make(map[string]struct{}, len(j.CreatedDirs))
+	for _, p := range j.CreatedDirs {
+		if err := validateOneCreatedDir(p, parents, blocked, seen); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func collectJournalCreatedDirAnchors(j *RestoreJournal) (parents, blocked []string) {
+	for i := range j.Targets {
+		t := &j.Targets[i]
+		parents = append(parents, filepath.Dir(t.Target))
+		blocked = append(blocked, t.Target, t.Staging, t.PreRestore)
+	}
+	if j.Config != nil {
+		parents = append(parents, filepath.Dir(j.Config.Target))
+		blocked = append(blocked, j.Config.Target, j.Config.Staging, j.Config.PreRestore)
+	}
+	return parents, blocked
+}
+
+func validateOneCreatedDir(p string, parents, blocked []string, seen map[string]struct{}) error {
+	if !validJournalAbsPath(p) || isFilesystemRoot(p) {
+		return fmt.Errorf("databackup: restore journal created_dirs 路径非法: %q", p)
+	}
+	if _, dup := seen[p]; dup {
+		return fmt.Errorf("databackup: restore journal created_dirs 重复: %q", p)
+	}
+	seen[p] = struct{}{}
+	for _, b := range blocked {
+		if b != "" && p == filepath.Clean(b) {
+			return fmt.Errorf("databackup: restore journal created_dirs 与目标/切换路径冲突: %q", p)
+		}
+	}
+	for _, parent := range parents {
+		if _, ok := pathWithin(parent, p); ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("databackup: restore journal created_dirs 非目标父目录祖先: %q", p)
+}
+
+// ensureRestoreDir 创建目录并记录本次新建的空目录（由浅到深），供失败回滚清理。
+func ensureRestoreDir(j *RestoreJournal, dir string) error {
+	dir = filepath.Clean(dir)
+	var missing []string
+	cur := dir
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	for _, m := range slices.Backward(missing) {
+		j.CreatedDirs = append(j.CreatedDirs, m)
+	}
+	return os.MkdirAll(dir, 0o755)
+}
+
+// cleanupCreatedRestoreDirs 逆序删除仍为空的本次新建父目录（非空或被替换则保留）。
+func cleanupCreatedRestoreDirs(j *RestoreJournal) error {
+	var errs []error
+	for _, p := range slices.Backward(j.CreatedDirs) {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("databackup: 检查新建父目录 %q 失败: %w", p, err))
+			}
+			continue
+		}
+		if !fi.IsDir() {
+			continue
+		}
+		entries, rerr := os.ReadDir(p)
+		if rerr != nil {
+			errs = append(errs, fmt.Errorf("databackup: 检查新建父目录 %q 内容失败: %w", p, rerr))
+			continue
+		}
+		if len(entries) != 0 {
+			continue
+		}
+		if rerr := os.Remove(p); rerr != nil && !os.IsNotExist(rerr) {
+			errs = append(errs, fmt.Errorf("databackup: 清理新建父目录 %q 失败: %w", p, rerr))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func validateJournalTargetPaths(t *JournalTarget) error {
@@ -170,6 +278,9 @@ func rollbackRestoreJournal(j *RestoreJournal) error {
 		if err := rollbackJournalTarget(&j.Targets[i]); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := cleanupCreatedRestoreDirs(j); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

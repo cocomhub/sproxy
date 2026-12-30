@@ -99,7 +99,7 @@ func prepareRestoreJournal(plan *RestorePlan, now time.Time) (*RestoreJournal, e
 }
 
 func appendJournalTarget(j *RestoreJournal, r RestoreRoot, suffix string) error {
-	if err := os.MkdirAll(filepath.Dir(r.Target), 0o755); err != nil {
+	if err := ensureRestoreDir(j, filepath.Dir(r.Target)); err != nil {
 		return fmt.Errorf("databackup: 创建目标父目录失败: %w", err)
 	}
 	staging := filepath.Join(filepath.Dir(r.Target), ".sproxy-restore-"+safeRootID(r.RootID)+"-"+suffix)
@@ -121,7 +121,7 @@ func appendJournalTarget(j *RestoreJournal, r RestoreRoot, suffix string) error 
 }
 
 func appendJournalConfig(j *RestoreJournal, configOut, suffix string) error {
-	if err := os.MkdirAll(filepath.Dir(configOut), 0o755); err != nil {
+	if err := ensureRestoreDir(j, filepath.Dir(configOut)); err != nil {
 		return fmt.Errorf("databackup: 创建配置输出目录失败: %w", err)
 	}
 	staging := filepath.Join(filepath.Dir(configOut), ".sproxy-restore-config-"+suffix+".tmp")
