@@ -263,8 +263,8 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 
 `versioning.retention`（保留期，duration）可按版本创建时间清理历史版本：超过保留期的
 版本在每次写路径清理（`SaveVersion`/restore 顺带执行）时删除；`versioning.gc_interval`
-（周期 GC 间隔）可额外启动一个周期任务，按保留期扫描整仓版本目录（两者默认 0 = 关闭，
-零行为变化）。
+（周期 GC 间隔）可额外启动一个周期任务，按保留期扫描 owner 视图各本地卷版本目录（含
+非默认卷；owner 发现覆盖仅在非默认卷落盘的租户）（两者默认 0 = 关闭，零行为变化）。
 
 ### 远程卷本地缓存池（cache_pools / extra.cache）
 

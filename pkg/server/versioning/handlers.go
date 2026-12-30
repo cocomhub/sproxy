@@ -620,7 +620,11 @@ func (s *Service) GCOnce() {
 	if s.globalRoot == nil {
 		return
 	}
-	for _, owner := range storage.ListOwners(s.globalRoot) {
+	owners := s.files().VersionOwners()
+	if len(owners) == 0 {
+		owners = storage.ListOwners(s.globalRoot)
+	}
+	for _, owner := range owners {
 		for _, loc := range s.files().VersionDirs(owner) {
 			s.files().GCExpiredVersions(owner, loc.Rel)
 		}

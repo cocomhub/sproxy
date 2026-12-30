@@ -745,34 +745,81 @@ type VersionDir struct {
 // 永不收敛（版本无限累积）。递归枚举由 VersionDirRels 完成（纯容器目录不入列）。
 func (s *Service) VersionDirs(owner string) []VersionDir {
 	owner = normalizeOwner(owner)
-	baseTnt := s.rt.tenantOf(owner)
-	if baseTnt == nil || baseTnt.Root() == nil {
-		return nil
+	vs := s.rt.volSet()
+	if vs == nil {
+		// 旧装配（单卷唯一根）：只扫默认租户根。
+		baseTnt := s.rt.tenantOf(owner)
+		if baseTnt == nil || baseTnt.Root() == nil {
+			return nil
+		}
+		return s.appendVersionDirsFromTenant(owner, baseTnt, map[string]bool{}, nil)
 	}
-	verBucket, ok := baseTnt.FeatureRel("version", "")
-	if !ok {
-		return nil
+	var out []VersionDir
+	seen := map[string]bool{}
+	for _, v := range volume.AllowedVolumes(vs.All(), owner) {
+		// 版本桶只在本地根形态卷上（外部卷无本地 version 目录）。
+		if s.volRoot(v.Owner, v.Name) == nil {
+			continue
+		}
+		tnt := s.rt.volumeTenant(v.Name, owner)
+		if tnt == nil || tnt.Root() == nil {
+			continue
+		}
+		out = s.appendVersionDirsFromTenant(owner, tnt, seen, out)
 	}
-	abs, ok := baseTnt.Root().Abs(verBucket)
+	return out
+}
+
+// appendVersionDirsFromTenant 枚举该租户根 version 桶下的全部真实版本目录（按 rel 去重）。
+func (s *Service) appendVersionDirsFromTenant(owner string, tnt *storage.Tenant, seen map[string]bool, out []VersionDir) []VersionDir {
+	verBucket, ok := tnt.FeatureRel("version", "")
 	if !ok {
-		return nil
+		return out
+	}
+	abs, ok := tnt.Root().Abs(verBucket)
+	if !ok {
+		return out
 	}
 	rels, err := VersionDirRels(abs)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return out
 		}
 		s.rt.logger().Warn("读取版本桶失败", "owner", owner, "error", err)
+		return out
+	}
+	for _, rel := range rels {
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		out = append(out, VersionDir{Owner: owner, Rel: rel})
+	}
+	return out
+}
+
+// VersionOwners 返回 owner 视图各本地卷根下全部可见租户名（并集，排序去重）。
+// 全局版本 GC 需要跨卷 owner 发现：只在非默认卷落盘的 owner 不在默认卷根 ListOwners 中。
+func (s *Service) VersionOwners() []string {
+	vs := s.rt.volSet()
+	if vs == nil {
 		return nil
 	}
-	var out []VersionDir
-	for _, rel := range rels {
-		// 跨卷存在性：至少一个卷有 version/<rel> 目录才入列（默认卷必在视图内，
-		// 故此处取第一个存在的卷位置即可）。
-		if locs := s.versionDirLocations(owner, rel); len(locs) > 0 {
-			out = append(out, VersionDir{Owner: owner, Rel: rel})
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range vs.All() {
+		root := s.volRoot(v.Owner, v.Name)
+		if root == nil {
+			continue
+		}
+		for _, owner := range storage.ListOwners(root) {
+			if !seen[owner] {
+				seen[owner] = true
+				out = append(out, owner)
+			}
 		}
 	}
+	sort.Strings(out)
 	return out
 }
 
