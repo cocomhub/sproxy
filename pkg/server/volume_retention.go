@@ -155,9 +155,9 @@ func (h *Handlers) retentionCleanVersionsRel(v volume.Volume, owner, rel string,
 		return fmt.Errorf("卷 %q 租户 %q 不可用", v.Name, owner)
 	}
 	svc := h.fileService()
-	// 枚举版本目录条目（跨卷定位只取本卷命中；CollectVersionEntries 合并各卷）——
-	// 此处直接按本卷租户根读取（与 cleanupOldVersions 同构：Abs + os.ReadDir）。
-	entries, err := svc.CollectVersionEntries(owner, rel)
+	// 只枚举**本卷**版本目录条目：卷级 retention 必须只清理本卷（跨卷合并会让本卷租户
+	// 尝试删除其它卷的版本名并受其读取错误阻塞）。
+	entries, err := svc.CollectVersionEntriesForVolume(owner, rel, v.Name)
 	if err != nil {
 		return err
 	}
