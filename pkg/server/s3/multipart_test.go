@@ -1273,3 +1273,53 @@ func TestMultipartComplete_LaterPartMismatchKeepsAllPartsAndRetries(t *testing.T
 		t.Fatalf("目标内容=%q", got)
 	}
 }
+
+// TestStoreS3Part_WriteFailureReleasesReservation RootWriteFile 失败（如目标路径被目录占据）
+// 必须释放已取得的 chunk Scope/卷池预留；旧实现直接 500 返回 ⇒ reserved 永久泄漏（后续上传假 507）。
+func TestStoreS3Part_WriteFailureReleasesReservation(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	uploadID := f.initiate("leak.bin")
+	// 让 part 目标路径成为目录 ⇒ RootWriteFile 打开失败。
+	if err := f.root.MkdirAll(f.partRel(uploadID, 1), 0o755); err != nil {
+		t.Fatalf("MkdirAll partRel: %v", err)
+	}
+	rec := f.putPart("leak.bin", uploadID, 1, []byte("abcd"))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("写入失败应 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.chunks().Reserved(); got != 0 {
+		t.Fatalf("失败后 chunk Scope 预留泄漏 reserved=%d, want 0", got)
+	}
+	if got := f.volPool.Reserved(); got != 0 {
+		t.Fatalf("失败后卷池预留泄漏 reserved=%d, want 0", got)
+	}
+}
+
+// TestStoreS3Part_ReuploadSamePartUsesNetDelta 配额恰好等于 part 大小时，同大小重传同一
+// part 必须成功（净增量 0，旧实现按全量 len(body) 预留 ⇒ 已无可用额度被误 507）。
+func TestStoreS3Part_ReuploadSamePartUsesNetDelta(t *testing.T) {
+	t.Parallel()
+	f := newTestFixtureWith(t, func(_ *config.Config, lim *testLimits) {
+		lim.chunk = 4
+		lim.volume = 4
+	})
+	uploadID := f.initiate("net.bin")
+	body := []byte("abcd")
+	if rec := f.putPart("net.bin", uploadID, 1, body); rec.Code != http.StatusOK {
+		t.Fatalf("首次 part 上传应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.chunks().Usage(); got != 4 {
+		t.Fatalf("前置：chunk usage=%d want 4", got)
+	}
+	// 同 part 同大小覆盖：净增量 0，不应因「无可用额度」误拒。
+	if rec := f.putPart("net.bin", uploadID, 1, body); rec.Code != http.StatusOK {
+		t.Fatalf("同大小重传 part 应 200（按净增量预留）, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.chunks().Usage(); got != 4 {
+		t.Fatalf("重传后 chunk usage=%d want 4（不得双计）", got)
+	}
+	if got := f.volPool.Usage(); got != 4 {
+		t.Fatalf("重传后卷池 usage=%d want 4", got)
+	}
+}

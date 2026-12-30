@@ -196,17 +196,30 @@ func (s *Service) storeS3Part(w http.ResponseWriter, tnt *storage.Tenant, owner,
 	if st, serr := tnt.Root().Stat(partRel); serr == nil && st != nil {
 		prev = st.Size()
 	}
-	resv := led.Reserve(int64(len(body)))
-	if resv == nil {
-		http.Error(w, "s3: 配额不足", http.StatusInsufficientStorage)
-		return "", false
+	// 覆盖写/重传同一 part 按**净增量**预留（同大小重传净增量 0，配额恰好用满时不应误 507）；
+	// 写失败必须释放本次预留（旧实现失败直接 500 ⇒ reserved 永久泄漏，后续写入假 507）。
+	delta := int64(len(body)) - prev
+	var resv *PartReservation
+	if delta > 0 {
+		resv = led.Reserve(delta)
+		if resv == nil {
+			http.Error(w, "s3: 配额不足", http.StatusInsufficientStorage)
+			return "", false
+		}
 	}
 	if err := RootWriteFile(tnt.Root(), partRel, body); err != nil {
+		if resv != nil {
+			resv.Release()
+		}
 		http.Error(w, "s3: part 写入失败", http.StatusInternalServerError)
 		return "", false
 	}
-	resv.Commit(led, int64(len(body)))
-	led.ReleaseCommitted(prev)
+	if resv != nil {
+		resv.Commit(led, delta)
+	}
+	if delta < 0 {
+		led.ReleaseCommitted(-delta)
+	}
 	etag := md5Hex(body)
 	s.storePartETag(tnt.Root(), uploadID, partNum, etag)
 	return etag, true
