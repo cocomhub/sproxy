@@ -2868,7 +2868,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
     `capacity:0` 即把上限变「不限」——该绕过已被堵住；
   - `capacity == 0` 且 `"unlimited": true`：**显式不限**（0）；
   - `capacity < 0` 或 `unlimited=true` 同时给正数 `capacity` ⇒ **400**（不静默当作不限/上限）。
-- 生效上限在**创建期即落盘**（计数快照 + 卷元数据）并回填**运行时卷描述**（`/api/volumes` 与 `/api/volumes/user` 显示同一上限），重启 restore 后保持一致
+- 生效上限在**创建期即落盘**（计数快照 + 卷元数据）并回填**运行时卷描述**（`/api/volumes` 与 `/api/volumes/user` 显示同一上限），重启 restore 后保持一致；**创建失败**（重名/存储/注册失败）不落容量状态文件，不污染同名后续创建（`capacity:0` 不会继承失败请求的上限/基线）
 - 认证：SproxySig / api_keys（owner 从请求派生）；**用户维度命名空间**：同 owner 重名 → 409，与全局配置卷同名 → 409（保留名），不同 owner 可各自创建同名用户卷且互不可见（路径/列表/读写按 `(owner, volume)` 隔离）
 - 响应：`{"success": true}`
 - **异步形态（`?async=true`，2026-12-26）**：远程加密卷（secretdata）首次注册/无快照时需扫描全部容器与 meta，可达数分钟。`POST /api/volumes/user?async=true` 立即返回 **202** 并启动后台作业（同 `(owner, name)` 单飞；重复请求复用同一任务）；**扫描成功后卷才落盘并进入卷集**（扫描期间 `GET /api/volumes/user` 不列出该卷，读面不会看到不完整视图）；失败不创建卷。

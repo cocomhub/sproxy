@@ -398,9 +398,6 @@ func (s *Service) CreatePlainUserVolume(
 	s.NoteCache(owner, v)
 	wrapOpts := append(s.UserVolumeWrapOptions(owner, v), capacity.WithFSDecoratorKey(volume.VolumeInstanceKey(owner, v.Name)))
 	be = capacity.WrapStorageVolume(v.Name, be, nil, nil, limit, baselineUsed, wrapOpts...)
-	if lerr := capacity.WriteVolumeState(limitPath, limit, baselineUsed); lerr != nil {
-		s.logger.Warn("用户卷状态持久化失败（重建将无法继承上限/用量）", "volume", req.Name, "owner", owner, "error", lerr)
-	}
 	// store 落盘（重名拒绝）——**store 是运行时用户卷的唯一事实源**（重启由 ScanRestore
 	// 恢复；历史 config YAML 写回机制已随阶段 2 迁移移除）。
 	// Owner 一并设置（C4 CRITICAL 复测补直）：owner 以参数为准，使本链产出的 Volume
@@ -426,6 +423,11 @@ func (s *Service) CreatePlainUserVolume(
 		s.RestoreCache(volume.VolumeInstanceKey(owner, req.Name), facts)
 		sendJSON(w, map[string]string{"error": "register failed: " + aerr.Error()}, http.StatusInternalServerError)
 		return
+	}
+	// 只有卷已成功落 store 并登记进卷集后才持久化容量状态：失败路径（重名/存储失败/
+	// 注册失败）不得留下状态文件，否则同名重试（capacity:0）会继承失败请求的上限/基线。
+	if lerr := capacity.WriteVolumeState(limitPath, limit, baselineUsed); lerr != nil {
+		s.logger.Warn("用户卷状态持久化失败（重建将无法继承上限/用量）", "volume", req.Name, "owner", owner, "error", lerr)
 	}
 	s.clearState(owner, req.Name)
 	s.RecordUserVolumeCreated(r.Context(), req)
