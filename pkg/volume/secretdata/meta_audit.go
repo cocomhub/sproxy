@@ -262,7 +262,7 @@ func strayMetaSummary(container, name string, mm *shardseal.Meta, missing int) s
 //     无法判定（列举失败/取消）也**不报**（宁可漏报一次审计，不制造假缺失）。
 func (s *SecretdataFS) verifiedMissingRefs(ctx context.Context, c string,
 	mm *shardseal.Meta, listings map[string]map[string]struct{}) (missChunk, missParity int, samples []string) {
-	dir := chunkDirOf(c, mm)
+	dir := s.chunkDirOf(c, mm)
 	s.mu.RLock()
 	inGrace := s.inContainerVisibilityWindow(dir)
 	s.mu.RUnlock()
@@ -315,8 +315,15 @@ func recountStill(chunks []string, parity string, still []string) (missChunk, mi
 	return missChunk, missParity, samples
 }
 
-// dedupDirOf 返回该 meta 的分块所在容器（去重引用文件在 Extra["dedup"]，否则本容器）。
-func chunkDirOf(container string, mm *shardseal.Meta) string {
+// chunkDirOf 返回该 meta 的分块所在容器。
+//
+// 必须与读取/修复路径同口径：只有当前卷启用 opts.Dedup 时才认旧 meta 的 Extra["dedup"]；
+// Dedup=false 的卷上该字段是历史残留，真实分块在 meta 所在容器（否则审计/回收会去错误容器
+// 找块，造成假缺失甚至误删活分块）。
+func (s *SecretdataFS) chunkDirOf(container string, mm *shardseal.Meta) string {
+	if s == nil || !s.opts.Dedup || mm == nil {
+		return container
+	}
 	if dd, ok := mm.Extra["dedup"].(string); ok && dd != "" {
 		return dd
 	}
