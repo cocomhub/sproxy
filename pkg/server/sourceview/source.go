@@ -90,6 +90,13 @@ func openRangeViaFS(ctx context.Context, fs syncpkg.FS, key string, offset, leng
 }
 
 func (s *Source) openRangeFallback(ctx context.Context, offset, length int64) (io.ReadCloser, error) {
+	// **越界 fail-closed**（与 `RangeReader` 契约同口径）：可 Seek 的源（本地文件）允许
+	// `Seek` 到文件尾之后 ⇒ 不校验就会「读到 0 字节且 err=nil」，调用方当成功；
+	// 同方法在无 Seek 的源上却返回 io.EOF —— 同一输入两种结论。`Size > 0` 才校验
+	// （Size 未填充的旧调用方零回归）。
+	if s.Size > 0 && (offset > s.Size || length > s.Size-offset) {
+		return nil, fmt.Errorf("sourceview: 区间越界 offset=%d length=%d size=%d", offset, length, s.Size)
+	}
 	rc, err := s.OpenRead(ctx)
 	if err != nil {
 		return nil, err
