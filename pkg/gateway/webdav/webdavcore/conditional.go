@@ -178,6 +178,12 @@ func hasPreconditions(h http.Header) bool {
 //   - `If-None-Match: *` 要求资源**不存在**；`"<etag>"` 要求当前 ETag 不匹配。
 func (h conditionalHandler) checkPreconditions(r *http.Request) error {
 	entry, err := h.fs.Stat(r.Context(), cleanRel(r.URL.Path))
+	if err != nil && !os.IsNotExist(err) {
+		// 存在性探测失败（非 NotExist）⇒ 状态未知，条件写 fail-closed（412）：
+		// 旧实现把任意 Stat 错误都当「不存在」，If-None-Match:* / IUS 被放行，
+		// 若上游随后 Stat 成功就会覆盖既有内容。
+		return ErrPreconditionFailed
+	}
 	exists := err == nil && entry != nil
 	current := ""
 	if exists {
@@ -200,7 +206,7 @@ func checkIfMatch(r *http.Request, exists bool, current string) error {
 	if im == "" {
 		return nil
 	}
-	if !exists || !etagListMatches(im, current) {
+	if !exists || !etagListMatchesStrong(im, current) {
 		return ErrPreconditionFailed
 	}
 	return nil
@@ -212,7 +218,10 @@ func checkIfNoneMatch(r *http.Request, exists bool, current string) error {
 	if inm == "" {
 		return nil
 	}
-	if strings.Contains(inm, "*") {
+	for cand := range strings.SplitSeq(inm, ",") {
+		if strings.TrimSpace(cand) != "*" {
+			continue
+		}
 		if exists {
 			return ErrPreconditionFailed
 		}
@@ -248,7 +257,31 @@ func checkIfUnmodifiedSince(r *http.Request, exists bool, entry *sync.Entry) err
 func etagListMatches(list, current string) bool {
 	for cand := range strings.SplitSeq(list, ",") {
 		tok := strings.TrimSpace(cand)
-		if tok == "*" || normalizeETag(tok) == normalizeETag(current) {
+		if tok == "" {
+			continue
+		}
+		if normalizeETag(tok) == normalizeETag(current) {
+			return true
+		}
+	}
+	return false
+}
+
+// etagListMatchesStrong 实现 If-Match 的强比较（RFC 7232 §3.1）：`*` 匹配存在资源；
+// 弱校验器（`W/"..."`）永不匹配；其余按实体标签比较。
+func etagListMatchesStrong(list, current string) bool {
+	for cand := range strings.SplitSeq(list, ",") {
+		tok := strings.TrimSpace(cand)
+		if tok == "" {
+			continue
+		}
+		if tok == "*" {
+			return true
+		}
+		if strings.HasPrefix(tok, "W/") {
+			continue
+		}
+		if normalizeETag(tok) == normalizeETag(current) {
 			return true
 		}
 	}
