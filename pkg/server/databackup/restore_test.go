@@ -2005,3 +2005,108 @@ func TestApplyRestore_RejectsUnwritableTargetParent(t *testing.T) {
 		t.Fatalf("staging 创建失败不应遗留 journal: %v", err)
 	}
 }
+
+func TestApplyRestore_RewritesRelativePathsUsingManifestWorkDir(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	oldRoot := filepath.Join(base, "storage")
+	oldVol := filepath.Join(base, "volumes", "v1")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(oldVol, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldVol, "v.txt"), []byte("vol"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		StorageRoot: oldRoot, ConfigVersion: 1,
+		Volumes: []config.VolumeConfig{{Name: "v1", Type: "local", Root: oldVol}},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: storage\nvolumes:\n- name: v1\n  type: local\n  root: volumes/v1\n")
+	archive := filepath.Join(base, "rel.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cErr := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", WorkDir: base, ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData,
+		CreatedAt: time.Unix(1700000000, 0),
+	}, f); cErr != nil {
+		_ = f.Close()
+		t.Fatalf("Create: %v", cErr)
+	}
+	if clErr := f.Close(); clErr != nil {
+		t.Fatal(clErr)
+	}
+	newRoot := filepath.Join(base, "new-storage")
+	newVol := filepath.Join(base, "new-vol")
+	cfgOut := filepath.Join(base, "new.yaml")
+	if _, aErr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot, "volume:v1": newVol},
+		ConfigOut:   cfgOut,
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); aErr != nil {
+		t.Fatalf("ApplyRestore: %v", aErr)
+	}
+	rawCfg, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawCfg), newVol) || strings.Contains(string(rawCfg), "volumes/v1") {
+		t.Fatalf("相对卷路径应按 manifest.work_dir 解析并改写: %s", rawCfg)
+	}
+	if data, err := os.ReadFile(filepath.Join(newVol, "v.txt")); err != nil || string(data) != "vol" {
+		t.Fatalf("卷内容未恢复: %v %q", err, data)
+	}
+}
+
+func TestApplyRestore_ChecksArchiveSHA256AtApply(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	target := filepath.Join(base, "target")
+	cfgOut := filepath.Join(base, "out.yaml")
+	journal := filepath.Join(base, "journal.json")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:     map[string]string{"storage": target},
+		ConfigOut:     cfgOut,
+		JournalPath:   journal,
+		ArchiveSHA256: strings.Repeat("0", 64),
+	}); err == nil || !strings.Contains(err.Error(), "归档 sha256 不匹配") {
+		t.Fatalf("ApplyRestore 应校验调用方提供的归档摘要, got %v", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("摘要不匹配不得触碰目标: %v", err)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("摘要不匹配不应遗留 journal: %v", err)
+	}
+	sum, err := SHA256File(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:     map[string]string{"storage": target},
+		ConfigOut:     cfgOut,
+		JournalPath:   journal,
+		ArchiveSHA256: sum,
+	}); err != nil {
+		t.Fatalf("正确摘要应恢复成功: %v", err)
+	}
+}

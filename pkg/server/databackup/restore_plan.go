@@ -32,6 +32,9 @@ type RestoreOptions struct {
 	Now time.Time
 	// EncryptKey 是加密归档的 32B 密钥（明文归档为 nil）。
 	EncryptKey []byte `json:"-"`
+	// ArchiveSHA256 是可选的期望归档摘要（磁盘字节 sha256）；非空时 ApplyRestore 在
+	// 同一次打开/校验归档流时核对，防止 plan 校验后归档被替换。
+	ArchiveSHA256 string `json:"-"`
 }
 
 // RestoreRoot 是恢复计划中的一条 root 映射。
