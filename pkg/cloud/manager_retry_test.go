@@ -6,6 +6,7 @@ package cloud
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,5 +278,37 @@ func TestSettleArtifacts_ByStage(t *testing.T) {
 		if keep != c.wantKeep {
 			t.Errorf("%s: keep=%v want %v", c.name, keep, c.wantKeep)
 		}
+	}
+}
+
+// TestSelectRetryable_StableCreationOrderAndLimit 锁定「稳定顺序：创建时间升序 + Limit 取最早」：
+// 旧实现遍历 map ⇒ 顺序随机，且 Limit 随机截断任意任务（API 返回/审计不可复现、限制重试数量
+// 时可能反复选到同一批）。变异：去掉排序 ⇒ 32 任务断言必红。
+func TestSelectRetryable_StableCreationOrderAndLimit(t *testing.T) {
+	t.Parallel()
+	base := time.Unix(1700000000, 0)
+	tasks := make(map[string]*CloudTask, 32)
+	for i := range 32 {
+		id := fmt.Sprintf("task-%02d", i)
+		tasks[id] = &CloudTask{
+			ID:        id,
+			Status:    "failed",
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		}
+	}
+	m := &CloudDownloadManager{tasks: tasks}
+	got := m.SelectRetryable(RetrySelector{Limit: 5})
+	want := []string{"task-00", "task-01", "task-02", "task-03", "task-04"}
+	if len(got) != len(want) {
+		t.Fatalf("Limit=5 应返回 5 个，got %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("应按创建时间升序取最早 5 个: got %v want %v", got, want)
+		}
+	}
+	all := m.SelectRetryable(RetrySelector{})
+	if len(all) != 32 || all[0] != "task-00" || all[31] != "task-31" {
+		t.Fatalf("全量顺序应稳定升序: %v", all)
 	}
 }
