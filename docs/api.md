@@ -3028,8 +3028,11 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 解决冲突并把结果写回冲突文件路径（替换带冲突标记的文件）。
 
-- 请求体：`{"choice": "ours|theirs|manual", "content": "…"}`
+- 请求体：`{"choice": "ours|theirs|manual", "content": "…"}`（≤ 1 MiB；严格解析：未知字段 /
+  尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator 哈希校验失败 ⇒ `400`，不标记 resolved）
   - `ours` / `theirs`：取对应侧快照写回；`manual`：必须显式提供 `content`
+- 写回目标：**请求者 owner** 的租户 `user` 桶（经租户 `Root` 的 `WriteUserVisible` 落盘；
+  加密卷透明加密写密文，不得写到 anonymous 或裸写明文）；sidecar 重建同 owner
 - 响应：`{"success": true, "path": "dir/a.txt"}`
 - 错误：`400` 请求体非法 / `choice` 不支持 / `manual` 缺 content / 取快照失败；`404` id 不存在；
   `500` 写回文件失败（文案含原因）

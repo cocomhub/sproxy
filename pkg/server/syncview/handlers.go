@@ -8,14 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
+	"github.com/cocomhub/sproxy/pkg/rootfs"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 )
@@ -212,12 +216,25 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := r.PathValue("id")
+	owner := authn.ActorFrom(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var body struct {
 		Choice  string `json:"choice"`
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（覆盖写冲突文件入口）
+	if err := dec.Decode(&body); err != nil {
 		sendJSONResponse(w, map[string]string{"error": "无效请求体"}, http.StatusBadRequest)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSONResponse(w, map[string]string{"error": "请求体含多余内容"}, http.StatusBadRequest)
+		return
+	}
+	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		sendJSONResponse(w, map[string]string{"error": msgBadRequest}, http.StatusBadRequest)
 		return
 	}
 	item, ok := s.conflicts().Get(id)
@@ -252,7 +269,7 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// 写回冲突文件路径（替换带标记文件）。Path 是同步相对路径——经 tenant root 解析落盘。
-	if werr := s.WriteConflictFile(item.Path, content); werr != nil {
+	if werr := s.writeConflictFileForOwner(owner, item.Path, content); werr != nil {
 		sendJSONResponse(w, map[string]string{"error": fmt.Sprintf("写回冲突文件失败: %v", werr)}, http.StatusInternalServerError)
 		return
 	}
@@ -268,29 +285,71 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 // rel，如 `docs/a.txt`；见 merge3_engine.go 的 `ConflictRecord{Path: f.dstPath}`），物理落
 // `<租户 user 根>/<Path>`，即租户根相对键 `user/<Path>`。
 func (s *Service) WriteConflictFile(rel string, content []byte) error {
-	// Path 形如 "user/dir/f.txt"（相对 user 桶）——tenantRoot 返回 user 根，拼 rel。
-	userRoot, _, ok := s.tenantRoot("")
-	if !ok || userRoot == "" {
-		return fmt.Errorf("租户不可用")
-	}
+	return s.writeConflictFileForOwner("", rel, content)
+}
+
+// writeConflictFileForOwner 把解决内容写回 owner 的租户 user 桶。
+//
+// 优先经租户 Root 的 WriteUserVisible：加密卷透明加密（旧 os.WriteFile 会把明文直接
+// 落进密文位置，破坏 at-rest 加密）并保留 owner 归属（旧实现固定 tenantRoot("") 把
+// 已认证 owner 的冲突写到 anonymous 租户）。仅有旧 syncTenantRoot 注入（兼容单测夹具）
+// 时回落按绝对 user 根的写路径。
+func (s *Service) writeConflictFileForOwner(owner, rel string, content []byte) error {
 	clean, cerr := pathguard.ValidateFilePath(rel)
 	if cerr != nil {
 		return cerr
 	}
+	if tnt := s.tenant(owner); tnt != nil && tnt.Root() != nil {
+		if werr := writeConflictViaRoot(tnt, clean, content); werr != nil {
+			return werr
+		}
+		s.RelinkConflictMeta(owner, clean)
+		return nil
+	}
+	// Path 形如 "user/dir/f.txt"（相对 user 桶）——tenantRoot 返回 user 根，拼 rel。
+	userRoot, _, ok := s.tenantRoot(owner)
+	if !ok || userRoot == "" {
+		return fmt.Errorf("租户不可用")
+	}
+	if werr := writeConflictViaAbsRoot(userRoot, clean, content); werr != nil {
+		return werr
+	}
+	// M1 修复（第 7 轮 MAJOR）：写回内容替换了带冲突标记的文件，而 sidecar 仍描述 marker
+	// 内容 → 不联动会让后续下载/转存逐分块校验恒失配（fail-closed 固化不可读、幂等重传
+	// 不自愈）。重建 sidecar（失败则失效旧 sidecar，读侧不校验）。
+	s.RelinkConflictMeta(owner, clean)
+	return nil
+}
+
+// writeConflictViaRoot 经租户 Root 的 WriteUserVisible 写 user 桶（加密卷透明加密）。
+func writeConflictViaRoot(tnt *storage.Tenant, clean string, content []byte) error {
+	root := tnt.Root()
+	bucketRel := tnt.UserRoot() + "/" + clean
+	if dir := path.Dir(bucketRel); dir != "." && dir != "" {
+		if mkErr := root.MkdirAll(dir, 0o755); mkErr != nil {
+			return mkErr
+		}
+	}
+	w, werr := rootfs.WriteUserVisible(root, bucketRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if werr != nil {
+		return werr
+	}
+	if _, werr := w.Write(content); werr != nil {
+		_ = w.Close()
+		return werr
+	}
+	return w.Close()
+}
+
+// writeConflictViaAbsRoot 是仅有绝对 user 根注入时的兼容落盘（单测旧夹具）。
+func writeConflictViaAbsRoot(userRoot, clean string, content []byte) error {
 	full := filepath.Join(userRoot, filepath.FromSlash(clean))
 	if dir := filepath.Dir(full); dir != "" {
 		if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
 			return mkErr
 		}
 	}
-	if werr := os.WriteFile(full, content, 0o644); werr != nil {
-		return werr
-	}
-	// M1 修复（第 7 轮 MAJOR）：写回内容替换了带冲突标记的文件，而 sidecar 仍描述 marker
-	// 内容 → 不联动会让后续下载/转存逐分块校验恒失配（fail-closed 固化不可读、幂等重传
-	// 不自愈）。重建 sidecar（失败则失效旧 sidecar，读侧不校验）。
-	s.RelinkConflictMeta("", clean)
-	return nil
+	return os.WriteFile(full, content, 0o644)
 }
 
 // relinkConflictMeta 冲突解决写回后重建 sidecar（M1）：写回内容替换了带冲突标记的文件，
