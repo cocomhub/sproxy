@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -28,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -456,7 +458,18 @@ func (s *Service) logCachePurgeError(volume string, err error) {
 func decodeCachePurgeRequest(w http.ResponseWriter, r *http.Request) (cachePurgeRequest, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxCachePurgeBodyBytes)
 	var req cachePurgeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（拼写错误会悄悄改变清空范围）
+	if err := dec.Decode(&req); err != nil {
+		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: msgInvalidRequestBody}, http.StatusBadRequest)
+		return cachePurgeRequest{}, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: msgInvalidRequestBody}, http.StatusBadRequest)
+		return cachePurgeRequest{}, false
+	}
+	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: msgInvalidRequestBody}, http.StatusBadRequest)
 		return cachePurgeRequest{}, false
 	}

@@ -2623,6 +2623,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - `volume` 必填；`path` 为空 = 整卷，非空按**路径段边界前缀**匹配：命中该对象本身**及其整棵
   子树**（`a` 命中 `a` 与 `a/b`），但不误伤同级相似名（`a` 不命中 `ab`）；`force` 见下；
+- 请求体严格校验：未知字段 / 尾部多余 JSON 或垃圾 / 未读至 EOF 触发 SproxySig bodyValidator
+  哈希校验失败 ⇒ `400`（不执行清空、不写 `success` 审计）；
 - `force=false` 且命中范围内存在 `awaiting_upload` ⇒ `409`，响应含 `pending`（待补传条数），
   **不删除任何条目**；此时成功响应**不会出现**（请求先被 409 拒绝）；
 - `force=true` 才连同 `awaiting_upload` 一起清（**丢弃唯一本地副本**，操作前请确认远端内容正确）。
