@@ -839,7 +839,7 @@ sproxy config migrate --config sproxy.yaml
 sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--external-state-snapshot /path/to/dump] [--json]
 
 # 2) 离线创建（要求服务已停止 + 存储根进程锁；含配置需 --encrypt-key-file 或显式 --allow-plaintext）
-sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config]    [--external-state-snapshot /path/to/dump] [--accept-external-state]
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config]    [--external-state-snapshot /path/to/dump] [--accept-external-state] [--include-external-files]
 
 # 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定；加密归档需 --encrypt-key-file；文本输出含 manifest warnings）
 sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure/archive.key] [--json]
@@ -865,6 +865,12 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
   `tls.cert_file`/`key_file`/`client_ca`、`hub.persist_file`/`dht_persist_file`/`xfer_identity_file`/
   `federation.persist_file`/`federation.peers[].ca_file`、`volumes[].extra.encrypt_key_file`/`binary_path`；
   这些文件不默认入归档，跨机恢复需手工复制并调整配置路径。
+- `backup create --include-external-files`（显式 opt-in）：把 TLS cert/key/client_ca、credential master key、
+  Vault token/CA、Hub persist/dht/xfer identity/federation persist/peer CA、卷 `extra.encrypt_key_file`
+  等普通外部文件以 0600 复制进归档（位于已备份 root 内的跳过；缺失/非普通文件/复制期间变化 fail-closed；
+  `logging.file` 与 `binary_path` 仍不纳入）；归档新增 `external_files` root（`files/NNNN`）与
+  `manifest.external_files` 映射；恢复必须 `--target-map external_files=<目录>`，配置中等于旧路径的标量会
+  自动改写为 `<目标>/files/NNNN`（已纳入的文件不再重复 warning）。
 - 归档创建对每个普通文件复制后复查 size/mtime，备份期间文件被并发修改即失败（不静默产出不一致归档）；
   恢复计划拒绝 `LAYOUT_VERSION` 与当前支持版本不一致的归档（Phase 1 不做跨布局静默降级）。
 - 缓存池存在 `awaiting_upload`（唯一本地副本）时计划/告警会列出计数与样例；当前 `full` 保守包含整个缓存

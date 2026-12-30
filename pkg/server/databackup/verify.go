@@ -289,6 +289,9 @@ func (v *archiveVerifier) checkHeaderAndManifest() error {
 	if err := v.checkConfigRecord(); err != nil {
 		return err
 	}
+	if err := validateExternalFileRecords(*m, v.actual); err != nil {
+		return err
+	}
 	expected, err := v.expectedEntries()
 	if err != nil {
 		return err
@@ -351,6 +354,35 @@ func (v *archiveVerifier) checkConfigRecord() error {
 	}
 	if v.configSize != m.Config.Size || v.configSHA != m.Config.SHA256 || m.Config.ArchivePath != ConfigArchivePath {
 		return fmt.Errorf("databackup: config 校验不符（size=%d sha=%s）", v.configSize, v.configSHA)
+	}
+	return nil
+}
+
+func validateExternalFileRecords(m Manifest, entries map[string]Entry) error {
+	if len(m.ExternalFiles) == 0 {
+		return nil
+	}
+	seenName := map[string]struct{}{}
+	seenPath := map[string]struct{}{}
+	for _, spec := range m.ExternalFiles {
+		if spec.Name == "" || spec.OriginalPath == "" || spec.ArchivePath == "" {
+			return fmt.Errorf("databackup: external_files 记录字段缺失: %+v", spec)
+		}
+		rel := path.Clean(spec.ArchivePath)
+		if rel == "." || path.IsAbs(rel) || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") {
+			return fmt.Errorf("databackup: external_files archive_path 非法: %q", spec.ArchivePath)
+		}
+		if _, dup := seenName[spec.Name]; dup {
+			return fmt.Errorf("databackup: external_files 重复 name: %q", spec.Name)
+		}
+		if _, dup := seenPath[rel]; dup {
+			return fmt.Errorf("databackup: external_files 重复 archive_path: %q", spec.ArchivePath)
+		}
+		seenName[spec.Name], seenPath[rel] = struct{}{}, struct{}{}
+		entry, ok := entries[entryKey(ExternalFilesRootID, filepath.ToSlash(rel))]
+		if !ok || entry.Type != "file" {
+			return fmt.Errorf("databackup: manifest.ExternalFiles 缺少对应归档条目: %s/%s", ExternalFilesRootID, spec.ArchivePath)
+		}
 	}
 	return nil
 }

@@ -65,7 +65,47 @@ func rewriteConfigRootPaths(root *yaml.Node, plan *RestorePlan) []string {
 		}
 	}
 	rewriteRestoreLoggingFile(root, plan, &warnings)
+	rewriteExternalFileConfigPaths(root, plan)
 	return warnings
+}
+
+func rewriteExternalFileConfigPaths(root *yaml.Node, plan *RestorePlan) {
+	if len(plan.Manifest.ExternalFiles) == 0 {
+		return
+	}
+	target := restoreRootTarget(plan, ExternalFilesRootID)
+	if target == "" {
+		return
+	}
+	mapping := make(map[string]string, len(plan.Manifest.ExternalFiles))
+	for _, spec := range plan.Manifest.ExternalFiles {
+		mapping[canonicalRootPath(spec.OriginalPath)] = filepath.Join(target, filepath.FromSlash(spec.ArchivePath))
+	}
+	rewriteYAMLExternalValues(root, plan, mapping)
+}
+
+func rewriteYAMLExternalValues(node *yaml.Node, plan *RestorePlan, mapping map[string]string) {
+	if node == nil {
+		return
+	}
+	switch node.Kind {
+	case yaml.MappingNode:
+		for i := 1; i < len(node.Content); i += 2 {
+			rewriteYAMLExternalValues(node.Content[i], plan, mapping)
+		}
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			rewriteYAMLExternalValues(item, plan, mapping)
+		}
+	case yaml.ScalarNode:
+		val := strings.TrimSpace(node.Value)
+		if val == "" {
+			return
+		}
+		if newPath, ok := mapping[canonicalRootPath(oldConfigPath(val, plan))]; ok {
+			node.Value = newPath
+		}
+	}
 }
 
 func rewriteStorageRootNode(root *yaml.Node, plan *RestorePlan) {
