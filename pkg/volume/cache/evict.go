@@ -423,6 +423,14 @@ func evictableEntries(entries []Entry) []Entry {
 // 峰值 ≈ 时间片 + 单组成本**，与条目总数无关，同时把锁开销摊薄到每片数十组。
 const evictLockBudget = time.Millisecond
 
+// sliceBudget 返回淘汰时间片的生效预算（实例注入优先，0 ⇒ 内置默认）。
+func (p *Pool) sliceBudget() time.Duration {
+	if p.evictSliceBudget != 0 {
+		return p.evictSliceBudget
+	}
+	return evictLockBudget
+}
+
 // detachGroups 按排序逐组摘除，直到释放字节数达到 overage 或候选耗尽。
 //
 // 持锁按时间片（evictLockBudget）分段：段间释放 p.mu，命中读不必等整轮淘汰结束
@@ -459,7 +467,7 @@ func (p *Pool) detachGroupSlice(ctx context.Context, groups []evictionGroup, ove
 	if p.closed || p.rebuilding.Load() || p.rebuildEpoch.Load() != epoch {
 		return 0, false
 	}
-	deadline := time.Now().Add(evictLockBudget)
+	deadline := time.Now().Add(p.sliceBudget())
 	now := time.Now()
 	p.purgeExpiredPinsLocked(now)
 	touched := make(map[int]struct{})
@@ -469,8 +477,16 @@ func (p *Pool) detachGroupSlice(ctx context.Context, groups []evictionGroup, ove
 	// 从 2.1s 退化到 9.5s，pprof 占比 44.8%）。
 	evictedFiles := make(map[affinityKey]struct{})
 	done := 0
-	for _, g := range groups {
-		if batch.bytes >= overage || time.Now().After(deadline) {
+	for idx, g := range groups {
+		if batch.bytes >= overage {
+			break
+		}
+		// **每片至少处理一组**（`idx > 0` 才判预算）：预算只用于「让出锁」，不能造成
+		// 「零进展片」——`detachGroups` 会把 `done == 0` 当成「无法推进」而**中止整轮**
+		// 淘汰。`deadline` 在进循环前刚取，若此刻发生一次 >1ms 的停顿（GC STW / 调度
+		// 抢占；CI `-race` 高负载下常态）就会零进展退出（CI 实测：EvictTo(0) 只淘汰
+		// 约 1/3，`淘汰后亲和必须清空：1348`）。
+		if idx > 0 && time.Now().After(deadline) {
 			break
 		}
 		done++
