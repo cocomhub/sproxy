@@ -182,11 +182,24 @@ func ensureBackupOutputAbsent(output string) error {
 	return nil
 }
 
+func ensureBackupOutputPairAbsent(output string) error {
+	if err := ensureBackupOutputAbsent(output); err != nil {
+		return err
+	}
+	sidecar := filepath.Clean(output) + ".sha256"
+	if _, err := os.Stat(sidecar); err == nil {
+		return fmt.Errorf("摘要 sidecar 已存在（拒绝覆盖）: %s", sidecar)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("检查摘要 sidecar 路径 %q: %w", sidecar, err)
+	}
+	return nil
+}
+
 func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOptions, out io.Writer) error {
 	if err := validateBackupCreateOptions(opts); err != nil {
 		return err
 	}
-	if err := ensureBackupOutputAbsent(opts.Output); err != nil {
+	if err := ensureBackupOutputPairAbsent(opts.Output); err != nil {
 		return err
 	}
 	rawCfg, err := os.ReadFile(configPath)
@@ -221,7 +234,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	if err != nil {
 		return err
 	}
-	if err := databackup.WriteSHA256Sidecar(archivePath, digest); err != nil {
+	if err := commitBackupSidecar(archivePath, digest); err != nil {
 		return err
 	}
 	if opts.JSON {
@@ -306,6 +319,56 @@ func commitBackupArchive(tmpName, output string) error {
 	}
 	if rerr := os.Rename(tmpName, output); rerr != nil {
 		return fmt.Errorf("提交归档失败: %w", rerr)
+	}
+	return nil
+}
+
+func writeBackupSidecarTemp(archivePath, digest string) (string, error) {
+	dir := filepath.Dir(archivePath)
+	f, err := os.CreateTemp(dir, ".sproxy-backup-sidecar-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("创建 sidecar 临时文件失败: %w", err)
+	}
+	name := f.Name()
+	cleanup := func() { _ = os.Remove(name) }
+	if cerr := f.Chmod(0o600); cerr != nil {
+		_ = f.Close()
+		cleanup()
+		return "", cerr
+	}
+	line := fmt.Sprintf("%s  %s\n", digest, filepath.Base(archivePath))
+	if _, werr := f.WriteString(line); werr != nil {
+		_ = f.Close()
+		cleanup()
+		return "", fmt.Errorf("写入 sidecar 临时文件失败: %w", werr)
+	}
+	if serr := f.Sync(); serr != nil {
+		_ = f.Close()
+		cleanup()
+		return "", fmt.Errorf("同步 sidecar 临时文件失败: %w", serr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		cleanup()
+		return "", cerr
+	}
+	return name, nil
+}
+
+func rollbackCommittedArchive(archivePath string, cause error) error {
+	if rerr := os.Remove(archivePath); rerr != nil && !os.IsNotExist(rerr) {
+		return fmt.Errorf("%w（清理已提交归档失败: %v）", cause, rerr)
+	}
+	return cause
+}
+
+func commitBackupSidecar(archivePath, digest string) error {
+	tmp, err := writeBackupSidecarTemp(archivePath, digest)
+	if err != nil {
+		return rollbackCommittedArchive(archivePath, err)
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	if cerr := commitBackupArchive(tmp, archivePath+".sha256"); cerr != nil {
+		return rollbackCommittedArchive(archivePath, fmt.Errorf("提交 sha256 sidecar 失败: %w", cerr))
 	}
 	return nil
 }
