@@ -860,6 +860,11 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
 - `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建；
   可传 `--external-state-snapshot <目录>`（如 mongodump 输出目录）将快照作为 `RootStateStore` 纳入归档并自动豁免
   state_store 阻断项，或先用独立工具快照后显式 `--accept-external-state` 确认（cluster 仍建议显式确认）。
+- 外部文件依赖清单（`plan.external_dependencies`，并进入 manifest / restore plan warnings）覆盖：
+  `logging.file`、`credential_store.master_key_file`/`vault.token_file`/`vault.ca_file`、
+  `tls.cert_file`/`key_file`/`client_ca`、`hub.persist_file`/`dht_persist_file`/`xfer_identity_file`/
+  `federation.persist_file`/`federation.peers[].ca_file`、`volumes[].extra.encrypt_key_file`/`binary_path`；
+  这些文件不默认入归档，跨机恢复需手工复制并调整配置路径。
 - 归档创建对每个普通文件复制后复查 size/mtime，备份期间文件被并发修改即失败（不静默产出不一致归档）；
   恢复计划拒绝 `LAYOUT_VERSION` 与当前支持版本不一致的归档（Phase 1 不做跨布局静默降级）。
 - 缓存池存在 `awaiting_upload`（唯一本地副本）时计划/告警会列出计数与样例；当前 `full` 保守包含整个缓存

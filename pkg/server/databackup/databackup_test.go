@@ -795,3 +795,92 @@ func TestCreate_PropagatesWriterFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildPlan_ExternalFileDependenciesComplete(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	root := filepath.Join(base, "storage")
+	mustMkdir(t, root)
+	cfg := &config.Config{
+		StorageRoot: root,
+		Logging:     config.LoggingConfig{File: "/logs/sproxy.log"},
+		TLS: config.TLSConfig{
+			CertFile: "/tls/fullchain.pem",
+			KeyFile:  "/tls/privkey.pem",
+			ClientCA: "/tls/client-ca.pem",
+		},
+		CredentialStore: config.CredentialStoreConfig{
+			MasterKeyFile: "/keys/master.key",
+			Vault: config.VaultConfig{
+				TokenFile: "/vault/token",
+				CAFile:    "/vault/ca.pem",
+			},
+		},
+		Hub: config.HubConfig{
+			PersistFile:      "/hub/state.json",
+			DHTPersistFile:   "/hub/dht.json",
+			XferIdentityFile: "/hub/identity.json",
+			Federation: config.FederationConfig{
+				PersistFile: "/hub/federation.json",
+				Peers:       []config.FederationPeerConfig{{CAFile: "/hub/peer-ca.pem"}},
+			},
+		},
+		Volumes: []config.VolumeConfig{{
+			Name: "vaultvol", Type: "local",
+			Extra: map[string]any{
+				"encrypt_key_file": "/keys/vol.key",
+				"binary_path":      "/usr/local/bin/backend",
+			},
+		}},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"logging.file":                      "/logs/sproxy.log",
+		"tls.cert_file":                     "/tls/fullchain.pem",
+		"tls.key_file":                      "/tls/privkey.pem",
+		"tls.client_ca":                     "/tls/client-ca.pem",
+		"credential_store.master_key_file":  "/keys/master.key",
+		"credential_store.vault.token_file": "/vault/token",
+		"credential_store.vault.ca_file":    "/vault/ca.pem",
+		"hub.persist_file":                  "/hub/state.json",
+		"hub.dht_persist_file":              "/hub/dht.json",
+		"hub.xfer_identity_file":            "/hub/identity.json",
+		"hub.federation.persist_file":       "/hub/federation.json",
+		"hub.federation.peers[0].ca_file":   "/hub/peer-ca.pem",
+		"volume:vaultvol.encrypt_key_file":  "/keys/vol.key",
+		"volume:vaultvol.binary_path":       "/usr/local/bin/backend",
+	}
+	got := map[string]string{}
+	for _, dep := range plan.ExternalDependencies {
+		if dep.Type != "external_file" {
+			continue
+		}
+		if _, ok := want[dep.Name]; ok {
+			got[dep.Name] = dep.Path
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("外部文件依赖不完整: got=%v want=%v", got, want)
+	}
+	for name, path := range want {
+		if got[name] != path {
+			t.Fatalf("外部文件依赖 %s path=%q want %q", name, got[name], path)
+		}
+	}
+	manifest := Manifest{Format: Format, Profile: ProfileFull, ExternalDependencies: plan.ExternalDependencies}
+	rp, err := BuildRestorePlan(filepath.Join(base, "a.tar.gz"), manifest, RestoreOptions{
+		JournalPath: filepath.Join(base, "journal.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(rp.Warnings, "\n")
+	for _, path := range want {
+		if !strings.Contains(joined, path) {
+			t.Fatalf("restore plan warnings 缺少外部文件路径 %q: %v", path, rp.Warnings)
+		}
+	}
+}
