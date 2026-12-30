@@ -1861,7 +1861,7 @@ func TestApplyRestore_UnicodeAndLongPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	longRel := filepath.Join("alice", "user")
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		longRel = filepath.Join(longRel, fmt.Sprintf("segment-%02d-abcdefghijklmnopqrstuvwx", i))
 	}
 	if err := os.MkdirAll(filepath.Join(oldRoot, longRel), 0o755); err != nil {

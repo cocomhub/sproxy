@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/atomicfile"
@@ -183,8 +184,8 @@ func ensureRestoreDir(j *RestoreJournal, dir string) error {
 		}
 		cur = parent
 	}
-	for i := len(missing) - 1; i >= 0; i-- {
-		j.CreatedDirs = append(j.CreatedDirs, missing[i])
+	for _, m := range slices.Backward(missing) {
+		j.CreatedDirs = append(j.CreatedDirs, m)
 	}
 	return os.MkdirAll(dir, 0o755)
 }
@@ -192,8 +193,7 @@ func ensureRestoreDir(j *RestoreJournal, dir string) error {
 // cleanupCreatedRestoreDirs 逆序删除仍为空的本次新建父目录（非空或被替换则保留）。
 func cleanupCreatedRestoreDirs(j *RestoreJournal) error {
 	var errs []error
-	for i := len(j.CreatedDirs) - 1; i >= 0; i-- {
-		p := j.CreatedDirs[i]
+	for _, p := range slices.Backward(j.CreatedDirs) {
 		fi, err := os.Lstat(p)
 		if err != nil {
 			if !os.IsNotExist(err) {
