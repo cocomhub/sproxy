@@ -2110,3 +2110,89 @@ func TestApplyRestore_ChecksArchiveSHA256AtApply(t *testing.T) {
 		t.Fatalf("正确摘要应恢复成功: %v", err)
 	}
 }
+
+func TestRecoverRestoreJournal_RejectsSymlinkAndWidePermissions(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	journalPath := filepath.Join(base, "journal.json")
+	j := &RestoreJournal{Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz"}
+	if err := writeRestoreJournal(journalPath, j); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(journalPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(journalPath); err == nil || !strings.Contains(err.Error(), "权限过宽") {
+			t.Fatalf("宽权限 journal 应拒绝, got %v", err)
+		}
+		if err := os.Chmod(journalPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "journal-link.json")
+	if err := os.Symlink(journalPath, link); err == nil {
+		if err := RecoverRestoreJournal(link); err == nil || !strings.Contains(err.Error(), "普通文件") {
+			t.Fatalf("符号链接 journal 应拒绝, got %v", err)
+		}
+	}
+}
+
+func TestApplyRestore_ExternalStateSnapshotRoundTrip(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	root := filepath.Join(base, "storage")
+	snapshot := filepath.Join(base, "snapshot")
+	if err := os.MkdirAll(filepath.Join(root, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(snapshot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshot, "dump.json"), []byte("{\"ok\":true}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		StorageRoot: root, ConfigVersion: 1,
+		StateStore: config.StateStoreConfig{Type: "mongo"},
+	}
+	plan, err := BuildPlanWithOptions(cfg, ProfileFull, PlanOptions{ExternalStateSnapshot: snapshot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "snap.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := []byte("storage_root: " + root + "\nconfig_version: 1\nstate_store:\n  type: mongo\n  mongo:\n    uri: mongodb://127.0.0.1:27017\n")
+	if _, cErr := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: cfgData,
+		CreatedAt: time.Unix(1700000000, 0), AcceptExternalState: true,
+	}, f); cErr != nil {
+		_ = f.Close()
+		t.Fatalf("Create: %v", cErr)
+	}
+	if clErr := f.Close(); clErr != nil {
+		t.Fatal(clErr)
+	}
+	newRoot := filepath.Join(base, "new-storage")
+	newSnap := filepath.Join(base, "new-snapshot")
+	cfgOut := filepath.Join(base, "new.yaml")
+	if _, aErr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap: map[string]string{
+			"storage":                 newRoot,
+			"external_state_snapshot": newSnap,
+		},
+		ConfigOut:   cfgOut,
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); aErr != nil {
+		t.Fatalf("ApplyRestore: %v", aErr)
+	}
+	if data, rErr := os.ReadFile(filepath.Join(newSnap, "dump.json")); rErr != nil || string(data) != "{\"ok\":true}" {
+		t.Fatalf("外部状态快照未恢复: %v %q", rErr, data)
+	}
+}
