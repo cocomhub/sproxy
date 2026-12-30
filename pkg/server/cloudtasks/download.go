@@ -270,8 +270,12 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 		s.writeError(w, http.StatusBadRequest, ferr.Error())
 		return
 	}
-	if strings.TrimSpace(req.TargetFile) != "" {
-		cleanedURL = withShareTarget(cleanedURL, strings.TrimSpace(req.TargetFile))
+	if targetFile := strings.TrimSpace(req.TargetFile); targetFile != "" {
+		cleanedURL = withShareTarget(cleanedURL, targetFile)
+		// 备选源切源后仍按同一目标文件选片：不叠加 spx_target 会静默下载分享内「最大文件」。
+		for i := range fallbackURLs {
+			fallbackURLs[i] = withShareTarget(fallbackURLs[i], targetFile)
+		}
 	}
 	// 真空洞校验（不下载本地 + 无 transfer + save=false → 无任何产出）由 CreateTask
 	// fail-closed 兜底；此处无需预检（download_local 消歧后语义完整）。

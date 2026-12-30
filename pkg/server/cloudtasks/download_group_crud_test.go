@@ -709,3 +709,39 @@ var (
 	_ = cloudfilename.Entry{}
 	_ context.Context
 )
+
+// TestCreateDownload_AppliesTargetToFallbackURLs 锁定 target_file 与 fallback_urls 组合：
+// 备选源切换后仍必须带同一个 spx_target，否则切源会下载分享内「最大文件」而不是指定目标文件。
+func TestCreateDownload_AppliesTargetToFallbackURLs(t *testing.T) {
+	t.Parallel()
+	tasks := &stubTasks{
+		submitResult: &cloud.CloudTask{ID: "t1"},
+		tasks:        map[string]*cloud.CloudTask{"t1": {ID: "t1", Owner: "alice"}},
+	}
+	svc := New(Deps{Tasks: tasks})
+	rec := httptest.NewRecorder()
+	body := `{"url":"https://example.org/s/E1","filename":"e.bin","target_file":"E1A.mp4",
+		"fallback_urls":["https://example.org/s/E2","https://example.org/s/E3?x=1"]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/cloud/download", strings.NewReader(body))
+
+	svc.CreateDownload(rec, req, "alice")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(tasks.submittedURLs) != 1 || !strings.Contains(tasks.submittedURLs[0], "spx_target=E1A.mp4") {
+		t.Fatalf("主源 URL 应带 spx_target: %v", tasks.submittedURLs)
+	}
+	fb := tasks.submittedParams[0].FallbackSources
+	if len(fb) != 2 {
+		t.Fatalf("fallback_sources = %v, want 2", fb)
+	}
+	for i, u := range fb {
+		if !strings.Contains(u, "spx_target=E1A.mp4") {
+			t.Fatalf("fallback[%d] 缺少 spx_target（切源会下载错文件）: %q", i, u)
+		}
+	}
+	if !strings.Contains(fb[1], "x=1") {
+		t.Fatalf("fallback 原有 query 必须保留: %q", fb[1])
+	}
+}
