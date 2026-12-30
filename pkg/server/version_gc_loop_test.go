@@ -198,3 +198,46 @@ func TestVersionGCLoop_Disabled_HTTPRegister(t *testing.T) {
 	ts.Close()
 	_ = h.Close()
 }
+
+// TestVersionGC_ExpiredVersionsOnNonDefaultVolume 全局 versioning.retention 的整仓
+// GC 必须枚举 owner 视图各卷的 version 桶：版本文件随 SaveVersion 落在文件所在卷，
+// 旧 VersionDirs 只扫描默认卷根 ⇒ 非默认卷上（或跨卷 move 后留在原卷）的过期版本
+// 永远不会被全局 GC 清理。
+func TestVersionGC_ExpiredVersionsOnNonDefaultVolume(t *testing.T) {
+	t.Parallel()
+	dirs := []string{t.TempDir(), t.TempDir()}
+	cfg := Default()
+	cfg.StorageRoot = dirs[0]
+	cfg.Versioning.Enabled = true
+	cfg.Versioning.Retention = time.Hour
+	cfg.Volumes = []VolumeConfig{
+		{Name: "main", Root: dirs[0]},
+		{Name: "disk2", Root: dirs[1]},
+	}
+	h := gcTestHandlers(t, cfg)
+	if h.tenantFor("alice") == nil { // 默认卷 owner 可见（GCOnce owner 扫描依赖默认根）
+		t.Fatal("alice 默认租户不可用")
+	}
+	tntDisk := h.volumeTenant("disk2", "alice")
+	if tntDisk == nil || tntDisk.Root() == nil {
+		t.Fatal("disk2 卷 alice 租户不可用")
+	}
+	seedVersionEntry(t, tntDisk, "f.txt", 5*time.Hour) // 仅存在于非默认卷的过期版本
+	if got := countVersionEntries(t, tntDisk, "f.txt"); got != 1 {
+		t.Fatalf("前置 disk2 版本数=%d want 1", got)
+	}
+	h.versionSvc.GCOnce()
+	if got := countVersionEntries(t, tntDisk, "f.txt"); got != 0 {
+		t.Fatalf("全局版本 GC 应清理非默认卷过期版本: got %d", got)
+	}
+	// 同一 owner 仅在非默认卷存在（默认卷根下无其租户目录）时，owner 发现也不能漏。
+	tntBob := h.volumeTenant("disk2", "bob")
+	if tntBob == nil || tntBob.Root() == nil {
+		t.Fatal("disk2 卷 bob 租户不可用")
+	}
+	seedVersionEntry(t, tntBob, "only-disk2.txt", 5*time.Hour)
+	h.versionSvc.GCOnce()
+	if got := countVersionEntries(t, tntBob, "only-disk2.txt"); got != 0 {
+		t.Fatalf("全局版本 GC 应发现并清理仅存在于非默认卷的 owner 版本: got %d", got)
+	}
+}
