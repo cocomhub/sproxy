@@ -186,6 +186,7 @@ func (s *StateBackedStore) Create(spec Spec) (*Link, error) {
 		Volume: spec.Volume, Owner: spec.Owner,
 		CreatedAt: now, ExpiresAt: now.Add(spec.TTL), MaxDownloads: spec.MaxDownloads,
 		OneTime: spec.OneTime, ReadOnly: spec.ReadOnly, WatermarkSeed: spec.WatermarkSeed,
+		PasswordHash: spec.PasswordHash,
 	}
 	// 容量淘汰（与 *Store 同语义：仍满按创建时间淘汰最旧 10%）。
 	keys, err := s.st.List(ctx, sharePrefix)
