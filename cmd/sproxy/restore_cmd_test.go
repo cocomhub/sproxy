@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/databackup"
 )
 
@@ -244,5 +245,74 @@ func TestRestoreApply_PinnedDigestRejectsArchiveAndSidecarSwap(t *testing.T) {
 	}
 	if _, serr := os.Stat(journal); !os.IsNotExist(serr) {
 		t.Fatalf("摘要不匹配不应遗留 journal: %v", serr)
+	}
+}
+
+func TestBackupRestoreCLI_IncludeExternalFilesRoundTrip(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	certPath := filepath.Join(base, "cert.pem")
+	keyPath := filepath.Join(base, "key.pem")
+	if err := os.WriteFile(certPath, []byte("CERT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgData := "storage_root: " + root + "\ntls:\n  cert_file: " + certPath + "\n  key_file: " + keyPath + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "ext.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, IncludeExternalFiles: true,
+	}, &out); err != nil {
+		t.Fatalf("create with external files: %v", err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	target := filepath.Join(base, "new-root")
+	extTarget := filepath.Join(base, "new-ext")
+	cfgOut := filepath.Join(base, "restored.yaml")
+	out.Reset()
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive,
+		TargetMap: []string{
+			"storage=" + target,
+			"external_files=" + extTarget,
+		},
+		ConfigOut: cfgOut,
+		Journal:   filepath.Join(base, "journal.json"),
+		Offline:   true,
+	}, &out); err != nil {
+		t.Fatalf("restore apply: %v", err)
+	}
+	certNew := filepath.Join(extTarget, "files", "0001")
+	keyNew := filepath.Join(extTarget, "files", "0002")
+	if data, err := os.ReadFile(certNew); err != nil || string(data) != "CERT" {
+		t.Fatalf("恢复证书不符: %v %q", err, data)
+	}
+	if data, err := os.ReadFile(keyNew); err != nil || string(data) != "KEY" {
+		t.Fatalf("恢复私钥不符: %v %q", err, data)
+	}
+	rawCfg, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := string(rawCfg)
+	if !strings.Contains(txt, certNew) || !strings.Contains(txt, keyNew) {
+		t.Fatalf("配置未指向恢复后的外部文件: %s", txt)
+	}
+	if strings.Contains(txt, certPath) || strings.Contains(txt, keyPath) {
+		t.Fatalf("配置仍残留旧外部文件路径: %s", txt)
+	}
+	if _, err := config.LoadConfig(cfgOut); err != nil {
+		t.Fatalf("恢复配置应可加载: %v", err)
+	}
+	if strings.Contains(out.String(), "name=tls.cert_file") {
+		t.Fatalf("已纳入的外部文件不应再出现手工外部依赖告警: %s", out.String())
 	}
 }

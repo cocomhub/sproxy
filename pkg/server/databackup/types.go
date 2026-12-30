@@ -35,13 +35,21 @@ const (
 type RootKind string
 
 const (
-	RootStorage    RootKind = "storage_root"
-	RootVolume     RootKind = "volume_root"
-	RootSecrets    RootKind = "secrets_root"
-	RootCache      RootKind = "cache_pool"
-	RootCluster    RootKind = "cluster_state"
-	RootStateStore RootKind = "state_store"
+	RootStorage       RootKind = "storage_root"
+	RootVolume        RootKind = "volume_root"
+	RootSecrets       RootKind = "secrets_root"
+	RootCache         RootKind = "cache_pool"
+	RootCluster       RootKind = "cluster_state"
+	RootStateStore    RootKind = "state_store"
+	RootExternalFiles RootKind = "external_files"
 )
+
+// ExternalFileSpec 记录显式纳入归档的外部文件（opt-in），ArchivePath 为 external_files root 内相对路径。
+type ExternalFileSpec struct {
+	Name         string `json:"name"`
+	OriginalPath string `json:"original_path"`
+	ArchivePath  string `json:"archive_path"`
+}
 
 // RootSpec 是一个被识别到的逻辑 root（含被外层覆盖的嵌套逻辑 root）。
 type RootSpec struct {
@@ -87,6 +95,7 @@ type Plan struct {
 	CachePending         []CachePendingSummary `json:"cache_pending,omitempty"`
 	Blockers             []string              `json:"blockers,omitempty"`
 	Excluded             []ExcludedRule        `json:"excluded,omitempty"`
+	ExternalFiles        []ExternalFileSpec    `json:"external_files,omitempty"`
 	Warnings             []string              `json:"warnings,omitempty"`
 }
 
@@ -103,6 +112,7 @@ type Manifest struct {
 	Config               *ConfigRecord         `json:"config,omitempty"`
 	Excluded             []ExcludedRule        `json:"excluded,omitempty"`
 	ExternalDependencies []ExternalDependency  `json:"external_dependencies,omitempty"`
+	ExternalFiles        []ExternalFileSpec    `json:"external_files,omitempty"`
 	CachePending         []CachePendingSummary `json:"cache_pending,omitempty"`
 	Warnings             []string              `json:"warnings,omitempty"`
 }

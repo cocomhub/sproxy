@@ -82,6 +82,7 @@ func buildManifest(plan *Plan, opts CreateOptions) Manifest {
 		Roots:                append([]RootSpec(nil), plan.Roots...),
 		Excluded:             append([]ExcludedRule(nil), plan.Excluded...),
 		ExternalDependencies: append([]ExternalDependency(nil), plan.ExternalDependencies...),
+		ExternalFiles:        append([]ExternalFileSpec(nil), plan.ExternalFiles...),
 		CachePending:         append([]CachePendingSummary(nil), plan.CachePending...),
 		Warnings:             append([]string(nil), plan.Warnings...),
 	}

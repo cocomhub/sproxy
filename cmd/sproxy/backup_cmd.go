@@ -35,6 +35,7 @@ type backupCreateOptions struct {
 	AcceptExternalState   bool
 	ExternalStateSnapshot string
 	EncryptKeyFile        string
+	IncludeExternalFiles  bool
 	JSON                  bool
 }
 
@@ -92,6 +93,7 @@ func newCmdBackupCreate() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.AcceptExternalState, "accept-external-state", false, "确认外部 StateStore/集群状态已独立快照（仅豁免 full 备份阻断项）")
 	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（纳入归档并豁免 state_store 阻断项）")
 	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "32B 原始 AES-256 归档加密密钥文件（0600，须在备份 root 外；替代 --allow-plaintext）")
+	cmd.Flags().BoolVar(&opts.IncludeExternalFiles, "include-external-files", false, "将 TLS/密钥/Hub/卷密钥等外部文件复制纳入归档（恢复需映射 external_files root）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
 	return cmd
 }
@@ -230,6 +232,14 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	if err != nil {
 		return err
 	}
+	cleanupExternal := func() {}
+	if opts.IncludeExternalFiles {
+		cleanupExternal, err = prepareExternalFilesForBackup(plan, cfg, opts.Output)
+		if err != nil {
+			return err
+		}
+	}
+	defer cleanupExternal()
 	archivePath, digest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState, key)
 	if err != nil {
 		return err
@@ -243,6 +253,43 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	}
 	fmt.Fprintf(out, "备份完成：%s\nsha256：%s\n", archivePath, digest)
 	return nil
+}
+
+func prepareExternalFilesForBackup(plan *databackup.Plan, cfg *config.Config, output string) (func(), error) {
+	specs, warnings, err := databackup.CollectExternalFiles(cfg, plan)
+	if err != nil {
+		return nil, err
+	}
+	plan.Warnings = append(plan.Warnings, warnings...)
+	if len(specs) == 0 {
+		return func() {}, nil
+	}
+	dir := filepath.Dir(filepath.Clean(output))
+	if derr := os.MkdirAll(dir, 0o700); derr != nil {
+		return nil, fmt.Errorf("创建输出目录失败: %w", derr)
+	}
+	extDir, terr := os.MkdirTemp(dir, ".sproxy-backup-external-*")
+	if terr != nil {
+		return nil, fmt.Errorf("创建外部文件 staging 目录失败: %w", terr)
+	}
+	cleanup := func() { _ = os.RemoveAll(extDir) }
+	if serr := databackup.StageExternalFiles(specs, extDir); serr != nil {
+		cleanup()
+		return nil, serr
+	}
+	canon, err := filepath.Abs(extDir)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	if resolved, rerr := filepath.EvalSymlinks(canon); rerr == nil {
+		canon = resolved
+	}
+	plan.ExternalFiles = specs
+	plan.Roots = append(plan.Roots, databackup.RootSpec{
+		ID: databackup.ExternalFilesRootID, Kind: databackup.RootExternalFiles, OriginalPath: canon, Exists: true,
+	})
+	return cleanup, nil
 }
 
 func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte) (string, string, error) {

@@ -330,8 +330,12 @@ func restoreDependencyWarnings(manifest Manifest) []string {
 			out = append(out, fmt.Sprintf("缓存池 %s 含 %d 条 awaiting_upload 唯一副本（恢复后请确认补传完成）", c.Pool, c.Count))
 		}
 	}
+	included := make(map[string]struct{}, len(manifest.ExternalFiles))
+	for _, spec := range manifest.ExternalFiles {
+		included[canonicalRootPath(spec.OriginalPath)] = struct{}{}
+	}
 	for _, dep := range manifest.ExternalDependencies {
-		if !dep.Required && dep.Type != "external_file" {
+		if skipDependencyWarning(dep, included) {
 			continue
 		}
 		name := dep.Name
@@ -341,6 +345,15 @@ func restoreDependencyWarnings(manifest Manifest) []string {
 		out = append(out, fmt.Sprintf("外部依赖需恢复后自行确认: type=%s name=%s path=%s %s", dep.Type, name, dep.Path, dep.Detail))
 	}
 	return out
+}
+
+func skipDependencyWarning(dep ExternalDependency, included map[string]struct{}) bool {
+	if dep.Type == "external_file" && dep.Path != "" {
+		if _, ok := included[canonicalRootPath(dep.Path)]; ok {
+			return true
+		}
+	}
+	return !dep.Required && dep.Type != "external_file"
 }
 
 func validateTargetMapKeys(manifest Manifest, targetMap map[string]string) error {

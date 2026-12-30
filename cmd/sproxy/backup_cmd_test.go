@@ -432,3 +432,24 @@ func TestBackupCLI_VerifyPrintsWarnings(t *testing.T) {
 		t.Fatalf("verify 文本输出应包含 warning: %s", out.String())
 	}
 }
+
+func TestBackupCLI_IncludeExternalFilesRejectsMissing(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	cfgData := "storage_root: " + root + "\ntls:\n  cert_file: " + filepath.Join(base, "missing-cert.pem") + "\n  key_file: " + filepath.Join(base, "missing-key.pem") + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "missing.tar.gz")
+	var out bytes.Buffer
+	err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, IncludeExternalFiles: true,
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "外部文件") || !strings.Contains(err.Error(), "不可用") {
+		t.Fatalf("缺失外部文件应 fail-closed, got %v", err)
+	}
+	if _, serr := os.Stat(archive); !os.IsNotExist(serr) {
+		t.Fatalf("失败不得产出归档: %v", serr)
+	}
+}
