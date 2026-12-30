@@ -413,15 +413,18 @@ func (s *Service) ReserveRestoreQuota(w http.ResponseWriter, r *http.Request, re
 	scope := s.scopeFor(owner, targetRel)
 	pool := s.poolForTenant(dstTnt)
 	phys := files.RootPhysSizer(dstTnt.Root())
-	reserveSize := verSize
+	newPhys := verSize
 	if phys != nil {
 		// verSize 是版本文件逻辑（明文）长度；加密卷上写入落盘是物理字节，双账本按物理口径预留。
-		reserveSize = phys(verSize)
+		newPhys = phys(verSize)
 	}
 	prev := int64(0)
 	if st, statErr := dstTnt.Root().Stat(targetRel); statErr == nil {
 		prev = st.Size()
 	}
+	// 覆盖写只预留净增量：旧目标文件字节已在账上，全量预留会让配额恰好用满时的
+	// 同大小/缩小恢复被 507 误拒（与上传/备份覆盖写同口径）。
+	reserveSize := max(newPhys-prev, 0)
 	var res, poolRes *quota.Reservation
 	if scope != nil {
 		// **暂不排队**（保留 TryReserve）：本路径的等待语义需先定（哪些调用方期望「立即 507」、
