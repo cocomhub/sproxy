@@ -353,6 +353,11 @@ func TestArchiveToVolume_SuccessSettlesOwnerAndVolumePool(t *testing.T) {
 	if len(env.targets.checksumCalls) != 1 || env.targets.checksumCalls[0].checksum != "sha-abc" {
 		t.Fatalf("checksum 登记 = %+v，期望 1 条 sha-abc", env.targets.checksumCalls)
 	}
+	// checksum 台账 key 必须是租户根相对（`user/<rel>`），不得带 `<owner>/` 前缀：
+	// 读侧 checksumGetter 采用 `"user/"+rel` 查询，带 owner 前缀会永远 miss（list/stat 丢 checksum）。
+	if got := env.targets.checksumCalls[0].rel; got != "user/archive/a.tar.gz" {
+		t.Fatalf("checksum 登记 rel = %q, want %q（必须剥 owner 前缀）", got, "user/archive/a.tar.gz")
+	}
 	if len(env.targets.writeCalls) != 0 {
 		t.Fatalf("本地卷不得走完整 Write 登记（会重复 upsert 索引）：%+v", env.targets.writeCalls)
 	}

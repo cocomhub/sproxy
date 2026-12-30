@@ -453,8 +453,15 @@ func (s *Service) recordArchiveBypassState(t ArchiveVolumeTransfer, fs syncpkg.F
 			}
 		}
 	}
+	// checksum 台账 key 是**租户根相对**（`user/<rel>`，无 owner 前缀）：`rel` 是卷内完整键
+	// `<owner>/user/<rel>`（loc.FSPath）⇒ 必须剥 owner 前缀，否则读侧 `checksumGetter`
+	// （`"user/"+rel` 查询）永远 miss，归档产物 list/stat 丢 checksum。
+	ledgerKey := rel
+	if after, cut := strings.CutPrefix(ledgerKey, storage.NormalizeOwner(t.Owner)+"/"); cut {
+		ledgerKey = after
+	}
 	// 本地卷：索引已由 Root 事件（结构 + 内容写）维护 ⇒ 只补 checksum（避免重复 upsert）。
-	s.deps.Targets.RecordBypassChecksum(t.Owner, rel, cs, t.TargetVolume)
+	s.deps.Targets.RecordBypassChecksum(t.Owner, ledgerKey, cs, t.TargetVolume)
 }
 
 // settleVolumePoolCharge 把归档转存产物计入**本地卷**的卷级容量池（差分；外部卷跳过——
