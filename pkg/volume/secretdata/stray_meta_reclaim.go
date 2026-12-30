@@ -121,8 +121,8 @@ func (s *SecretdataFS) ReclaimStrayMetas(ctx context.Context, backupDir string, 
 func (s *SecretdataFS) reclaimSnapshot(ctx context.Context) (
 	containers []string, indexedMeta, indexedSHA map[string]string, liveRefs map[string]struct{}, err error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.writesInFlight > 0 {
+		s.mu.RUnlock()
 		return nil, nil, nil, nil, fmt.Errorf("secretdata: 存在在途写入，拒绝回收（避免把未提交的 meta 当残留）")
 	}
 	containers = s.gcContainersLocked()
@@ -139,6 +139,21 @@ func (s *SecretdataFS) reclaimSnapshot(ctx context.Context) (
 	}
 	liveRefs = map[string]struct{}{}
 	s.gcMarkIndex(ctx, liveRefs)
+	// L1b 淘汰后 e.meta 为 nil，gcMarkIndex 会跳过这些活条目；不补齐活引用会把
+	// 活文件的分块误判成「无引用」而被 stray 回收删除（真机 2026-12-31 事故）。
+	targets := make([]orphanTarget, 0)
+	for _, e := range s.index {
+		if e == nil || e.metaName == "" || e.dirSeg == "" || e.meta != nil {
+			continue
+		}
+		targets = append(targets, orphanTarget{container: e.dirSeg, name: e.metaName})
+	}
+	s.mu.RUnlock()
+	if len(targets) > 0 {
+		if _, cerr := s.collectIndexedReferences(ctx, targets, liveRefs); cerr != nil {
+			return nil, nil, nil, nil, cerr
+		}
+	}
 	return containers, indexedMeta, indexedSHA, liveRefs, nil
 }
 
@@ -287,7 +302,7 @@ func (s *SecretdataFS) reclaimOne(ctx context.Context, c strayMetaCandidate,
 	// 为什么不能"冗余 meta 一律不删块"（真机 2026-12-08 实测）：冗余 meta 的分块在自己的容器里，
 	// 活文件用的是**另一个容器**里的同名块 ⇒ 不删就留下 24-33 个块/文件的**孤儿块**（28 个孤儿、
 	// 数十 GB 级泄漏）。安全判据始终是「无活引用」，不是「meta 是否冗余」。
-	dir := chunkDirOf(c.Container, c.Meta)
+	dir := s.chunkDirOf(c.Container, c.Meta)
 	for _, ci := range c.Meta.Chunks {
 		if ci.FileName == "" {
 			continue

@@ -810,14 +810,7 @@ func (s *SecretdataFS) gcConfirmFileMeta(ctx context.Context, container, name st
 // 一致：去重引用文件分块在 Extra["dedup"] 容器，否则在本容器。调用方持 s.mu.Lock。
 func (s *SecretdataFS) gcProtectLiveMeta(referenced map[string]struct{}, container, name string, mm *shardseal.Meta) {
 	referenced[container+"/"+name] = struct{}{}
-	dir := container
-	if len(mm.Extra) > 0 {
-		if dd, ok := mm.Extra["dedup"]; ok {
-			if s, sok := dd.(string); sok && s != "" {
-				dir = s
-			}
-		}
-	}
+	dir := s.chunkDirOf(container, mm)
 	for _, ci := range mm.Chunks {
 		referenced[dir+"/"+ci.FileName] = struct{}{}
 	}
