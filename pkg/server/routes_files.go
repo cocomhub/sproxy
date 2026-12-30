@@ -102,7 +102,6 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "POST", Path: "/api/volumes/user", Server: router.ClassUser, Local: router.ClassTunnel, H: uservolumeRoute((*uservolume.Service).HandleCreate)},
 		{Method: "GET", Path: "/api/volumes/user", Server: router.ClassReader, Local: router.ClassTunnel, H: uservolumeRoute((*uservolume.Service).HandleList)},
 		{Method: "GET", Path: "/api/volumes/user/status", Server: router.ClassReader, Local: router.ClassTunnel, H: uservolumeRoute((*uservolume.Service).HandleCreateStatus)},
-		{Method: "GET", Path: "/api/quota", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).userQuotaHandler},
 		{Method: "DELETE", Path: "/api/volumes/user", Server: router.ClassUser, Local: router.ClassTunnel, H: uservolumeRoute((*uservolume.Service).HandleDelete)},
 		{Method: "GET", Path: "/api/backends", Server: router.ClassReader, Local: router.ClassTunnel, H: backendsRoute},
 		{Method: "POST", Path: "/api/backends/{type}/presign", Server: router.ClassUser, Local: router.ClassTunnel, H: backendPresignRoute},

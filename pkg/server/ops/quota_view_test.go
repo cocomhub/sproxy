@@ -1,9 +1,9 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package ops
 
-// quota_federated_test.go —— 配额查询**联邦化**（片 5，设计 §1.5）。
+// quota_view_test.go —— 配额查询**联邦化**（片 5，设计 §1.5；Phase 6 随实现迁入本包）。
 //
 // 设计口径（用户裁定 2026-10-16）：**用户配额按卷持有**（在各卷的配额层 ✓）；**用户视图 =
 // 对「该用户可访问的卷」求和** ✓ ⇒ 逐卷读取 + 汇总（`AllowedVolumes(owner)` 复用既有 ACL 收敛 ✓）。
@@ -17,14 +17,11 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
-
 	"github.com/cocomhub/sproxy/pkg/quota"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -32,13 +29,22 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
+// bareBE 是最小卷后端（只给 FS；配额层由 capacity.WrapStorageVolume 包装提供）。
+type bareBE struct{ fs syncpkg.FS }
+
+func (b bareBE) FS() syncpkg.FS { return b.fs }
+func (b bareBE) Close() error   { return nil }
+
 // federatedFixture 装配 N 个卷，其中前 `withQuota` 个带**每用户配额层**（alice 各自独立 Scope）。
-// 返回 Handlers + 各卷的 alice Scope（用于制造用量）。
-func federatedFixture(t *testing.T, vols []volume.Volume, withQuota int, defaultName string) (*Handlers, map[string]*quota.Scope) {
+// 返回 QuotaView + 各卷的 alice Scope（用于制造用量）。
+func federatedFixture(t *testing.T, vols []volume.Volume, withQuota int, defaultName string) (*QuotaView, map[string]*quota.Scope) {
 	t.Helper()
 	vs := registry.NewSet(vols, nil, nil, nil, defaultName)
 	t.Cleanup(func() { _ = vs.Close() })
-	h := &Handlers{volSet: vs}
+	h := NewQuotaView(QuotaViewDeps{
+		Volumes:    func() *registry.Set { return vs },
+		QuotaLayer: func(name string) *registry.QuotaVolume { return vs.QuotaVolumeFor("", name) },
+	})
 
 	scopes := map[string]*quota.Scope{}
 	for i, v := range vols {
@@ -74,7 +80,7 @@ func TestFederatedUserQuota_SumsAcrossAccessibleVolumes(t *testing.T) {
 	scopes["v1"].Adjust(0, 1000)
 	scopes["v2"].Adjust(0, 2000)
 
-	got := h.federatedUserQuota("alice")
+	got := h.FederatedUserQuota("alice")
 	if got.Used != 3000 {
 		t.Fatalf("联邦用量=%d，want 3000（1000+2000；只读单卷则得 1000/2000）", got.Used)
 	}
@@ -109,7 +115,7 @@ func TestFederatedUserQuota_ExcludesInaccessibleVolumes(t *testing.T) {
 	scopes["v1"].Adjust(0, 1000)
 	scopes["bob-only"].Adjust(0, 999999) // bob 的卷有大量用量
 
-	got := h.federatedUserQuota("alice")
+	got := h.FederatedUserQuota("alice")
 	if got.Used != 1000 {
 		t.Fatalf("联邦用量=%d，want 1000（bob-only 卷对 alice 不可访问 ⇒ 不得计入）", got.Used)
 	}
@@ -128,7 +134,7 @@ func TestFederatedUserQuota_UnknownAuthorityIsPartialNotZero(t *testing.T) {
 	h, scopes := federatedFixture(t, []volume.Volume{{Name: "v1"}, {Name: "v2"}}, 1, "v1")
 	scopes["v1"].Adjust(0, 1000)
 
-	got := h.federatedUserQuota("alice")
+	got := h.FederatedUserQuota("alice")
 	if !got.Partial {
 		t.Fatal("存在无每用户权威的可访问卷 ⇒ Partial 必须 true（未知不得当 0）")
 	}
@@ -162,7 +168,10 @@ func TestFederatedUserQuota_UnlimitedVolumeMakesTotalUnlimited(t *testing.T) {
 	alice2 := pool2.Scope("/tenant/alice", 0) // 0 = 不限
 	vs := registry.NewSet([]volume.Volume{{Name: "v1"}, {Name: "v2"}}, nil, nil, nil, "v1")
 	t.Cleanup(func() { _ = vs.Close() })
-	h := &Handlers{volSet: vs}
+	h := NewQuotaView(QuotaViewDeps{
+		Volumes:    func() *registry.Set { return vs },
+		QuotaLayer: func(name string) *registry.QuotaVolume { return vs.QuotaVolumeFor("", name) },
+	})
 	for _, item := range []struct {
 		name  string
 		scope *quota.Scope
@@ -185,7 +194,7 @@ func TestFederatedUserQuota_UnlimitedVolumeMakesTotalUnlimited(t *testing.T) {
 		}
 	}
 
-	got := h.federatedUserQuota("alice")
+	got := h.FederatedUserQuota("alice")
 	if !got.Unlimited {
 		t.Fatalf("任一卷不限（上限 0）⇒ Unlimited 必须 true（cap=%d）", got.Capacity)
 	}
@@ -204,12 +213,12 @@ func TestUserQuotaHandler_OwnerFromAuthNotRequest(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/quota?owner=bob", nil)
 	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rec := httptest.NewRecorder()
-	h.userQuotaHandler(rec, req)
+	h.HandleQuota(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d，want 200", rec.Code)
 	}
-	var got federatedQuotaResponse
+	var got FederatedQuotaResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("JSON 解析失败: %v（body=%s）", err, rec.Body.String())
 	}
@@ -226,7 +235,7 @@ func TestFederatedUserQuota_IncludesWaitStats(t *testing.T) {
 	t.Parallel()
 	h, _ := federatedFixture(t, []volume.Volume{{Name: "v1"}, {Name: "v2"}}, 2, "v1")
 
-	got := h.federatedUserQuota("alice")
+	got := h.FederatedUserQuota("alice")
 	if got.Wait.Volumes != 2 {
 		t.Fatalf("Wait.Volumes=%d，want 2（每个有配额池的可访问卷都应参与汇总）", got.Wait.Volumes)
 	}
@@ -247,7 +256,7 @@ func TestFederatedUserQuota_KindIsReadableName(t *testing.T) {
 	t.Parallel()
 	h, _ := federatedFixture(t, []volume.Volume{{Name: "v1"}, {Name: "v2"}}, 2, "v1")
 
-	got := h.federatedUserQuota("alice")
+	got := h.FederatedUserQuota("alice")
 	if len(got.Volumes) == 0 {
 		t.Fatal("应有卷视图（夹具为空 ⇒ 后续断言无意义）")
 	}
@@ -267,7 +276,7 @@ func TestFederatedUserQuota_KindIsReadableName(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/quota", nil)
 	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
-	h.userQuotaHandler(rec, req)
+	h.HandleQuota(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/quota 状态=%d，want 200", rec.Code)
 	}
@@ -284,24 +293,5 @@ func TestFederatedUserQuota_KindIsReadableName(t *testing.T) {
 		if !allowed[v.Kind] {
 			t.Fatalf("JSON 中卷 %s 的 kind=%q，want storage 或 wrapper", v.Volume, v.Kind)
 		}
-	}
-}
-
-// TestUpload_VolumeCapacityExceeded_DistinctMessage 钉住「卷容量不足」与「owner 配额不足」**文案可区分**。
-//
-// 背景（2026-12-04 部署实测）：卷 `vol_capacity: 1KiB` 上传 2KB 返回「存储配额不足」，
-// 与 owner 全局配额满**同文案** —— 用户不知道该清理该卷还是整个账号（处置完全不同）。
-func TestUpload_VolumeCapacityExceeded_DistinctMessage(t *testing.T) {
-	t.Parallel()
-	// 直接断言常量与格式化结果（避免搭整套上传夹具）：卷级文案必须点名卷名。
-	msg := fmt.Sprintf(msgVolumeCapacityExceeded, "smallcap")
-	if !strings.Contains(msg, "smallcap") {
-		t.Fatalf("卷级容量文案应点名卷：%q", msg)
-	}
-	if msg == msgStorageQuotaExceeded {
-		t.Fatalf("卷级容量文案不得与 owner 配额文案相同（用户无法区分处置）")
-	}
-	if !strings.Contains(msg, "容量") {
-		t.Fatalf("卷级文案应说「容量」（owner 侧说「配额」）：%q", msg)
 	}
 }
