@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -753,5 +754,44 @@ func TestCreate_RejectsUnixSocket(t *testing.T) {
 	if _, cerr := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf); cerr == nil ||
 		!strings.Contains(cerr.Error(), "不支持的条目类型") {
 		t.Fatalf("Unix socket 特殊文件应 fail-closed 拒绝, got %v", cerr)
+	}
+}
+
+type failingWriter struct {
+	remaining int
+	err       error
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.remaining <= 0 {
+		return 0, w.err
+	}
+	if len(p) > w.remaining {
+		n := w.remaining
+		w.remaining = 0
+		return n, w.err
+	}
+	w.remaining -= len(p)
+	return len(p), nil
+}
+
+func TestCreate_PropagatesWriterFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "alice", "user"))
+	mustWrite(t, filepath.Join(root, "alice", "user", "a.txt"), []byte("content"))
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := errors.New("disk full")
+	for _, limit := range []int{0, 1, 16, 128} {
+		w := &failingWriter{remaining: limit, err: writeErr}
+		if _, cerr := Create(context.Background(), plan, CreateOptions{
+			ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: []byte("storage_root: " + root + "\n"),
+		}, w); cerr == nil {
+			t.Fatalf("writer limit=%d 应传播写入错误", limit)
+		}
 	}
 }

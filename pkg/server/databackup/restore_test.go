@@ -1970,3 +1970,38 @@ func TestRecoverRestoreJournal_CleansCreatedDirsAndRejectsForeign(t *testing.T) 
 		}
 	})
 }
+
+func TestApplyRestore_RejectsUnwritableTargetParent(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	base := canonicalRootPath(t.TempDir())
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	lockedParent := filepath.Join(base, "locked-parent")
+	if err := os.MkdirAll(lockedParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedParent, 0o555); err != nil {
+		t.Skipf("chmod unsupported: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedParent, 0o755) })
+	journal := filepath.Join(base, "journal.json")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": filepath.Join(lockedParent, "target")},
+		ConfigOut:   filepath.Join(base, "out.yaml"),
+		JournalPath: journal,
+	}); err == nil {
+		t.Fatal("不可写父目录应导致 staging 创建失败")
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("staging 创建失败不应遗留 journal: %v", err)
+	}
+}

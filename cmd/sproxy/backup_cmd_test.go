@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -252,5 +253,58 @@ func TestBackupCLI_CanceledContextCleansTempFiles(t *testing.T) {
 	}
 	if list, _ := filepath.Glob(filepath.Join(filepath.Dir(root), ".sproxy-backup-*.tmp")); len(list) != 0 {
 		t.Fatalf("取消后应清理临时归档: %v", list)
+	}
+}
+
+func TestBackupCLI_RejectsUnsafeEncryptKey(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	var out bytes.Buffer
+	insideKey := filepath.Join(root, "inside.key")
+	if err := os.WriteFile(insideKey, bytes.Repeat([]byte{2}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: filepath.Join(base, "b.tar.gz"), Offline: true, EncryptKeyFile: insideKey,
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "加密密钥文件") {
+		t.Fatalf("位于备份 root 内的密钥应拒绝, got %v", err)
+	}
+	wideKey := filepath.Join(base, "wide.key")
+	if werr := os.WriteFile(wideKey, bytes.Repeat([]byte{3}, 32), 0o644); werr != nil {
+		t.Fatal(werr)
+	}
+	if runtime.GOOS != "windows" {
+		err = runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+			Output: filepath.Join(base, "b.tar.gz"), Offline: true, EncryptKeyFile: wideKey,
+		}, &out)
+		if err == nil || !strings.Contains(err.Error(), "权限过宽") {
+			t.Fatalf("权限过宽密钥应拒绝, got %v", err)
+		}
+	}
+}
+
+func TestBackupCLI_OutputPermissions(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	_, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(cfgPath), "perm.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "config", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create config profile: %v", err)
+	}
+	for _, p := range []string{archive, archive + ".sha256"} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s 权限应为 0600, got %o", p, fi.Mode().Perm())
+		}
 	}
 }
