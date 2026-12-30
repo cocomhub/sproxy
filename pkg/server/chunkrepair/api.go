@@ -17,11 +17,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/api"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
@@ -47,7 +49,20 @@ func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var req chunkRepairRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-	if derr := json.NewDecoder(r.Body).Decode(&req); derr != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（销毁性写模式入口）
+	if derr := dec.Decode(&req); derr != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
+			http.StatusBadRequest)
+		return
+	}
+	if derr := dec.Decode(&struct{}{}); derr != io.EOF {
+		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
+			http.StatusBadRequest)
+		return
+	}
+	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
+	if derr := httpx.DrainAndVerifyBody(r); derr != nil {
 		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
 			http.StatusBadRequest)
 		return
