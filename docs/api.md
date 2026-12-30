@@ -398,6 +398,8 @@ BuildAt: 2026-06-01T12:00:00Z
 - `backup_dir`：**非 dry-run 时必填**——服务端先备份该文件的 `meta.blob.bak`（加密 meta 原样）
   + `manifest.json`（CID/salt/分块计划/容器清单），**备份失败即中止**；
 - `dry_run=true`：只报告 `missing`，不备份不写。
+- 请求体严格解析：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator
+  哈希校验失败 ⇒ `400`（不调用修复后端、不改状态）。
 
 响应：`{success:true, report:{rel,container,missing,repaired,still_missing,backup_dir,dry_run}}`。
 卷不支持该能力 ⇒ **501**（不支持，非无异常）。CLI：`sclient volume repair-chunks <卷>:<路径> --source <本机源> [--backup-dir <dir> --dry-run=false]`。
