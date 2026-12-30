@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -143,8 +145,14 @@ func (s *Service) HandleBackup(w http.ResponseWriter, r *http.Request) {
 func ParseBackupRequest(w http.ResponseWriter, r *http.Request) (*BackupRequest, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
 	var req BackupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（拼写错误会悄悄改变备份行为）
+	if err := dec.Decode(&req); err != nil {
 		sendJSON(w, Resp{Success: false, Message: "无法解析请求体"}, http.StatusBadRequest)
+		return nil, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSON(w, Resp{Success: false, Message: "请求体含多余内容"}, http.StatusBadRequest)
 		return nil, false
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
@@ -155,6 +163,15 @@ func ParseBackupRequest(w http.ResponseWriter, r *http.Request) (*BackupRequest,
 	if strings.TrimSpace(req.Target) == "" {
 		sendJSON(w, Resp{Success: false, Message: "target 卷名不能为空"}, http.StatusBadRequest)
 		return nil, false
+	}
+	for _, pat := range req.Exclude {
+		if strings.TrimSpace(pat) == "" {
+			continue
+		}
+		if _, err := path.Match(pat, ""); err != nil {
+			sendJSON(w, Resp{Success: false, Message: "exclude 模式非法: " + pat}, http.StatusBadRequest)
+			return nil, false
+		}
 	}
 	return &req, true
 }
