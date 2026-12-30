@@ -30,3 +30,13 @@ func validateNegativeLimit(cmd *cobra.Command) error {
 	}
 	return nil
 }
+
+// validateNonNegativeIntFlag 校验显式整数 flag 不得为负（0 为各命令约定的合法哨兵值，
+// 如 --concurrency 0 = 不限制）；负数若静默按 <=0 处理会扩大并发/改变语义。
+func validateNonNegativeIntFlag(cmd *cobra.Command, name, zeroMeaning string) error {
+	v, _ := cmd.Flags().GetInt(name)
+	if v < 0 {
+		return fmt.Errorf("--%s 不能为负数（收到 %d；%s）", name, v, zeroMeaning)
+	}
+	return nil
+}

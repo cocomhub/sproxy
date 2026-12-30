@@ -353,6 +353,9 @@ func NewCmdCloudDownloadFile(factory clientfactory.Factory, ios cli.IOStreams, c
 		Short: "下载云端下载任务的原始文件到本地",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if verr := validateNonNegativeIntFlag(cmd, "concurrency", "0 = 不限制"); verr != nil {
+				return verr
+			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
 				ios.WriteErrLine(errFmtInitClientPrint, err)
@@ -397,6 +400,9 @@ func newDownloadArchiveCommand(factory clientfactory.Factory, ios cli.IOStreams,
 		Short: short,
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if verr := validateNonNegativeIntFlag(cmd, "concurrency", "0 = 不限制"); verr != nil {
+				return verr
+			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
 				ios.WriteErrLine(errFmtInitClientPrint, err)
