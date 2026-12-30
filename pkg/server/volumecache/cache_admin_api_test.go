@@ -6,6 +6,7 @@ package volumecache
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -610,4 +611,61 @@ func TestCachePoolsCreateAPI_RejectsNegativeTTL(t *testing.T) {
 			t.Fatalf("%s: 400 不应写入覆盖声明", tc.name)
 		}
 	}
+}
+
+// errAfterJSONReader 首次给出完整 JSON，第二次读返回校验错误（模拟 bodyValidator 在 EOF
+// 处发现 SproxySig 哈希不匹配 / 读失败）。
+type errAfterJSONReader struct {
+	data []byte
+	off  int
+}
+
+func (r *errAfterJSONReader) Read(p []byte) (int, error) {
+	if r.off < len(r.data) {
+		n := copy(p, r.data[r.off:])
+		r.off += n
+		return n, nil
+	}
+	return 0, errors.New("body checksum mismatch")
+}
+func (r *errAfterJSONReader) Close() error { return nil }
+
+// TestDecodeCachePoolCreateRequest_StrictBody 锁定创建缓存池请求体校验：
+//   - 未知字段不得静默忽略（拼写错误会悄悄改语义）；
+//   - 尾部多余 JSON/垃圾不得忽略；
+//   - 必须读到 EOF 触发 SproxySig bodyValidator 的哈希校验（否则篡改被放行）。
+func TestDecodeCachePoolCreateRequest_StrictBody(t *testing.T) {
+	t.Parallel()
+	valid := `{"name":"p1","storages":[{"path":"/tmp/cache-store"}]}`
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"unknown_field", `{"name":"p1","storages":[{"path":"/tmp/cache-store"}],"typo":1}`},
+		{"trailing_json", valid + `{"extra":1}`},
+		{"trailing_garbage", valid + `garbage`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/cache/pools", strings.NewReader(c.body))
+			if _, ok := decodeCachePoolCreateRequest(rec, req); ok {
+				t.Fatalf("%s：非法请求体必须拒绝", c.name)
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s：status=%d, want 400", c.name, rec.Code)
+			}
+		})
+	}
+	t.Run("body_validator_eof_error", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/cache/pools", nil)
+		req.Body = &errAfterJSONReader{data: []byte(valid)}
+		if _, ok := decodeCachePoolCreateRequest(rec, req); ok {
+			t.Fatal("bodyValidator 在 EOF 报错时必须拒绝（不得只 Decode 不读到 EOF）")
+		}
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d, want 400", rec.Code)
+		}
+	})
 }

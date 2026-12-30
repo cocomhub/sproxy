@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
@@ -576,8 +577,19 @@ func cachePoolErrorCategory(err error) string {
 func decodeCachePoolCreateRequest(w http.ResponseWriter, r *http.Request) (cachePoolCreateRequest, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxCachePoolBodyBytes)
 	var req cachePoolCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（拼写错误会悄悄改变池配置）
+	if err := dec.Decode(&req); err != nil {
 		sendJSONResponse(w, cachePoolCreateResponse{Message: "请求体解析失败"}, http.StatusBadRequest)
+		return req, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSONResponse(w, cachePoolCreateResponse{Message: "请求体含多余内容"}, http.StatusBadRequest)
+		return req, false
+	}
+	// 读到 EOF 触发 SproxySig bodyValidator 的哈希校验（Decode 自身不保证读到 EOF）。
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		sendJSONResponse(w, cachePoolCreateResponse{Message: "请求体校验失败"}, http.StatusBadRequest)
 		return req, false
 	}
 	return req, true

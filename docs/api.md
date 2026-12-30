@@ -2404,7 +2404,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ### POST /api/cache/pools
 
-创建缓存池（**admin**）。请求体与 `sproxy.yaml` 的 `cache_pools[]` 同构；创建成功后立即
+创建缓存池（**admin**）。请求体与 `sproxy.yaml` 的 `cache_pools[]` 同构；未知字段或尾部多余内容 ⇒ 400，
+并读完整个 body 以触发 SproxySig 请求体哈希校验。创建成功后立即
 `Open → Rebuild → 淘汰 worker` 上线（无需重启），并持久化到
 `<storage_root>/meta/cache-pools.ui.yaml`（同名 YAML 声明优先；手工编辑该文件后重启生效）。
 
