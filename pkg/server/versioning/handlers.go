@@ -692,8 +692,13 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // findDeleteVersionFile 跨卷定位版本文件（A2-D：版本文件可能留在 user 文件曾所在的卷，
-// 跨卷 move 后版本不迁移）并记录删除大小；stat 失败记 Error 并 500，未命中按「版本
-// 不存在」404。
+// 跨卷 move 后版本不迁移）并记录删除释放的 fallback 大小；stat 失败记 Error 并 500，
+// 未命中按「版本不存在」404。
+//
+// 大小口径：必须用 `Stat().Size()`（物理，加密卷上即密文长度，与 SaveVersion 提交的
+// `physicalCharge(root, written)` 同口径）；卷自报实测足迹由调用方 `ReleaseChargeFor`
+// 优先覆盖。此前用 `versionLogicalSize`（明文 P）作 fallback ⇒ 加密卷无足迹能力时
+// 每次删版本少释放 (C-P)，version 桶配额永久幽灵占用（实测 60B 明文残留 52B）。
 func (s *Service) FindDeleteVersionFile(w http.ResponseWriter, r *http.Request, owner, remotePath, versionIDStr string) (*files.VersionLocation, string, int64, bool) {
 	verLoc, verRel, verInfo, found, ferr := s.fileService.FindVersionFile(owner, remotePath, versionIDStr)
 	if ferr != nil {
@@ -709,7 +714,11 @@ func (s *Service) FindDeleteVersionFile(w http.ResponseWriter, r *http.Request, 
 		sendJSON(w, resp{Success: false, Message: msgVersionFileMissing}, http.StatusNotFound)
 		return nil, "", 0, false
 	}
-	return verLoc, verRel, versionLogicalSize(verLoc, verRel, verInfo), true
+	delSize := int64(0)
+	if verInfo != nil {
+		delSize = verInfo.Size()
+	}
+	return verLoc, verRel, delSize, true
 }
 
 // versionLogicalSize 返回版本文件的**逻辑（用户可见明文）长度**：配额预留/结算/释放与写路径
