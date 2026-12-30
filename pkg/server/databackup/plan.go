@@ -168,10 +168,14 @@ func localVolumeRootPath(cfg *config.Config, i int, vc config.VolumeConfig) stri
 }
 
 func extraRootPath(vc config.VolumeConfig) string {
+	return extraString(vc, "root")
+}
+
+func extraString(vc config.VolumeConfig, key string) string {
 	if vc.Extra == nil {
 		return ""
 	}
-	s, _ := vc.Extra["root"].(string)
+	s, _ := vc.Extra[key].(string)
 	return strings.TrimSpace(s)
 }
 
@@ -287,7 +291,23 @@ func sortRootsForManifest(roots []RootSpec) {
 
 func discoverExternalDependencies(cfg *config.Config) []ExternalDependency {
 	var deps []ExternalDependency
+	deps = append(deps, discoverVolumeDependencies(cfg)...)
+	deps = append(deps, discoverStateDependencies(cfg)...)
+	deps = append(deps, discoverExternalFileDependencies(cfg)...)
+	return deps
+}
+
+func discoverVolumeDependencies(cfg *config.Config) []ExternalDependency {
+	var deps []ExternalDependency
 	for _, vc := range cfg.Volumes {
+		if keyPath := extraString(vc, "encrypt_key_file"); keyPath != "" {
+			appendExternalFileDep(&deps, "volume:"+vc.Name+".encrypt_key_file", keyPath,
+				"卷加密密钥文件不默认入归档；恢复后需单独安全恢复密钥并保持路径一致")
+		}
+		if binPath := extraString(vc, "binary_path"); binPath != "" {
+			appendExternalFileDep(&deps, "volume:"+vc.Name+".binary_path", binPath,
+				"外部后端依赖的二进制/插件路径不默认入归档；新机需确保存在")
+		}
 		if vc.Type == "" || vc.Type == volume.TypeLocal || vc.Type == "secrets" {
 			continue
 		}
@@ -295,6 +315,11 @@ func discoverExternalDependencies(cfg *config.Config) []ExternalDependency {
 			Type: "remote_volume", Name: vc.Name, Detail: "type=" + vc.Type + "：远端内容不在本机归档内",
 		})
 	}
+	return deps
+}
+
+func discoverStateDependencies(cfg *config.Config) []ExternalDependency {
+	var deps []ExternalDependency
 	stateType := strings.TrimSpace(cfg.StateStore.Type)
 	if stateType == "" {
 		stateType = "local"
@@ -316,25 +341,46 @@ func discoverExternalDependencies(cfg *config.Config) []ExternalDependency {
 			Detail: "凭据密文依赖 Vault Transit key", Required: true,
 		})
 	}
-	if strings.TrimSpace(cfg.Logging.File) != "" {
-		deps = append(deps, ExternalDependency{
-			Type: "external_file", Name: "logging.file", Path: cfg.Logging.File,
-			Detail: "日志文件不默认纳入归档；跨机恢复时请确认新路径可写或调整 logging.file",
-		})
-	}
-	if cfg.CredentialStore.MasterKeyFile != "" {
-		deps = append(deps, ExternalDependency{
-			Type: "external_file", Name: "credential_store.master_key_file", Path: cfg.CredentialStore.MasterKeyFile,
-			Detail: "主密钥文件不默认入归档，需单独安全保管/恢复",
-		})
-	}
-	if cfg.TLS.CertFile != "" || cfg.TLS.KeyFile != "" {
-		deps = append(deps, ExternalDependency{
-			Type: "external_file", Name: "tls.cert/key", Path: cfg.TLS.CertFile,
-			Detail: "TLS 证书/私钥文件不默认入归档",
-		})
+	return deps
+}
+
+func discoverExternalFileDependencies(cfg *config.Config) []ExternalDependency {
+	var deps []ExternalDependency
+	appendExternalFileDep(&deps, "logging.file", cfg.Logging.File,
+		"日志文件不默认纳入归档；跨机恢复时请确认新路径可写或调整 logging.file")
+	appendExternalFileDep(&deps, "credential_store.master_key_file", cfg.CredentialStore.MasterKeyFile,
+		"主密钥文件不默认入归档，需单独安全保管/恢复")
+	appendExternalFileDep(&deps, "credential_store.vault.token_file", cfg.CredentialStore.Vault.TokenFile,
+		"Vault token 文件不默认入归档，需按密钥单独保管/恢复")
+	appendExternalFileDep(&deps, "credential_store.vault.ca_file", cfg.CredentialStore.Vault.CAFile,
+		"Vault CA 文件不默认入归档，恢复后需提供可信 CA")
+	appendExternalFileDep(&deps, "tls.cert_file", cfg.TLS.CertFile,
+		"TLS 证书文件不默认入归档；跨机恢复需手工复制并按新路径调整")
+	appendExternalFileDep(&deps, "tls.key_file", cfg.TLS.KeyFile,
+		"TLS 私钥文件不默认入归档；跨机恢复需手工复制并按新路径调整")
+	appendExternalFileDep(&deps, "tls.client_ca", cfg.TLS.ClientCA,
+		"mTLS 客户端 CA 文件不默认入归档；跨机恢复需手工复制并调整")
+	appendExternalFileDep(&deps, "hub.persist_file", cfg.Hub.PersistFile,
+		"Hub 状态持久化文件不默认入归档；跨机恢复需保留/复制，否则节点注册/信令状态丢失")
+	appendExternalFileDep(&deps, "hub.dht_persist_file", cfg.Hub.DHTPersistFile,
+		"DHT 路由表持久化文件不默认入归档；跨机恢复需保留/复制，否则发现缓存丢失")
+	appendExternalFileDep(&deps, "hub.xfer_identity_file", cfg.Hub.XferIdentityFile,
+		"xfer Ed25519 身份文件不默认入归档；跨机恢复需保留/复制，否则指纹 pinning 失效")
+	appendExternalFileDep(&deps, "hub.federation.persist_file", cfg.Hub.Federation.PersistFile,
+		"联邦候选持久化文件不默认入归档；跨机恢复需保留/复制，否则候选缓存丢失")
+	for i, peer := range cfg.Hub.Federation.Peers {
+		name := fmt.Sprintf("hub.federation.peers[%d].ca_file", i)
+		appendExternalFileDep(&deps, name, peer.CAFile, "联邦对端 CA 文件不默认入归档，恢复后需提供可信 CA")
 	}
 	return deps
+}
+
+func appendExternalFileDep(deps *[]ExternalDependency, name, path, detail string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	*deps = append(*deps, ExternalDependency{Type: "external_file", Name: name, Path: path, Detail: detail})
 }
 
 func planRootWarnings(plan *Plan) []string {
