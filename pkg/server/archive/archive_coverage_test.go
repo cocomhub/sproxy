@@ -382,3 +382,24 @@ func TestWriteArchiveFile_EncryptedLimitUsesPlaintextSize(t *testing.T) {
 		t.Fatalf("内容=%q want abc", got)
 	}
 }
+
+// TestAddFileToTar_DirectoryAbortsOnPartialContentFailure 目录归档时某子文件内容写入失败
+// （tar 流已损坏）必须中止并返回错误，不能像「单文件超限可跳过」那样吞掉继续：否则调用方
+// 写出 200 + 残缺 tar（后续 header 必报 missed writing）。
+func TestAddFileToTar_DirectoryAbortsOnPartialContentFailure(t *testing.T) {
+	t.Parallel()
+	root, dir := newArchiveTestRoot(t)
+	whole := time.Unix(1700000000, 0)
+	for _, name := range []string{"a.txt", "b.txt"} {
+		rel := testUserDir + "/" + name
+		writeCoverageFile(t, dir, rel, "abc")
+		if err := root.Chtimes(rel, whole, whole); err != nil {
+			t.Fatalf("Chtimes %s: %v", rel, err)
+		}
+	}
+	sink := &failOnPartialBlock{}
+	err := AddFileToTar(tar.NewWriter(sink), root, testUserDir, testTarRoot, slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "写入文件内容失败") {
+		t.Fatalf("目录归档内容写失败必须中止并返回错误, got %v (calls=%d)", err, sink.calls)
+	}
+}

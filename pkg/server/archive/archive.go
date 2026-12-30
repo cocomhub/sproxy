@@ -8,6 +8,7 @@ package archive
 
 import (
 	"archive/tar"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,10 @@ import (
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
+
+// errArchiveStreamBroken 表示 tar 流已开始写条目内容后失败（header/内容写入错误）：
+// tar.Writer 状态已损坏，无法安全追加后续条目（不同于打开/超限等可跳过错误）。
+var errArchiveStreamBroken = errors.New("archive: tar 流已损坏")
 
 // addFileToTar 将 root 内 rel 对应的文件（或目录）添加到 tar writer 中（tar 条目名为 tarRel）。
 // 如果是目录则递归添加。
@@ -56,14 +61,28 @@ func addFileToTarDepth(tw *tar.Writer, root *storage.Root, rel, tarRel string, l
 		for _, entry := range entries {
 			childRel := path.Join(rel, entry.Name())
 			childTarRel := filepath.ToSlash(filepath.Join(tarRel, entry.Name()))
-			if err = addFileToTarDepth(tw, root, childRel, childTarRel, logger, depth+1); err != nil {
-				logger.Warn("归档添加子文件失败", "path", childTarRel, "error", err)
+			if err = addArchiveChild(tw, root, childRel, childTarRel, logger, depth+1); err != nil {
+				return err // 流损坏（不可恢复）上抛；其它子项错误已在 helper 记 warning 跳过
 			}
 		}
 		return nil
 	}
 
 	return writeArchiveFile(tw, root, info, rel, tarRel)
+}
+
+// addArchiveChild 递归添加目录子项：tar 流损坏（errArchiveStreamBroken）必须上抛中止，
+// 其余单文件错误（超限/打开/校验失败）只记 warning 并继续。
+func addArchiveChild(tw *tar.Writer, root *storage.Root, childRel, childTarRel string, logger *slog.Logger, depth int) error {
+	err := addFileToTarDepth(tw, root, childRel, childTarRel, logger, depth)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errArchiveStreamBroken) {
+		return err
+	}
+	logger.Warn("归档添加子文件失败", "path", childTarRel, "error", err)
+	return nil
 }
 
 // writeArchiveFile 把单个普通文件写入 tar writer：大小限制 → os.Root 打开 → TOCTOU
@@ -125,10 +144,10 @@ func writeArchiveFile(tw *tar.Writer, root *storage.Root, info os.FileInfo, rel,
 	header.Name = tarName
 
 	if err := tw.WriteHeader(header); err != nil {
-		return fmt.Errorf("写入 tar header 失败: %w", err)
+		return fmt.Errorf("写入 tar header 失败: %w", errors.Join(err, errArchiveStreamBroken))
 	}
 	if _, err := io.Copy(tw, file); err != nil {
-		return fmt.Errorf("写入文件内容失败: %w", err)
+		return fmt.Errorf("写入文件内容失败: %w", errors.Join(err, errArchiveStreamBroken))
 	}
 	return nil
 }
