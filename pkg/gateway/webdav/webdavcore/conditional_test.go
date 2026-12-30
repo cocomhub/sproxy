@@ -11,6 +11,7 @@ package webdavcore
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,5 +217,70 @@ func TestConditionalPut_IfMatchIgnoresIfUnmodifiedSince(t *testing.T) {
 	}
 	if rec2 := putWith(h, "/prec.txt", "v3", "If-Unmodified-Since", early); rec2.Code != http.StatusPreconditionFailed {
 		t.Fatalf("单独 IUS 过期仍应 412, got %d", rec2.Code)
+	}
+}
+
+// flakyStatFS 首次 Stat 返回非 NotExist 错误（模拟瞬时 I/O/权限错误），后续正常。
+type flakyStatFS struct {
+	*memFS
+	failFirst bool
+}
+
+func (f *flakyStatFS) Stat(ctx context.Context, rel string) (*filesync.Entry, error) {
+	if f.failFirst {
+		f.failFirst = false
+		return nil, errors.New("stat transient failure")
+	}
+	return f.memFS.Stat(ctx, rel)
+}
+
+// TestConditionalPut_StatErrorFailsClosed 状态探测失败（非 NotExist）时条件写必须 fail-closed：
+// 旧实现把任意 Stat 错误当「资源不存在」，If-None-Match:* 放行后上游第二次 Stat 成功 ⇒ 覆盖既有内容。
+func TestConditionalPut_StatErrorFailsClosed(t *testing.T) {
+	t.Parallel()
+	fs := &flakyStatFS{memFS: newMemFS(), failFirst: true}
+	fs.files["doc.txt"] = []byte("v1")
+	h := NewHandler(fs)
+	rec := putWith(h, "/doc.txt", "v2-should-not-land", "If-None-Match", "*")
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("Stat 探测失败时条件写应 fail-closed 412, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := string(fs.files["doc.txt"]); got != "v1" {
+		t.Fatalf("412 不得覆盖既有内容, got %q", got)
+	}
+}
+
+// TestConditionalPut_IfMatchRejectsWeakETag RFC 7232 §3.1：If-Match 必须使用强比较，
+// 弱校验器（W/"..."）永不能匹配；旧实现 normalizeETag 剥掉 W/ ⇒ 弱 ETag 被当强 ETag 放行写。
+func TestConditionalPut_IfMatchRejectsWeakETag(t *testing.T) {
+	t.Parallel()
+	fs := newETagFS()
+	fs.files["doc.txt"] = []byte("v1")
+	fs.sums["doc.txt"] = "sum-strong"
+	h := NewHandler(fs)
+	rec := putWith(h, "/doc.txt", "v2-should-not-land", "If-Match", `W/"sum-strong"`)
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("If-Match 弱 ETag 必须 412（强比较）, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := string(fs.files["doc.txt"]); got != "v1" {
+		t.Fatalf("412 不得覆盖内容, got %q", got)
+	}
+}
+
+// TestConditionalPut_IfNoneMatchWildcardMustBeStandaloneToken `"*"` / 包含 * 的普通 ETag
+// 不能触发通配符语义：`If-None-Match: "a*b"` 只是不匹配的 ETag ⇒ 应允许写；旧实现
+// strings.Contains(inm, "*") 把它当 `*` 通配符直接 412。
+func TestConditionalPut_IfNoneMatchWildcardMustBeStandaloneToken(t *testing.T) {
+	t.Parallel()
+	fs := newETagFS()
+	fs.files["doc.txt"] = []byte("v1")
+	fs.sums["doc.txt"] = "sum-strong"
+	h := NewHandler(fs)
+	rec := putWith(h, "/doc.txt", "v2", "If-None-Match", `"a*b"`)
+	if rec.Code/100 != 2 {
+		t.Fatalf("If-None-Match 含 * 的实体标签不应按通配符处理, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := string(fs.files["doc.txt"]); got != "v2" {
+		t.Fatalf("应写入 v2, got %q", got)
 	}
 }

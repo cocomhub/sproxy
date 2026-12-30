@@ -3520,6 +3520,8 @@ WebDAV 子树挂载（RFC 4918）：把请求者 owner 的 `user` 桶暴露为 W
   不先 `RemoveAll(dst)` 删源（避免数据丢失）；缺源 404、目标父缺失 409。
 - **条件请求**（2026-12-04 补齐）：写方法（`PUT`/`DELETE`/`COPY`/`MOVE`/`PROPPATCH`/`MKCOL`）
   支持 `If-Match` / `If-None-Match` / `If-Unmodified-Since`，不满足 ⇒ **412**；`If-Match` 存在时按 RFC 7232 忽略 `If-Unmodified-Since`。
+  `If-Match` 走**强比较**（弱校验器 `W/"..."` 永不匹配）；存在性探测出错（非 NotExist）⇒ fail-closed **412**；
+  `If-None-Match` 的通配符仅在独立 token `*` 时生效（含 `*` 的普通实体标签按字面比较）。
   > 上游 `golang.org/x/net/webdav` 的 PUT **不处理**这两个头（源码 TODO）⇒ 客户端用 `PROPFIND`
   > 的 `getetag` 做乐观并发会**静默失效**（后写者覆盖前写者、双方都成功）。本面在 handler 外包一层
   > 条件校验，并让 `getetag` 与条件请求**用同一 ETag**：条目有内容校验和时用**强 ETag**
