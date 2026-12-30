@@ -145,18 +145,20 @@ func openArchiveOutput(root *storage.Root, rel string) (io.WriteCloser, bool, er
 	return f, true, nil
 }
 
-// commitArchiveOutput 把校验通过的工作文件原子提交为最终名（同目录 rename）。
+// commitArchiveOutput 把校验通过的工作文件**无覆盖原子提交**为最终名（硬链接，目标已存在
+// 直接 EEXIST；Linux/Windows 同语义，避免 pre-stat + rename 的 TOCTOU 竞态覆盖已有归档）。
 //
-// rename 前必须先关闭写句柄（Windows 上未关闭句柄会拒绝 rename）。失败 ⇒ 清 `.part`。
+// 不能先 Stat 再 Rename：并发请求都通过 Stat 后，后者的 rename 会静默覆盖前者的完整归档；
+// 而旧实现遇到「并发已完成」还把自身 part 的 checksum 当成功返回（响应 checksum 与落盘
+// 内容不符、掩盖 409 冲突）。失败 ⇒ 清自己的 `.part`（目标已存在返回 errArchiveExists）。
 func commitArchiveOutput(root *storage.Root, rel string) error {
-	if _, serr := root.Stat(rel); serr == nil {
-		// 并发已完成（另一请求抢先 rename）：视为成功，清掉自己的 .part。
+	if lerr := root.Link(rel+archivePartialSuffix, rel); lerr != nil {
 		_ = root.Remove(rel + archivePartialSuffix)
-		return nil
+		if errors.Is(lerr, os.ErrExist) {
+			return errArchiveExists
+		}
+		return fmt.Errorf("commit archive output: %w", lerr)
 	}
-	if rerr := root.AtomicRename(rel+archivePartialSuffix, rel); rerr != nil {
-		_ = root.Remove(rel + archivePartialSuffix)
-		return fmt.Errorf("commit archive output: %w", rerr)
-	}
+	_ = root.Remove(rel + archivePartialSuffix)
 	return nil
 }

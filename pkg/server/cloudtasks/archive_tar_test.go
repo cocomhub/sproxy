@@ -165,3 +165,31 @@ func TestCreateMultiFileTarGz_EntriesAndExists(t *testing.T) {
 		t.Fatal("O_EXCL 冲突后已有归档被改写")
 	}
 }
+
+// TestWriteArchiveGz_CommitConflictReturnsExists 锁定归档最终提交的 no-clobber 语义：
+// 若最终名在 openArchiveOutput 检查之后被其它写入创建（并发归档/外部写入），当前写入
+// 不得把「最终名已存在」当成功（旧实现返回 nil + 自身 part 的 checksum，但最终文件是别人
+// 的内容 ⇒ 响应 checksum 与落盘内容不符且掩盖冲突）；必须返回 errArchiveExists（映射 409），
+// 保留已有最终文件并清理自己的 .part。
+func TestWriteArchiveGz_CommitConflictReturnsExists(t *testing.T) {
+	t.Parallel()
+	root := openTestRoot(t)
+	if err := root.MkdirAll("archive", 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	rel := "archive/conflict.tar.gz"
+	_, err := writeArchiveGz(root, rel, func(tw *tar.Writer) error {
+		// 模拟并发写入在 open 检查后、commit 前抢先产生最终文件。
+		writeRootFile(t, root, rel, "other-writer-content")
+		return nil
+	})
+	if !errors.Is(err, errArchiveExists) {
+		t.Fatalf("最终名已存在时必须返回 errArchiveExists, got %v", err)
+	}
+	if got := string(readRootFile(t, root, rel)); got != "other-writer-content" {
+		t.Fatalf("不得覆盖既有最终文件, got %q", got)
+	}
+	if _, serr := root.Stat(rel + archivePartialSuffix); !os.IsNotExist(serr) {
+		t.Fatalf("冲突失败后必须清理自己的 .part: err=%v", serr)
+	}
+}
