@@ -5,6 +5,7 @@ package cloud
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -93,13 +94,25 @@ func (m *CloudDownloadManager) SelectRetryable(sel RetrySelector) []string {
 		}
 		return out
 	}
+	// 先收集全部匹配项，再按创建时间升序（ID 升序 tie-break）排序，最后套 Limit：
+	// Go map 遍历顺序随机 ⇒ 旧实现输出顺序不可复现且 Limit 随机截断任意任务。
+	matched := make([]*CloudTask, 0, len(m.tasks))
 	for _, t := range m.tasks {
-		if m.retryable(t, sel) {
-			out = append(out, t.ID)
-			if sel.Limit > 0 && len(out) >= sel.Limit {
-				break
-			}
+		if t != nil && m.retryable(t, sel) {
+			matched = append(matched, t)
 		}
+	}
+	slices.SortFunc(matched, func(a, b *CloudTask) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	if sel.Limit > 0 && len(matched) > sel.Limit {
+		matched = matched[:sel.Limit]
+	}
+	for _, t := range matched {
+		out = append(out, t.ID)
 	}
 	return out
 }

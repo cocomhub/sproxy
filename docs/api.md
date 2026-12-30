@@ -1322,7 +1322,8 @@ CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-o
 | `include_completed_damaged` | 是否把 `completed` 且完整性 `damaged` 也纳入（重下自愈） |
 
 响应：`{"success":bool,"retried":["task-id"...],"errors":{"task-id":"原因"}}`；
-`retried` 为空且 `errors` 非空 ⇒ `409`（例如任务仍在运行）。审计动作 `cloud_task_retry`。
+`retried` 为空且 `errors` 非空 ⇒ `409`（例如任务仍在运行）。匹配顺序稳定为**创建时间升序**
+（同时间按 ID 升序），`limit` 截取最早的前 N 个。审计动作 `cloud_task_retry`。
 
 ### POST /api/cloud/tasks/actions/batch
 
