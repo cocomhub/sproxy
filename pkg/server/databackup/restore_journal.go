@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -443,8 +444,25 @@ func restorePreRestore(target, preRestore string) error {
 	return nil
 }
 
+func validateRestoreJournalFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("databackup: 检查 restore journal %q 失败: %w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("databackup: restore journal 必须是普通文件（拒绝符号链接/目录）: %s", path)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("databackup: restore journal 权限过宽（要求 0600）: %s", path)
+	}
+	return nil
+}
+
 // RecoverRestoreJournal 读取 journal 并执行回滚清理（restore recover CLI 入口）。
 func RecoverRestoreJournal(journalPath string) error {
+	if err := validateRestoreJournalFile(journalPath); err != nil {
+		return err
+	}
 	j, err := readRestoreJournal(journalPath)
 	if err != nil {
 		return err

@@ -140,3 +140,19 @@ func TestMigrateRawYAML_KnownLegacyNestedKey(t *testing.T) {
 		t.Fatalf("历史嵌套键应保留: %s", out)
 	}
 }
+
+func TestMigrateRawYAML_Idempotent(t *testing.T) {
+	t.Parallel()
+	raw := []byte("# comment\nconfig_version: 1\nstorage_root: /data\n")
+	first, _, err := MigrateRawYAML(raw, MigrateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := MigrateRawYAML(first, MigrateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("二次迁移应幂等:\nfirst=%s\nsecond=%s", first, second)
+	}
+}
