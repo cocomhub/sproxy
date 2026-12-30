@@ -80,11 +80,17 @@ func (s *Service) checkIfNoneMatch(r *http.Request, tnt *storage.Tenant, rel str
 		}
 		return true, nil // 必须走原子创建路径
 	}
-	if current != "" {
-		for cand := range strings.SplitSeq(raw, ",") {
-			if NormalizeETag(strings.TrimSpace(cand)) == NormalizeETag(current) {
-				return false, errPreconditionFailed
-			}
+	if current == "" {
+		// 对象存在但无可信 ETag：无法证明「当前 ETag 不等于请求值」⇒ fail-closed 412
+		// （与 If-Match 同口径；否则未知 ETag 会被当成不匹配而并发覆盖既有对象）。
+		if exists {
+			return false, errPreconditionFailed
+		}
+		return false, nil
+	}
+	for cand := range strings.SplitSeq(raw, ",") {
+		if NormalizeETag(strings.TrimSpace(cand)) == NormalizeETag(current) {
+			return false, errPreconditionFailed
 		}
 	}
 	return false, nil
