@@ -1085,6 +1085,8 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 
 删除指定版本。
 
+- 配额：删除成功后按版本文件**删除前的物理占用**释放 version 桶 Scope 与所在卷容量池（卷自报实测足迹优先，缺失时回落 `Stat().Size()`——加密卷为密文字节，与 `SaveVersion` 提交口径一致；不得用明文逻辑长度，否则残留 C−P 幽灵占用）。
+
 ## URL 解析（resolve）
 
 ### GET /api/resolve?url=
