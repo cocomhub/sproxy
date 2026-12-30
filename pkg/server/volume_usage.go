@@ -37,6 +37,31 @@ func (h *Handlers) quotaView() *ops.QuotaView {
 	})
 }
 
+// duView 返回目录用量统计载体（`GET /api/du` 的 HTTP 面，Phase 6 归域 pkg/server/ops）。
+func (h *Handlers) duView() *ops.Du {
+	return ops.NewDu(ops.DuDeps{
+		TenantFor: h.tenantFor,
+		LocateForRead: func(owner, rel, explicitVol string) (volume.Resolution, bool) {
+			return h.locateForRead(owner, rel, explicitVol)
+		},
+		DefaultVolumeAllows: h.defaultVolumeAllows,
+		ExternalVolumeByName: func(owner, name string) (volume.Volume, bool) {
+			if h.volSet == nil {
+				return volume.Volume{}, false
+			}
+			return h.volSet.ByNameFor(owner, name)
+		},
+		HasLocalRoot: func(owner, name string) bool {
+			if h.volSet == nil {
+				return false
+			}
+			return h.volSet.HasLocalRootFor(owner, name)
+		},
+		ExternalFS: h.externalFSFor,
+		Logger:     h.logger,
+	})
+}
+
 // volumeUsage 返回卷当前已用字节（**唯一实现**，供列表/指标等消费）。
 //
 // 优先级：① **配额层**（`QuotaVolume.VolumeUsed`，其 counter 即卷容量池 ⇒ 与 ② 同值 ✓）；

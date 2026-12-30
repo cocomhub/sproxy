@@ -21,3 +21,10 @@ func (qv *QuotaView) Routes() []router.Route[http.HandlerFunc] {
 		{Method: "GET", Path: "/quota", Server: router.ClassReader, Local: router.ClassTunnel, H: qv.HandleQuota},
 	}
 }
+
+// Routes 返回目录用量统计端点（`GET /api/du`）。
+func (d *Du) Routes() []router.Route[http.HandlerFunc] {
+	return []router.Route[http.HandlerFunc]{
+		{Method: "GET", Path: "/du", Server: router.ClassReader, Local: router.ClassTunnel, H: d.HandleDu},
+	}
+}

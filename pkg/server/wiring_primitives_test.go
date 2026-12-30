@@ -313,8 +313,16 @@ func TestDuExternalVolume_WalksExternalTree(t *testing.T) {
 		t.Fatalf("AddExternalVolume: %v", err)
 	}
 
-	rec := httptest.NewRecorder()
-	h.duExternalVolume(rec, httptest.NewRequest(http.MethodGet, "/api/du?volume=ext", nil), "alice", v, "dir")
+	// Phase 6：du 的 HTTP 面已归域 pkg/server/ops，经公开端点驱动（更强：同时覆盖卷分支判定）。
+	duGet := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req = req.WithContext(authn.WithActor(req.Context(), "alice"))
+		rec := httptest.NewRecorder()
+		h.duView().HandleDu(rec, req)
+		return rec
+	}
+
+	rec := duGet("/api/du?volume=ext&path=dir")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("du 应 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -332,24 +340,18 @@ func TestDuExternalVolume_WalksExternalTree(t *testing.T) {
 		t.Fatalf("du 统计=(%d,%d) want (2,8)", resp.Data.Files, resp.Data.Size)
 	}
 
-	rec = httptest.NewRecorder()
-	h.duExternalVolume(rec, httptest.NewRequest(http.MethodGet, "/api/du", nil), "alice", v, "../escape")
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("非法路径应 400, got %d", rec.Code)
+	if got := duGet("/api/du?volume=ext&path=../escape").Code; got != http.StatusBadRequest {
+		t.Fatalf("非法路径应 400, got %d", got)
 	}
 
 	fs.listErr["alice/user/dir"] = errTestInjected
-	rec = httptest.NewRecorder()
-	h.duExternalVolume(rec, httptest.NewRequest(http.MethodGet, "/api/du", nil), "alice", v, "dir")
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("遍历失败应 500, got %d", rec.Code)
+	if got := duGet("/api/du?volume=ext&path=dir").Code; got != http.StatusInternalServerError {
+		t.Fatalf("遍历失败应 500, got %d", got)
 	}
 
 	// 未装配卷（未知卷）⇒ 404。
-	rec = httptest.NewRecorder()
-	h.duExternalVolume(rec, httptest.NewRequest(http.MethodGet, "/api/du", nil), "alice", volume.Volume{Name: "nope"}, "")
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("未知卷应 404, got %d", rec.Code)
+	if got := duGet("/api/du?volume=nope").Code; got != http.StatusNotFound {
+		t.Fatalf("未知卷应 404, got %d", got)
 	}
 }
 

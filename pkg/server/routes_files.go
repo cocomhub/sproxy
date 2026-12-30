@@ -56,7 +56,6 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/download", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).download},
 		{Method: "HEAD", Path: "/api/files/stat", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).stat},
 		{Method: "GET", Path: "/api/files/locate", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).locateByChecksum},
-		{Method: "GET", Path: "/api/du", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).duHandler},
 		{Method: "POST", Path: "/upload/init", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadInit},
 		{Method: "POST", Path: "/upload/chunk", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadChunk},
 		{Method: "GET", Path: "/upload/status", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadStatus},
