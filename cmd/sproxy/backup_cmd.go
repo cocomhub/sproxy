@@ -284,10 +284,30 @@ func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, c
 	if err := tmp.Close(); err != nil {
 		return "", "", err
 	}
-	if err := os.Rename(tmpName, output); err != nil {
-		return "", "", fmt.Errorf("提交归档失败: %w", err)
+	if err := commitBackupArchive(tmpName, output); err != nil {
+		return "", "", err
 	}
 	return output, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// commitBackupArchive 以不覆盖已存在目标的方式提交归档：优先硬链接原子占位（目标存在必失败），
+// 不支持硬链接的文件系统在确认目标不存在后回落 rename。
+func commitBackupArchive(tmpName, output string) error {
+	if lerr := os.Link(tmpName, output); lerr == nil {
+		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
+			return fmt.Errorf("提交归档后清理临时文件失败: %w", rerr)
+		}
+		return nil
+	}
+	if _, serr := os.Lstat(output); serr == nil {
+		return fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", output)
+	} else if !os.IsNotExist(serr) {
+		return fmt.Errorf("检查输出路径 %q: %w", output, serr)
+	}
+	if rerr := os.Rename(tmpName, output); rerr != nil {
+		return fmt.Errorf("提交归档失败: %w", rerr)
+	}
+	return nil
 }
 
 func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
