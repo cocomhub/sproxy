@@ -32,15 +32,9 @@ type (
 )
 
 const (
-	// AI action 审计族。
-	ActionAIEmbed     = ai.ActionAIEmbed
-	ActionAISummarize = ai.ActionAISummarize
-	ActionAITag       = ai.ActionAITag
-	maxSummaryRunes   = ai.MaxSummaryRunes
+	// AI action 审计族（HTTP 面已归域：summarize/tag 的动作常量在 pkg/server/ai 内部使用）。
+	ActionAIEmbed = ai.ActionAIEmbed
 )
-
-// ErrNotTextFile 是抽样为空（非文本）的错误。
-var ErrNotTextFile = ai.ErrNotTextFile
 
 // ErrQuotaExceeded 是 AI 配额超限错误。
 var ErrQuotaExceeded = ai.ErrQuotaExceeded
@@ -82,9 +76,3 @@ func NewAIEventConsumer(bus *eventbus.EventBus, enqueue func(owner, rel, op stri
 type aiEventSource struct{ bus *eventbus.EventBus }
 
 func (s aiEventSource) DrainFileEvents() []ai.FileEvent { return s.bus.DrainFileEvents() }
-
-// 内部辅助转发（handler 复用，避免与 ai 包漂移）。
-func insightPrompts(filename, sample string) (string, string) {
-	return ai.InsightPrompts(filename, sample)
-}
-func normalizeTags(raw string) []string { return ai.NormalizeTags(raw) }

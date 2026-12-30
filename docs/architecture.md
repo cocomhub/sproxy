@@ -1912,6 +1912,7 @@ handler 文件 + 该域测试在域包内。
 | **P6-2（部分）** verify 巡检 + 文件 meta 读写 | ✅ 已落地 | `verify.HandleVerify`（`Deps.Alert` 窄回调取代 `alertEngine` 直连）、`filesmeta.HandleUpdateMeta/HandleGetMeta`（`Deps.Files` 窄接口 `MetaService`，测试替身改构造注入）；根侧删 `verify_handler.go`/`files_meta_handler.go` 与 `metaSvcForTest` 缝；R78 **122→120 文件 / 20,398→20,162 行 / 441→437 handler** |
 | **P6-2（补）** checksum 台账重建 | ✅ 已落地 | `HandleChecksumRebuild` 迁入 `fileops`（`Deps.Audit` 窄回调 + 域内 `isAdmin` 判定，与装配根 `requireRole` 同口径）；R78 **120→119 文件 / 20,162→20,105 行 / 437→436 handler** |
 | **P6-3（起）** 通用 URL 解析 | ✅ 已落地 | `/api/resolve` 迁入 `externalsource`（`Deps.URLResolver` 窄接口）；R78 **119→118 文件 / 20,105→20,076 行 / 436→435 handler** |
+| **P6-3（AI 域）** 5 个 AI 端点 | ✅ 已落地 | `pkg/server/ai/handlers.go`（`HTTPDeps{Insight,Privacy,Sample,Audit,Logger}`，`Endpoints()` 直接供 `Routes`）；根删 `ai_insight_handler.go`/`ai_privacy.go`/`ai_quota.go`，`aiSample` 留装配（卷解析是装配态）；`ai_alias.go` 删 6 项转发（R51 基线 206→194）；R78 **118→117 文件 / 20,076→19,832 行 / 435→431 handler** |
 | P6-3（其余）..P6-6 | 待实施 | 见上表；注：`meta_remote.go`/`source_volume.go`/`sync_handler.go` 经核实是**装配 adapter**（无 HTTP handler），不在归域范围 |
 
 详见 `docs/designs/2026-12-14-assembly-slimming-phase6.md`。

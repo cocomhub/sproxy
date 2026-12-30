@@ -19,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/llmgate"
+	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
@@ -97,7 +99,7 @@ func TestAIInsightHandler_SummarizeAndTagPaths(t *testing.T) {
 
 	// ① 未启用：tag 端点同样 400（与 summarize 一致的零回归语义）。
 	rec := httptest.NewRecorder()
-	h.handleAITag(rec, httptest.NewRequest(http.MethodPost, "/api/ai/tag?filename=x.txt", nil), "anonymous", NewAIInsightWithGate(nil))
+	aiHandlersFor(h, NewAIInsightWithGate(nil)).HandleTag(rec, aiReq(http.MethodPost, "/api/ai/tag?filename=x.txt", "anonymous"))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("tag 未启用应 400, got %d", rec.Code)
 	}
@@ -113,7 +115,7 @@ func TestAIInsightHandler_SummarizeAndTagPaths(t *testing.T) {
 		{"不存在", "/api/ai/tag?filename=user/none.txt", http.StatusNotFound},
 	} {
 		innerRec := httptest.NewRecorder()
-		h.handleAITag(innerRec, httptest.NewRequest(http.MethodPost, tc.target, nil), "anonymous", ai)
+		aiHandlersFor(h, ai).HandleTag(innerRec, aiReq(http.MethodPost, tc.target, "anonymous"))
 		if innerRec.Code != tc.want {
 			t.Fatalf("tag %s 应 %d, got %d", tc.name, tc.want, innerRec.Code)
 		}
@@ -121,7 +123,7 @@ func TestAIInsightHandler_SummarizeAndTagPaths(t *testing.T) {
 
 	// ③ tag 成功 + 二次调用命中缓存（不再调网关）。
 	rec = httptest.NewRecorder()
-	h.handleAITag(rec, httptest.NewRequest(http.MethodPost, "/api/ai/tag?filename=user/text.txt", nil), "anonymous", ai)
+	aiHandlersFor(h, ai).HandleTag(rec, aiReq(http.MethodPost, "/api/ai/tag?filename=user/text.txt", "anonymous"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("tag 成功应 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -137,7 +139,7 @@ func TestAIInsightHandler_SummarizeAndTagPaths(t *testing.T) {
 	firstCalls := calls.Load()
 
 	rec = httptest.NewRecorder()
-	h.handleAITag(rec, httptest.NewRequest(http.MethodPost, "/api/ai/tag?filename=user/text.txt", nil), "anonymous", ai)
+	aiHandlersFor(h, ai).HandleTag(rec, aiReq(http.MethodPost, "/api/ai/tag?filename=user/text.txt", "anonymous"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("缓存命中应 200, got %d", rec.Code)
 	}
@@ -150,7 +152,7 @@ func TestAIInsightHandler_SummarizeAndTagPaths(t *testing.T) {
 
 	// ④ summarize 成功（含 volume 提示分支：不存在的卷 ⇒ 404，不泄存在性）。
 	rec = httptest.NewRecorder()
-	h.handleAISummarize(rec, httptest.NewRequest(http.MethodPost, "/api/ai/summarize?filename=user/text.txt", nil), "anonymous", ai)
+	aiHandlersFor(h, ai).HandleSummarize(rec, aiReq(http.MethodPost, "/api/ai/summarize?filename=user/text.txt", "anonymous"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("summarize 成功应 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -162,7 +164,7 @@ func TestAIInsightHandler_SummarizeAndTagPaths(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.handleAISummarize(rec, httptest.NewRequest(http.MethodPost, "/api/ai/summarize?filename=user/text.txt&volume=nope", nil), "anonymous", ai)
+	aiHandlersFor(h, ai).HandleSummarize(rec, aiReq(http.MethodPost, "/api/ai/summarize?filename=user/text.txt&volume=nope", "anonymous"))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("未知卷应 404, got %d", rec.Code)
 	}
@@ -184,7 +186,7 @@ func TestAIInsightHandler_QuotaAndGatewayFailure(t *testing.T) {
 		Enabled: true, BaseURL: failSrv.URL, APIKeyRef: "SPROXY_TEST_AI_KEY_FAIL", Timeout: 5 * time.Second,
 	}, testutil.MkdirTemp(t, "ai-fail-cache-"), testLogger())
 	rec := httptest.NewRecorder()
-	h.handleAISummarize(rec, httptest.NewRequest(http.MethodPost, "/api/ai/summarize?filename=user/text.txt", nil), "anonymous", failing)
+	aiHandlersFor(h, failing).HandleSummarize(rec, aiReq(http.MethodPost, "/api/ai/summarize?filename=user/text.txt", "anonymous"))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("网关失败应 502, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -192,13 +194,13 @@ func TestAIInsightHandler_QuotaAndGatewayFailure(t *testing.T) {
 	// 配额：每日 1 次 ⇒ 第 2 个（未缓存的）文件 429，且不再调网关。
 	ai.SetQuota(NewAIQuota(config.AIQuotaConfig{Enabled: true, Default: config.AILimit{DailyCalls: 1}}, testLogger()))
 	rec = httptest.NewRecorder()
-	h.handleAITag(rec, httptest.NewRequest(http.MethodPost, "/api/ai/tag?filename=user/text.txt", nil), "anonymous", ai)
+	aiHandlersFor(h, ai).HandleTag(rec, aiReq(http.MethodPost, "/api/ai/tag?filename=user/text.txt", "anonymous"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("首次调用应 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
 	before := calls.Load()
 	rec = httptest.NewRecorder()
-	h.handleAITag(rec, httptest.NewRequest(http.MethodPost, "/api/ai/tag?filename=user/second.txt", nil), "anonymous", ai)
+	aiHandlersFor(h, ai).HandleTag(rec, aiReq(http.MethodPost, "/api/ai/tag?filename=user/second.txt", "anonymous"))
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("配额超限应 429, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -221,4 +223,16 @@ func TestAIInsightAdvise_DisabledFailsClosed(t *testing.T) {
 	if _, err := disabled.Advise(t.Context(), "s", "u"); err == nil {
 		t.Fatal("未启用时必须返回错误（fail-closed）")
 	}
+}
+
+// aiHandlersFor 构造带指定洞察实例的 AI HTTP 面（Phase 6：HTTP 面已归域 pkg/server/ai）。
+func aiHandlersFor(h *Handlers, ins *AIInsight) *ai.HTTPHandlers {
+	h.aiInsight = ins
+	return h.aiHTTP()
+}
+
+// aiReq 构造带 actor 的请求（handler 从 ctx 派生 owner，与生产 ownerFromRequest 同源）。
+func aiReq(method, target, owner string) *http.Request {
+	req := httptest.NewRequest(method, target, nil)
+	return req.WithContext(authn.WithActor(req.Context(), owner))
 }
