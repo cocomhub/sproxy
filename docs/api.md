@@ -2298,8 +2298,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   （密文前缀在请求期实时判定，运行期新建 secretdata 立即生效）⇒ 有该分区；但未
   `persist_private` 且无密文前缀命中时策略对明文路径恒 `nocache`，分区里的 `enabled: true`
   只表示「开关打开」，不表示当前有内容会被缓存。
-- 持久化键 `cache/<卷名>`（与 `volume_policy/` 分离）；首次读写时**惰性绑定本地兜底 StateStore**
-  （默认单机部署即可持久化），只有缓存装配本身不存在时才无该分区。CAS 冲突 `409`。
+- 持久化键 `cache/<卷名>`（用户卷命名空间为 `cache/<owner>/<卷名>`，与 `volume_policy/` 分离）；首次读写时**惰性绑定本地兜底 StateStore**
+  （默认单机部署即可持久化），只有缓存装配本身不存在时才无该分区。CAS 冲突 `409`。无认证（actor 空）按 `anonymous` 解析卷，GET/PUT 键一致。
 - `cache` 分区与装饰器的**存在性判据一致**（含私密卷）：`GET` 列出 ⇔ 装饰器存在 ⇔ 该池
   可用于本卷。私有上下文下策略仍可能对明文路径 nocache（见上条），`enabled` 只表示开关。
 - 运营指标与池级视图见下节 `/api/cache` 与 [config.md](./config.md)「远程卷本地缓存池」。

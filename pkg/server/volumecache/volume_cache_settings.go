@@ -579,10 +579,10 @@ func (s *Service) CacheVolumeSettingsSection(ctx context.Context, name string) (
 	if s == nil {
 		return registry.VolumeSettings{}, false, nil
 	}
-	owner := ""
-	if actor := authn.ActorFrom(ctx); actor != "" {
-		owner = storage.NormalizeOwner(actor)
-	}
+	// 与 HandleCacheSettingsPut 的 owner 归一同口径（空 actor → anonymous）：
+	// 否则无认证部署访问 anonymous 命名空间的用户卷时 GET/DELETE 用显示名键、
+	// PUT 用 owner 实例键（cache/<name> vs cache/anonymous/<name>），运行期覆盖读不到。
+	owner := storage.NormalizeOwner(authn.ActorFrom(ctx))
 	key := s.resolveKeyFor(owner, name)
 	if _, ok := s.CacheBaseline(key); !ok {
 		return registry.VolumeSettings{}, false, nil
