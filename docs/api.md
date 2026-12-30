@@ -3658,7 +3658,9 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   - 成功 → 按 `PartNumber` 升序拼接为目标对象，响应 XML 含 `<Key>` 与**复合 ETag**
     （`hex(md5(concat(md5(p1), …)))-N`，S3 分块标准形态）；
   - **失败不变量**：任何 `400`/`500` 返回前清理「半截目标对象 + 其旧 sidecar」（不残留部分内容），
-    **parts 保留**（可重试 complete）；成功删除的 part 逐个释放其记账。
+    **parts 保留**（可重试 complete；包括目标原子替换失败时也不得先删 part，否则故障排除后无法重试）；
+    **仅当目标替换成功后**才删除各 part、其 ETag sidecar 与会话 meta，并逐个释放 part 记账；
+    个别 part 删除失败时保留会话 meta 待 24h 孤儿清扫回收（不丢记账）。
 - **abort**：删 parts + 会话 meta（删除成功的 part 逐个释放记账）；孤儿会话超 24h TTL 由清扫任务回收。
 - **配额是「转移」不是「再预留」**：这批字节在 **part 上传时**已预留+提交（上传期即强制额度），
   complete 只把账从 parts 转到目标对象——覆盖写按 `prev → 落盘真值` 差分（`Adjust`），新文件按

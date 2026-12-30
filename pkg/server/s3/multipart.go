@@ -215,20 +215,29 @@ func (s *Service) storeS3Part(w http.ResponseWriter, tnt *storage.Tenant, owner,
 // s3CompleteMultipart 完成分块上传（POST ?uploadId，body CompleteMultipartUpload）。
 //
 // 加固数据流（设计文档 2026-09-24-s3-complete-etag.md §数据流 + 配额片）：
+//
 //  1. body 有界读取（MaxBytesReader）→ 超限 413 / 读失败 400；
+//
 //  2. 验签 s3AuthOwner → 401/403；
+//
 //  3. s3TenantFor → 卷不可用 400；uploadId 空 → 400；
+//
 //  4. xml.Unmarshal 失败 → 400；Parts 空 → 400；
+//
 //  5. ValidateCompleteParts（范围+重复，排序前）→ 400；
+//
 //  6. ReadMultipartMeta：meta 缺失或内容 != 当前 key → 409（会话归属校验）；
+//
 //  7. sort 升序；UserRel/MkdirAll；
-//  7. sort 升序；UserRel/MkdirAll；
+//
 //  8. s3PartTotalSize（Stat 合计）+ 目标 prev 预读（覆盖写差分）→ 结算句柄（**不再预留**：
 //     在途 part 上传时已入账，见 s3_part_ledger.go）；
-//  9. 逐 part 单遍拷贝+哈希（io.MultiWriter(f, md5.New())）→ ETag 比对 400 / IO 错误 500 /
-//     part 缺失 400；任一失败关目标 + best-effort Remove(rel)；删除成功的 part 逐个释放记账；
 //
-// 10. 成功：Close f、Remove(meta)、目标按 prev→total 差分计入（净账 = 目标大小）。
+//  9. 逐 part 单遍拷贝+哈希（io.MultiWriter(f, md5.New())）→ ETag 比对 400 / IO 错误 500 /
+//     part 缺失 400；任一失败关目标 + best-effort 清理临时文件，parts 不删除；
+//
+//  10. 成功：Close f、AtomicRename 目标、再删除 parts/ETag sidecar/会话 meta 并逐个释放
+//     记账，目标按 prev→total 差分计入（净账 = 目标大小）。
 //
 // 清理不变量：任何 400/500 返回前，若目标已 OpenFile，必须 Close + best-effort Remove(rel)；
 // part 文件只在成功拷贝后移除（失败保留，允许重试 complete）——保留的 parts 仍占盘，
@@ -428,7 +437,8 @@ func (s *Service) validateCompletePartETags(plan *s3CompletePlan) (int, error) {
 
 // s3CompleteWriteParts 把各 part 顺序拼接到**临时文件**（逐 part 单遍拷贝+哈希+ETag 校验）；
 // 任一失败已回包并清理临时文件（**既有目标对象保持原样**，S3 语义：失败的 complete 不得
-// 破坏替换前的对象），返回 ok=false。
+// 破坏替换前的对象），返回 ok=false。此处**不删除任何 part**（删除与释放记账统一延后到
+// 目标原子替换成功之后，保证失败可重试）。
 func (s *Service) s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) (string, []byte, bool) {
 	tempRel := s3CompleteTempRel(plan.uploadID)
 	removeTemp := func() { _ = plan.root.Remove(tempRel) }
@@ -468,8 +478,6 @@ func (s *Service) s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePl
 			return "", nil, false
 		}
 		partMd5s = append(partMd5s, hasher.Sum(nil)...)
-		// 删除即释放该 part 的记账（净账 = 目标文件；未删除的 part 保留记账，允许重试）。
-		plan.led.removePartReleasing(plan.root, partRel)
 	}
 	if f.Close() != nil {
 		removeTemp()
@@ -477,6 +485,25 @@ func (s *Service) s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePl
 		return "", nil, false
 	}
 	return tempRel, partMd5s, true
+}
+
+// finalizeCompletedParts 在目标已成功替换后删除各 part、释放记账并清理 ETag sidecar。
+// 返回是否全部 part 都删除成功；有残留时调用方保留会话 meta 让孤儿清扫后续回收。
+func (s *Service) finalizeCompletedParts(plan *s3CompletePlan) bool {
+	allRemoved := true
+	for _, p := range plan.parts {
+		numStr := strconv.Itoa(p.PartNumber)
+		partRel := storage.ChunkPrefix + MultipartPartPrefix + plan.uploadID + storage.PartSuffix + numStr
+		if !plan.led.removePartReleasing(plan.root, partRel) {
+			allRemoved = false
+			s.d.Logger.Warn("s3: 清理已完成会话 part 失败（保留 meta 待清扫）", "session", plan.uploadID, "part", p.PartNumber)
+			continue
+		}
+		if err := plan.root.Remove(MultipartPartETagRel(plan.uploadID, numStr)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.d.Logger.Warn("s3: 清理 part ETag sidecar 失败", "session", plan.uploadID, "part", p.PartNumber, "error", err)
+		}
+	}
+	return allRemoved
 }
 
 func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, key string) {
@@ -513,10 +540,18 @@ func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, ke
 		http.Error(w, "s3: 目标替换失败", http.StatusInternalServerError)
 		return
 	}
-	// 11. 目标计入（parts → 目标，净账 = 目标大小；口径折算在 commitTarget 内，见其注释）。
+	// 11. 只有目标已成功替换后才删 parts/释放记账/清 ETag sidecar（失败保留 parts 可重试）。
+	allPartsRemoved := s.finalizeCompletedParts(plan)
+	// 12. 目标计入（parts → 目标，净账 = 目标大小；口径折算在 commitTarget 内，见其注释）。
 	settle.CommitTarget(plan.root, plan.rel, total)
-
-	_ = plan.root.Remove(storage.ChunkPrefix + MultipartPartPrefix + plan.uploadID + ".meta")
+	metaRel := storage.ChunkPrefix + MultipartPartPrefix + plan.uploadID + ".meta"
+	if allPartsRemoved {
+		if err := plan.root.Remove(metaRel); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.d.Logger.Warn("s3: 删除已完成会话 meta 失败", "session", plan.uploadID, "error", err)
+		}
+	} else {
+		s.d.Logger.Warn("s3: 已完成会话仍有残留 part，保留 meta 待孤儿清扫", "session", plan.uploadID)
+	}
 	// 复合 ETag **必须先算**：它是本响应与后续 HEAD 的共同事实，要随 sidecar 一起落盘。
 	comp := md5.Sum(partMd5s) //nolint:gosec // G401: S3 复合 ETag 协议要求 MD5（非安全用途）
 	compositeETag := hex.EncodeToString(comp[:]) + "-" + strconv.Itoa(len(plan.parts))
