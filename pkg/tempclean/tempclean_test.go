@@ -130,3 +130,70 @@ func TestResidualBytes(t *testing.T) {
 		t.Fatalf("ResidualBytes 不应删除任何内容: %v", err)
 	}
 }
+
+// TestCleanupStale_ModernPrefixesAndFreedBytes 锁定两类临时残留治理缺口：
+//  1. 新代码在系统临时目录创建的 sproxy/baidupcs 前缀（DAV PUT spool、volumeexport spool、
+//     同步 spool、ffprobe、remote write、baidupcs 下载、sclient preview）此前不在
+//     legacyPrefixes ⇒ 进程崩溃/强杀后的孤儿永不清（违背「临时文件必须落 tempclean 覆盖」）；
+//  2. cleanupSingleAged 在 RemoveAll **之后** 才 dirSize ⇒ legacy/散落前缀 FreedBytes 恒 0，
+//     配额对账/日志统计失真。
+func TestCleanupStale_ModernPrefixesAndFreedBytes(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("TMPDIR", base)
+	t.Setenv("TMP", base)
+	t.Setenv("TEMP", base)
+
+	payload := make([]byte, 1024)
+	stale := time.Now().Add(-DefaultMaxAge - time.Hour)
+	// 覆盖各类新前缀（文件或目录形态都按自身 mtime 判定）。
+	names := []string{
+		"sproxy-dav-put-123",
+		"sproxy-ffprobe-456.json",
+		"sproxy-remote-write-789",
+		"sproxy-import-abc",
+		"sproxy-sync-spool-def",
+		"sproxy-preview-ghi",
+		"baidupcs-dl-jkl",
+		"baidupcs-mno",
+	}
+	for _, name := range names {
+		p := filepath.Join(base, name)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "part"), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []string{filepath.Join(p, "part"), p} {
+			if err := os.Chtimes(x, stale, stale); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// 历史 legacy 目录也验证 FreedBytes（修复前统计为 0）。
+	legacy := filepath.Join(base, "multipart-old")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "part"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []string{filepath.Join(legacy, "part"), legacy} {
+		if err := os.Chtimes(x, stale, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rep := CleanupStale(DefaultMaxAge)
+	for _, name := range append(names, "multipart-old") {
+		if _, err := os.Stat(filepath.Join(base, name)); !os.IsNotExist(err) {
+			t.Fatalf("超龄临时项应被清理: %s (err=%v)", name, err)
+		}
+	}
+	if rep.Removed != len(names)+1 {
+		t.Fatalf("removed=%d want=%d", rep.Removed, len(names)+1)
+	}
+	if rep.FreedBytes < int64(len(payload)*(len(names)+1)) {
+		t.Fatalf("FreedBytes=%d want >= %d（legacy 删除前必须统计大小）", rep.FreedBytes, len(payload)*(len(names)+1))
+	}
+}

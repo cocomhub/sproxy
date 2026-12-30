@@ -37,6 +37,16 @@ var legacyPrefixes = []string{
 	"sproxy-sig-body-",   // 旧实现：<Temp>/sproxy-sig-body-<rand>
 	"sproxy-e2ee-",       // 旧实现：上传 E2EE 临时文件 <Temp>/sproxy-e2ee-<rand>.enc（现落 sproxy-client/e2ee）
 	"multipart-",         // Go 标准库 multipart 落盘（RemoveAll 缺失的历史残留）
+	// 以下为仍在系统临时目录创建的工作文件（正常经 defer 清理，崩溃/强杀后留孤儿；
+	// 统一纳入超龄清理，避免变成永久残留）。
+	"sproxy-dav-put-",      // webdavcore 大对象 PUT spool
+	"sproxy-ffprobe-",      // media/ffprobe 输出 JSON
+	"sproxy-remote-write-", // pkg/remote 原子写临时文件
+	"sproxy-import-",       // volumeexport 导入 spool 目录
+	"sproxy-sync-spool-",   // httptransport 同步 spool
+	"sproxy-preview-",      // sclient 预览临时目录
+	"baidupcs-dl-",         // baidupcs 下载临时目录
+	"baidupcs-",            // baidupcs 上传/其他临时目录（含上述 dl）
 }
 
 // DefaultMaxAge 是孤儿判定阈值。活跃进程会持续刷新 mtime（写临时文件），
@@ -112,9 +122,10 @@ func cleanupSingleAged(path string, cutoff time.Time) Report {
 	if err != nil || !fi.ModTime().Before(cutoff) {
 		return rep
 	}
+	freed := dirSize(path) // 必须在 RemoveAll **之前**统计（删后再算恒 0）
 	if os.RemoveAll(path) == nil {
 		rep.Removed++
-		rep.FreedBytes += dirSize(path)
+		rep.FreedBytes += freed
 	}
 	return rep
 }
