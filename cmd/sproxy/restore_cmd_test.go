@@ -194,3 +194,55 @@ func TestRestoreCLI_ChecksAllPhysicalTargetsForRunningService(t *testing.T) {
 		t.Fatalf("任意物理目标被占用都应拒绝，got %v", err)
 	}
 }
+
+func TestRestoreApply_PinnedDigestRejectsArchiveAndSidecarSwap(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	archive := filepath.Join(base, "first.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create first: %v", err)
+	}
+	target := filepath.Join(base, "target")
+	cfgOut := filepath.Join(base, "restored.yaml")
+	journal := filepath.Join(base, "journal.json")
+	opts := restoreApplyOptions{
+		Archive: archive, TargetMap: []string{"storage=" + target},
+		ConfigOut: cfgOut, Journal: journal, Offline: true,
+	}
+	plan, pinnedSHA, err := prepareRestoreApply(opts)
+	if err != nil {
+		t.Fatalf("prepareRestoreApply: %v", err)
+	}
+	// 替换归档内容并同时替换 sidecar（模拟规划后归档与伴随 sidecar 一起被更换）。
+	if werr := os.WriteFile(filepath.Join(root, "alice", "user", "a.txt"), []byte("swapped-content"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	second := filepath.Join(base, "second.tar.gz")
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: second, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create second: %v", err)
+	}
+	for _, pair := range [][2]string{{second, archive}, {second + ".sha256", archive + ".sha256"}} {
+		if rerr := os.Remove(pair[1]); rerr != nil && !os.IsNotExist(rerr) {
+			t.Fatal(rerr)
+		}
+		if rerr := os.Rename(pair[0], pair[1]); rerr != nil {
+			t.Fatal(rerr)
+		}
+	}
+	if aerr := applyPreparedRestore(context.Background(), opts, plan, pinnedSHA, &out); aerr == nil ||
+		!strings.Contains(aerr.Error(), "归档 sha256 不匹配") {
+		t.Fatalf("规划后同时替换归档与 sidecar 应按 pinned digest 拒绝, got %v", aerr)
+	}
+	if _, serr := os.Stat(target); !os.IsNotExist(serr) {
+		t.Fatalf("摘要不匹配不得触碰目标: %v", serr)
+	}
+	if _, serr := os.Stat(journal); !os.IsNotExist(serr) {
+		t.Fatalf("摘要不匹配不应遗留 journal: %v", serr)
+	}
+}

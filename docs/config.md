@@ -883,7 +883,7 @@ sproxy restore recover --journal /tmp/restore.json
 ```
 
 - 恢复输出安全：归档、`--config-out`、`--journal` 不得位于任何恢复目标 root 内（避免 staging 提前创建目标父目录或切换时移走归档/journal）；配置输出与 journal 不得同路径。
-- 归档摘要一致性：`backup verify` / `restore plan` / `restore apply` 均在打开归档的同一次读取流中同时完成内容校验与磁盘字节 sha256 核对（期望值来自 `--sha256` / `.sha256` sidecar；无 sidecar 需 `--allow-no-sha256`）；`restore apply` 在写入目标前再次以同流核对，关闭 plan 校验后归档被替换的 TOCTOU。
+- 归档摘要一致性：`backup verify` / `restore plan` / `restore apply` 均在打开归档的同一次读取流中同时完成内容校验与磁盘字节 sha256 核对（期望值来自 `--sha256` / `.sha256` sidecar；无 sidecar 需 `--allow-no-sha256`）；`restore apply` 复用计划阶段解析并固定的期望摘要，在写入目标前再次同流核对（不重新读取 sidecar），即使归档与 sidecar 被同时替换也会拒绝。
 - 并发互斥：`restore apply` / `restore recover` 会为目标 root、配置输出与 journal 获取进程级排他锁（临时目录下 `sproxy-restore-locks/`）；同一路径已有恢复/回滚进行中时 fail-closed 拒绝，避免两个恢复进程互相 rename/回滚破坏目标。
 - 失败回滚会清理本次为 staging/配置输出新建的空父目录（记录于 journal `created_dirs`，仅逆序删除仍为空者）；journal 恢复时校验 `created_dirs` 必须是目标父目录祖先，拒绝外部目录。
 - `logging.file` 与外部卷 `extra.local_root` 若位于被映射 root 外：恢复时 `logging.file` 重定位到 `<config-out 同目录>/logs/<原文件名>`（若该路径落在恢复目标 root 内则改用 `logs-1`、`logs-2`…），`extra.local_root` 移除（回落后端默认临时目录），并在恢复报告 `warnings` 中显式列出；相对路径保持不变。
