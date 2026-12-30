@@ -3056,6 +3056,8 @@ per-owner 默认 secrets 卷的管理面（存储：`<storage_root>/<owner>/meta
 - `mode`：`random`（缺省；服务端 `crypto/rand` 生成 32B→hex）| `import` / `passphrase`
   （客户端传 `value`，服务端校验 64 位 hex 后落盘）
 - `origin`：来源标注（信息性，不影响落盘内容）
+- 请求体严格解析：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator
+  哈希校验失败 ⇒ `400`，不创建/覆盖 secret
 - 响应：`{"name": "main-key", "value": "…", "origin": "random", "message": "ok"}`
   （`value` **仅 random 模式返回**，供创建后立即备份；import/passphrase 不回显）
 - 错误：`400` 请求体解析失败 / 未知 mode / 非法名或非法 value；`500` 落盘失败

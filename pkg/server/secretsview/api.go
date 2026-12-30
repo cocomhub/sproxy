@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/secrets"
@@ -166,9 +167,21 @@ func (s *Service) HandleCreateSecret(w http.ResponseWriter, r *http.Request) {
 	if mgr == nil {
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req CreateSecretRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（创建/覆盖密钥入口）
+	if err := dec.Decode(&req); err != nil {
 		http.Error(w, "请求体解析失败", http.StatusBadRequest)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "请求体含多余内容", http.StatusBadRequest)
+		return
+	}
+	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		http.Error(w, "请求体校验失败", http.StatusBadRequest)
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
