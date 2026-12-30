@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 )
@@ -164,5 +166,19 @@ func TestTreeJSON_UsesFileInfoShape(t *testing.T) {
 		if !strings.Contains(string(b), k) {
 			t.Fatalf("JSON 缺字段 %s：%s", k, b)
 		}
+	}
+}
+
+// TestTreeCmd_RejectsNegativeDepth 锁定 tree --depth 负数必须报错：
+// 旧实现 renderTreeEntry/buildTree 对 depth<0 走「depth != 1 / depth>1=false ⇒ next=0」分支
+// ⇒ 负数被静默当 0（不限深度），显式参数被忽略。
+func TestTreeCmd_RejectsNegativeDepth(t *testing.T) {
+	t.Parallel()
+	factory := clientfactory.NewMock(client.NewFileClient("http://127.0.0.1:1"), nil)
+	cmd := NewCmdTree(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, &state.State{})
+	cmd.SetArgs([]string{"--depth", "-1", "/"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--depth") {
+		t.Fatalf("tree --depth -1 应报错并提及 --depth, got %v", err)
 	}
 }
