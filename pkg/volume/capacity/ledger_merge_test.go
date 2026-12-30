@@ -21,6 +21,16 @@ func TestMergeLegacyShards_FoldsDeadHostShard(t *testing.T) {
 	if err != nil || host == "" {
 		t.Skip("hostname unavailable")
 	}
+	// 旧分片折叠由**宿主机级**跨进程单飞锁把关（`acquireLedgerMergeLock`：同主机只允许
+	// 一个进程做合并，其它进程按设计直接返回 nil、本轮不合并）。CI 上 `go test ./...`
+	// 的多个测试二进制并行，别的包可能正持有该锁 ⇒ 这里「环境条件不成立」而非合并缺陷。
+	//
+	// 2026-12-31 实测（非确定性，见 #2719 的 CI 首轮）：`ledger_merge_test.go:56:
+	// 旧 shard 应被删除` —— 而 `Total == 15` 仍通过（读路径直接读旧分片，掩盖了「根本没
+	// 合并」）。不先探锁就无法区分「合并失败」与「被别的进程拿走合并权」。
+	if !acquireLedgerMergeLock() {
+		t.Skip("宿主机级合并锁被其它测试进程持有（跨进程 single-flight，环境条件不成立）")
+	}
 	dir := t.TempDir()
 	st, err := newOSStore(dir)
 	if err != nil {
