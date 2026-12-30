@@ -2536,7 +2536,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 ### GET /api/cache/pools/{name}/file
 
 单文件**分块进度网格**（admin；不是内容视图）。参数：`volume`（物理卷，必填）、`path`
-（原始文件路径或物理路径，必填）、`logical_volume`（可选，消歧）、`basis`（单元字节，默认 4 MiB）。
+（原始文件路径或物理路径，必填）、`logical_volume`（可选，消歧）、`basis`（单元字节，默认 4 MiB；显式非正整数/溢出 ⇒ 400，不静默回落默认）。
 
 ```json
 {"volume": "mydisk", "logical_volume": "baidu", "path": "jav/…/EXAMPLE-001.mp4",
