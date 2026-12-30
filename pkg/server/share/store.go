@@ -200,7 +200,7 @@ func (s *Store) restoreShareLinks(now time.Time, entries []os.DirEntry) {
 			continue
 		}
 		link := pl.toLink()
-		if now.After(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
+		if !now.Before(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
 			// 过期/消费完的残留：删除落盘（重启后的惰性清理）。
 			_ = s.root.Remove(rel)
 			continue
@@ -292,7 +292,7 @@ func (s *Store) CleanupExpired() {
 	defer s.mu.Unlock()
 	now := time.Now()
 	for k, v := range s.links {
-		if now.After(v.ExpiresAt) {
+		if !now.Before(v.ExpiresAt) {
 			delete(s.links, k)
 			s.persistRemove(k)
 		}
@@ -375,7 +375,7 @@ func (s *Store) evictIfFullLocked(token string, link *Link) bool {
 	// 先全量清理过期条目（同步清理其持久化文件）
 	cleanupNow := time.Now()
 	for k, v := range s.links {
-		if cleanupNow.After(v.ExpiresAt) {
+		if !cleanupNow.Before(v.ExpiresAt) {
 			delete(s.links, k)
 			s.persistRemove(k)
 		}

@@ -66,7 +66,7 @@ func BuildItems(links []*Link, now time.Time) []ItemView {
 		if l == nil {
 			continue
 		}
-		expired := now.After(l.ExpiresAt) || (l.MaxDownloads > 0 && l.Downloads >= l.MaxDownloads)
+		expired := !now.Before(l.ExpiresAt) || (l.MaxDownloads > 0 && l.Downloads >= l.MaxDownloads)
 		items = append(items, ItemView{
 			Token:             l.Token,
 			Filename:          l.Filename,

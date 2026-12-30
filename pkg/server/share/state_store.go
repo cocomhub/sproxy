@@ -214,7 +214,7 @@ func (s *StateBackedStore) evictLocked(ctx context.Context, keys []string) error
 		if err != nil || link == nil {
 			continue
 		}
-		if now.After(link.ExpiresAt) {
+		if !now.Before(link.ExpiresAt) {
 			token := strings.TrimPrefix(k, sharePrefix)
 			_ = s.st.Delete(ctx, k)
 			s.removeLegacy(token)
@@ -489,7 +489,7 @@ func (s *StateBackedStore) cleanupExpiredFromState(ctx context.Context, now time
 			if lerr != nil || link == nil {
 				continue
 			}
-			if now.After(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
+			if !now.Before(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
 				_ = s.st.Delete(ctx, k)
 				s.removeLegacy(token)
 			}
@@ -514,7 +514,7 @@ func (s *StateBackedStore) cleanupExpiredFromLegacy(now time.Time) {
 		if link == nil {
 			continue
 		}
-		if now.After(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
+		if !now.Before(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
 			s.removeLegacy(link.Token)
 		}
 	}
