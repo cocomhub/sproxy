@@ -19,8 +19,10 @@ package volumecache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/progressgrid"
@@ -243,9 +245,11 @@ func parseCacheFileGridQuery(r *http.Request) (cacheFileGridQuery, error) {
 		return req, errors.New("必须指定 volume 与 path")
 	}
 	if v := strings.TrimSpace(q.Get("basis")); v != "" {
-		if n, err := parseInt64(v); err == nil && n > 0 {
-			req.basis = n
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			return req, fmt.Errorf("basis 必须是正整数（收到 %q）", v)
 		}
+		req.basis = n
 	}
 	return req, nil
 }
@@ -469,24 +473,6 @@ func (s *Service) blobResolverFor(volume string) (registry.BlobResolverBinding, 
 		return registry.BlobResolverBinding{}, false
 	}
 	return set.BlobResolver(volume)
-}
-
-// parseInt64 解析十进制 int64（空/非法 ⇒ 错误）。
-func parseInt64(s string) (int64, error) {
-	var n int64
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, errors.New("not a number")
-		}
-		n = n*10 + int64(c-'0')
-		if n < 0 {
-			return 0, errors.New("overflow")
-		}
-	}
-	if s == "" {
-		return 0, errors.New("empty")
-	}
-	return n, nil
 }
 
 // cacheFSStatResponse 是缓存盘物理事实统计响应。

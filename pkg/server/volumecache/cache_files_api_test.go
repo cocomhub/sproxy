@@ -848,3 +848,27 @@ func TestCacheFilesAPI_ExposesUnresolvedReasons(t *testing.T) {
 		t.Fatalf("夹具应产生未解析条目：%+v", resp.Files)
 	}
 }
+
+// TestParseCacheFileGridQuery_RejectsInvalidBasis 锁定显式 basis 非法必须 400（不静默回落
+// 默认 4MiB）：旧实现 parseInt64 自定义十进制解析对 2^64 溢出回绕成 0/nil，且 parse 仅
+// `err==nil && n>0` 才采用 ⇒ abc/0/负数/溢出全部被静默忽略。
+func TestParseCacheFileGridQuery_RejectsInvalidBasis(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"abc", "0", "-1", "9223372036854775808", "18446744073709551616"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/cache/pools/p/file?volume=v&path=a&basis="+bad, nil)
+		if _, err := parseCacheFileGridQuery(req); err == nil {
+			t.Fatalf("非法 basis=%q 必须报错（不得静默回落默认）", bad)
+		}
+	}
+	// 缺省 = 默认；合法正整数生效。
+	req := httptest.NewRequest(http.MethodGet, "/api/cache/pools/p/file?volume=v&path=a", nil)
+	q, err := parseCacheFileGridQuery(req)
+	if err != nil || q.basis != cacheGridBasis {
+		t.Fatalf("缺省 basis 应默认 %d, got %d err=%v", cacheGridBasis, q.basis, err)
+	}
+	req2 := httptest.NewRequest(http.MethodGet, "/api/cache/pools/p/file?volume=v&path=a&basis=16", nil)
+	q2, err := parseCacheFileGridQuery(req2)
+	if err != nil || q2.basis != 16 {
+		t.Fatalf("basis=16 应生效, got %d err=%v", q2.basis, err)
+	}
+}
