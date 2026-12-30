@@ -308,3 +308,44 @@ func TestBackupCLI_OutputPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitBackupArchive_NoOverwrite(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	output := filepath.Join(dir, "out.tar.gz")
+	if err := os.WriteFile(output, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "tmp.tar.gz")
+	if err := os.WriteFile(tmp, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitBackupArchive(tmp, output); err == nil || !strings.Contains(err.Error(), "输出文件已存在") {
+		t.Fatalf("已存在输出应由提交阶段拒绝, got %v", err)
+	}
+	if data, err := os.ReadFile(output); err != nil || string(data) != "existing" {
+		t.Fatalf("已存在输出不得被覆盖: %v %q", err, data)
+	}
+	if _, err := os.Stat(tmp); err != nil {
+		t.Fatalf("失败提交不得删除临时文件（由调用方 defer 清理）: %v", err)
+	}
+}
+
+func TestCommitBackupArchive_SuccessRemovesTemp(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "tmp.tar.gz")
+	if err := os.WriteFile(tmp, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "out.tar.gz")
+	if err := commitBackupArchive(tmp, output); err != nil {
+		t.Fatalf("提交失败: %v", err)
+	}
+	if data, err := os.ReadFile(output); err != nil || string(data) != "new" {
+		t.Fatalf("提交内容不符: %v %q", err, data)
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("成功后应删除临时文件: %v", err)
+	}
+}
