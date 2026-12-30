@@ -856,7 +856,7 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
   `LAYOUT_VERSION`，以及本地 `state_store.dir` 全部内容），不含用户数据桶与缓存盘内容；适用于配置升级/回滚快照。
   动态本地用户卷的外部物理 root 不在 meta 归档内时，plan/manifest `warnings` 会逐项列出，恢复后需单独恢复/映射该卷数据。
 - `config` profile 只打包原始配置与 manifest；恢复时不会自动改写 `storage_root`/卷/cache/state_store 等绝对路径，`restore plan` 会在 warnings 中提示按新环境手工调整。
-- 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内；提交归档时以原子不覆盖方式（硬链接占位优先，不支持硬链接的文件系统在复核目标不存在后回落 rename）拒绝覆盖并发出现的同名文件。
+- 输出同时生成 `<archive>.sha256`（0600）；输出路径不得位于任何被备份 root 内；归档或 `.sha256` sidecar 已存在时均拒绝覆盖；提交归档时以原子不覆盖方式（硬链接占位优先，不支持硬链接的文件系统在复核目标不存在后回落 rename）拒绝覆盖并发出现的同名文件；sidecar 提交失败会回滚本次已提交归档并清理临时文件。
 - `full` 的阻断项（`plan.blockers`）：`state_store.type != local` 或 `cluster.enabled=true` 时默认拒绝创建；
   可传 `--external-state-snapshot <目录>`（如 mongodump 输出目录）将快照作为 `RootStateStore` 纳入归档并自动豁免
   state_store 阻断项，或先用独立工具快照后显式 `--accept-external-state` 确认（cluster 仍建议显式确认）。

@@ -349,3 +349,55 @@ func TestCommitBackupArchive_SuccessRemovesTemp(t *testing.T) {
 		t.Fatalf("成功后应删除临时文件: %v", err)
 	}
 }
+
+func TestBackupCLI_ExistingSidecarRejectedBeforeLockArtifacts(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	archive := filepath.Join(filepath.Dir(root), "with-stale.tar.gz")
+	sidecar := archive + ".sha256"
+	if err := os.WriteFile(sidecar, []byte("stale\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "摘要 sidecar 已存在") {
+		t.Fatalf("已存在 sidecar 应拒绝, got %v", err)
+	}
+	if _, serr := os.Stat(archive); !os.IsNotExist(serr) {
+		t.Fatalf("拒绝时不得创建归档: %v", serr)
+	}
+	if data, rerr := os.ReadFile(sidecar); rerr != nil || string(data) != "stale\n" {
+		t.Fatalf("旧 sidecar 不得被改写: %v %q", rerr, data)
+	}
+	if _, serr := os.Stat(filepath.Join(root, ".__locks")); !os.IsNotExist(serr) {
+		t.Fatalf("sidecar 已存在应在加锁前拒绝: %v", serr)
+	}
+}
+
+func TestCommitBackupSidecar_RollsBackArchiveOnFailure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.tar.gz")
+	if err := os.WriteFile(archive, []byte("archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := archive + ".sha256"
+	if err := os.WriteFile(sidecar, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := commitBackupSidecar(archive, strings.Repeat("a", 64))
+	if err == nil || !strings.Contains(err.Error(), "输出文件已存在") {
+		t.Fatalf("已有 sidecar 应提交失败, got %v", err)
+	}
+	if _, serr := os.Stat(archive); !os.IsNotExist(serr) {
+		t.Fatalf("sidecar 提交失败应回滚刚提交的归档: %v", serr)
+	}
+	if data, rerr := os.ReadFile(sidecar); rerr != nil || string(data) != "existing" {
+		t.Fatalf("已有 sidecar 不得被覆盖: %v %q", rerr, data)
+	}
+	if list, _ := filepath.Glob(filepath.Join(dir, ".sproxy-backup-sidecar-*.tmp")); len(list) != 0 {
+		t.Fatalf("失败后不应残留 sidecar 临时文件: %v", list)
+	}
+}
