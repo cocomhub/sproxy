@@ -96,6 +96,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	}
 	plan.Roots, plan.PathMap, plan.Warnings = roots, mappings, warnings
 	plan.Warnings = append(plan.Warnings, restoreDependencyWarnings(manifest)...)
+	plan.Warnings = append(plan.Warnings, existingPreRestoreWarnings(plan)...)
 	if manifest.Profile == ProfileConfig {
 		plan.Warnings = append(plan.Warnings, "config profile 仅恢复配置，不包含数据 root；storage_root/卷/cache/state_store 等绝对路径不会自动改写，请在启动前按新环境调整")
 	}
@@ -274,6 +275,51 @@ func validateRestoreLayoutVersions(manifest Manifest) error {
 			r.ID, r.LayoutVer, storage.LayoutVersion)
 	}
 	return nil
+}
+
+// existingPreRestoreWarnings 提示目标/配置旁已有历史 .pre-restore-* 备份（不自动清理）。
+func existingPreRestoreWarnings(plan *RestorePlan) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	for _, target := range restorePreRestoreScanTargets(plan) {
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		n := countPreRestoreBackups(filepath.Dir(target), filepath.Base(target))
+		if n > 0 {
+			out = append(out, fmt.Sprintf("目标 %s 目录已存在 %d 份历史 .pre-restore-* 备份（--force 不会自动清理，请人工确认/清理）", target, n))
+		}
+	}
+	return out
+}
+
+func restorePreRestoreScanTargets(plan *RestorePlan) []string {
+	targets := make([]string, 0, len(plan.Roots)+1)
+	for _, r := range plan.Roots {
+		if r.CoveredBy == "" && r.Target != "" {
+			targets = append(targets, r.Target)
+		}
+	}
+	if plan.ConfigOut != "" {
+		targets = append(targets, plan.ConfigOut)
+	}
+	return targets
+}
+
+func countPreRestoreBackups(parent, base string) int {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return 0
+	}
+	prefix := base + ".pre-restore-"
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 func restoreDependencyWarnings(manifest Manifest) []string {

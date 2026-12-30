@@ -2237,3 +2237,33 @@ func TestRecoverRestoreJournal_RejectsOversizedAndTooManyEntries(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildRestorePlan_WarnsExistingPreRestoreBackups(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	target := filepath.Join(base, "data")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"data.pre-restore-old1", "data.pre-restore-old2"} {
+		if err := os.WriteFile(filepath.Join(base, name), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := Manifest{
+		Format: Format, Profile: ProfileFull,
+		Roots: []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), LayoutVer: "2", Exists: true}},
+	}
+	plan, err := BuildRestorePlan(filepath.Join(base, "a.tar.gz"), manifest, RestoreOptions{
+		TargetMap:   map[string]string{"storage": target},
+		JournalPath: filepath.Join(base, "journal.json"),
+		Force:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan.Warnings, "\n")
+	if !strings.Contains(joined, "2 份历史 .pre-restore-* 备份") {
+		t.Fatalf("应提示历史 pre-restore 备份: %v", plan.Warnings)
+	}
+}
