@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -21,7 +22,7 @@ func TestAIPrivacyEndpoint_Disabled(t *testing.T) {
 	h := &Handlers{}
 	req := httptest.NewRequest(http.MethodGet, "/api/ai/privacy", nil)
 	rec := httptest.NewRecorder()
-	h.handleAIPrivacy(rec, req)
+	h.aiHTTP().HandlePrivacy(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("disabled code = %d, want 400", rec.Code)
 	}
@@ -37,11 +38,11 @@ func TestAIPrivacyEndpoint_List(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/ai/privacy", nil)
 	req = req.WithContext(authn.WithActor(req.Context(), ""))
 	rec := httptest.NewRecorder()
-	h.handleAIPrivacy(rec, req)
+	h.aiHTTP().HandlePrivacy(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d, want 200", rec.Code)
 	}
-	if !contains(rec.Body.String(), "vectors") || !contains(rec.Body.String(), "a.txt") {
+	if !strings.Contains(rec.Body.String(), "vectors") || !strings.Contains(rec.Body.String(), "a.txt") {
 		t.Fatalf("响应缺字段: %s", rec.Body.String())
 	}
 }
@@ -62,11 +63,11 @@ func TestAIPrivacyEndpoint_Purge(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/ai/privacy/purge", nil)
 	req = req.WithContext(authn.WithActor(req.Context(), ""))
 	rec := httptest.NewRecorder()
-	h.handleAIPrivacyPurge(rec, req)
+	h.aiHTTP().HandlePrivacyPurge(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d, want 200", rec.Code)
 	}
-	if !contains(rec.Body.String(), "deleted") {
+	if !strings.Contains(rec.Body.String(), "deleted") {
 		t.Fatalf("响应缺 deleted: %s", rec.Body.String())
 	}
 	evts, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 10, true)

@@ -1,13 +1,10 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package ai
 
-// ai_insight_test.go —— **只保留装配层自有**的 `writeAISampleError`（HTTP 状态码映射）。
+// handlers_test.go —— `writeAISampleError`（HTTP 状态码映射）的用例（Phase 6 随实现迁入本包）。
 //
-// `NormalizeTags` / `InsightPrompts` 的用例已归位 `pkg/server/ai`（`insight_test.go`），
-// 且那两份**更强**（覆盖分隔符族、去重、maxTags 上限、maxTagRunes 上限）；本文件原有两个
-// 弱冗余用例已删除（判据 27 + 场景完整性：不在装配根留"影子测试"）。
 
 import (
 	"errors"

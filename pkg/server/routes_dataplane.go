@@ -93,17 +93,8 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// 路由表由 pkg/server/ai 声明。summarize/tag 需要 ctx→owner 派生与 aiInsight
 	// 装配态，闭包构造留在装配层，经 Endpoints 绑定；外部面 quota/privacy 为 public、
 	// summarize/tag 不注册（ClassNone），隧道内层全部 tunnel。
-	router.Register(srvMux, localMux, ai.RoutePrefix, ai.Routes(ai.Endpoints{
-		Summarize: func(w http.ResponseWriter, r *http.Request) {
-			h.handleAISummarize(w, r, ownerFromRequest(r), h.aiInsight)
-		},
-		Tag: func(w http.ResponseWriter, r *http.Request) {
-			h.handleAITag(w, r, ownerFromRequest(r), h.aiInsight)
-		},
-		Quota:        h.handleAIQuota,
-		Privacy:      h.handleAIPrivacy,
-		PrivacyPurge: h.handleAIPrivacyPurge,
-	}), bindHandler, h.routeWrapper)
+	router.Register(srvMux, localMux, ai.RoutePrefix, ai.Routes(h.aiHTTP().Endpoints()),
+		bindHandler, h.routeWrapper)
 	// 分块上传/下载路由（本地）
 
 	// 隧道内层中间件链（gzip + 速率限制 + CORS + localMuxGate 角色门禁 +

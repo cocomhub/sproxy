@@ -21,7 +21,7 @@ func TestHandleAITag_CacheHitWithVolumeParam(t *testing.T) {
 	const url = "/api/ai/tag?filename=user/text.txt&volume=main"
 	for i := range 2 {
 		rec := httptest.NewRecorder()
-		h.handleAITag(rec, httptest.NewRequest(http.MethodPost, url, nil), "anonymous", ai)
+		aiHandlersFor(h, ai).HandleTag(rec, aiReq(http.MethodPost, url, "anonymous"))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("第 %d 次请求应 200，实际 %d", i+1, rec.Code)
 		}

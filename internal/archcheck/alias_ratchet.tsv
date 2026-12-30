@@ -6,7 +6,10 @@
 # （换行符个数，末尾无换行的残行计 1，与 wc -l 等价）。
 # 2026-12-09：aiEventSource 的逐字段拷贝退化为类型转换（`ai.FileEvent` 与
 # `eventbus.Snapshot` 同为 `api.FileEvent` 别名）⇒ 206 行，同步下调基线。
+# 2026-12-14：Phase 6 P6-3b AI HTTP 面归域 pkg/server/ai ⇒ ai_alias.go 删掉
+# insightPrompts/normalizeTags/maxSummaryRunes/ErrNotTextFile/ActionAISummarize/ActionAITag
+# 等 6 项转发（装配点移到 ai_wiring.go）⇒ 194 行，同步下调基线。
 files	2
-lines	206
+lines	194
 # 上调理由（2026-12）：`pkg/server/eventbus` 下放后，根包 `events_wiring.go` 需要
 # 导出包装 `eventBus()` + `filesRuntime.OnFileEvent` 适配（+2 行）。别名总数仍受棘轮约束。
