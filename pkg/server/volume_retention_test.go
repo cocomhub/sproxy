@@ -418,3 +418,45 @@ func mustAuditEntries(t *testing.T, j *audit.FileJournal) []audit.Entry {
 	}
 	return es
 }
+
+// TestVolumeRetention_VersionsScopedToVolume 卷级 VersionTTL 清理必须只读取/清理
+// **本卷**的 version 桶：旧实现经 CollectVersionEntries 合并 owner 所有卷版本（含
+// 其它卷），会用本卷 tnt 去删其它卷的版本名（失败告警 + 跨卷读放大/受其它卷错误影响）。
+func TestVolumeRetention_VersionsScopedToVolume(t *testing.T) {
+	t.Parallel()
+	dirs := []string{t.TempDir(), t.TempDir()}
+	cfg := Default()
+	cfg.StorageRoot = dirs[0]
+	cfg.Volumes = []VolumeConfig{
+		{Name: "main", Root: dirs[0], Retention: VolumeRetentionConfig{
+			VersionTTL: time.Hour, GCInterval: time.Minute,
+		}},
+		{Name: "disk2", Root: dirs[1]},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	h := retentionTestHandlers(t, cfg, "", nil)
+	var warnBuf bytes.Buffer
+	h.logger = slog.New(slog.NewTextHandler(&warnBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	tntMain := h.tenantFor("alice")
+	if tntMain == nil || tntMain.Root() == nil {
+		t.Fatal("main 卷 alice 租户不可用")
+	}
+	tntDisk := h.volumeTenant("disk2", "alice")
+	if tntDisk == nil || tntDisk.Root() == nil {
+		t.Fatal("disk2 卷 alice 租户不可用")
+	}
+	seedVersionEntry(t, tntMain, "same.txt", 5*time.Hour)
+	seedVersionEntry(t, tntDisk, "same.txt", 6*time.Hour) // 不同版本 ID，同在过期窗口
+	h.volumeRetentionPassFor("", "main")
+	if got := countVersionEntries(t, tntMain, "same.txt"); got != 0 {
+		t.Fatalf("main 过期版本应清理: got %d", got)
+	}
+	if got := countVersionEntries(t, tntDisk, "same.txt"); got != 1 {
+		t.Fatalf("disk2 版本不应被 main 清理触碰: got %d", got)
+	}
+	if strings.Contains(warnBuf.String(), "删除过期版本失败") {
+		t.Fatalf("main 清理不得尝试删除其它卷的版本（产生跨卷失败告警）: %s", warnBuf.String())
+	}
+}

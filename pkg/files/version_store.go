@@ -597,9 +597,25 @@ type VersionEntry struct {
 // 前者是**调用方对请求输入的职责**，后者是本函数对**磁盘内容**的自我防护（盘上的名字不由
 // 请求方决定，故必须自己过滤）。
 func (s *Service) CollectVersionEntries(owner, remotePath string) ([]VersionEntry, error) {
+	return s.collectVersionEntries(owner, remotePath, "")
+}
+
+// CollectVersionEntriesForVolume 仅收集**指定卷**上的 version/<remotePath> 目录条目
+// （卷级 retention 必须只看本卷：旧实现合并全部可见卷条目，会用本卷租户去删其它卷的
+// 版本名，且其它卷目录读取失败会阻塞本卷清理）。
+func (s *Service) CollectVersionEntriesForVolume(owner, remotePath, volumeName string) ([]VersionEntry, error) {
+	return s.collectVersionEntries(owner, remotePath, volumeName)
+}
+
+// collectVersionEntries 是合并/按卷版本条目收集的统一实现（volumeName 空 = 合并全部卷）。
+func (s *Service) collectVersionEntries(owner, remotePath, volumeName string) ([]VersionEntry, error) {
 	var out []VersionEntry
 	seen := make(map[int64]bool)
 	for _, loc := range s.versionDirLocations(owner, remotePath) {
+		// 单卷视图必须按卷过滤；旧装配（VolSet 未装配）loc.VolumeName 为空表示唯一根，放行。
+		if volumeName != "" && loc.VolumeName != "" && loc.VolumeName != volumeName {
+			continue
+		}
 		entries, err := collectVolumeVersionEntries(loc, remotePath, seen)
 		if err != nil {
 			return nil, err
