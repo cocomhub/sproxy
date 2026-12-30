@@ -225,6 +225,10 @@ type Pool struct {
 	// 锁内比对：若窗口内发生过重建（哪怕已结束、rebuilding 已复位），本批候选作废
 	// （重建可能已改写状态库/记账，按旧候选摘除会误删）。
 	rebuildEpoch atomic.Uint64
+	// evictSliceBudget 是淘汰「单次持锁时间片」的预算（0 = 内置 `evictLockBudget`；
+	// 负数 = 预算恒已耗尽，只供测试注入「切片开头就超预算」的停顿场景）。
+	// 实例字段而非包级变量：并行用例互不影响。
+	evictSliceBudget time.Duration
 	// evictWindowHook 在淘汰的锁外收集阶段之后、重新上锁之前被调用（生产恒为 nil）：
 	// 只供测试注入「窗口内 Close/Rebuild/换卷」等确定性竞态。
 	evictWindowHook func()
