@@ -109,14 +109,15 @@ func (r *Reservation) releaseSM() {
 	r.smPre = 0
 }
 
-// smAdopt 覆盖写：把账本上的旧字节 prev 换成本次写入（预留在前，写成功后调用）；与
-// Scope/Pool 的 Adjust(prev,size) 同效果——预留的 size 转为已确认占用。
-func (r *Reservation) smAdopt(prev int64) {
+// smAdoptOverwrite 覆盖写成功后把持久账本调整到新大小：预留只按净增量（size-prev）进行，
+// WaitReserve 已把增量计入占用；因此 size>prev 无需再释放（否则会少记 prev），
+// size<prev 释放差额。与 Scope/Pool 的 Adjust(prev,size) 同效果。
+func (r *Reservation) smAdoptOverwrite(prev, size int64) {
 	if r.sm == nil {
 		return
 	}
-	if prev > 0 {
-		r.sm.Release(prev, r.cat)
+	if prev > size {
+		r.sm.Release(prev-size, r.cat)
 	}
 	r.smPre = 0
 }
@@ -187,22 +188,26 @@ func (q *QuotaFS) reserve(ctx context.Context, size int64) (*Reservation, error)
 }
 
 func (q *QuotaFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, relPath string, r io.Reader, size, mtime int64) error {
+	logicalSize := size
 	// 记账口径折算（见 `phys` 字段注释）：**入账前**把逻辑长度折成本卷物理占用。
-	// 只在此处折一次，下方 reserve/Adjust/Commit/smAdopt 均以折算后的值为准。
+	// 只在此处折一次，下方 reserve/Adjust/Commit/smAdoptOverwrite 均以折算后的值为准；
+	// 传给 inner 的仍必须是逻辑长度（inner 可能据此初始化 meta 计算器等）。
 	size = q.physSize(size)
 	// 覆盖写差分（P1）：备份引擎对 manifest 不匹配的同 rel 做覆盖写、且每轮重写 manifest；
 	// 原实现只 TryReserve+Commit(size) 而无 prev 差分 → 旧字节永不释放，Scope/池随每轮备份
 	// 单调上涨 → 后续上传/备份被 507 误拒（对照上传路径 Commit(prev,written) 与 multipart
-	// Adjust(prev,total)）。
+	// Adjust(prev,total)）。预留同样只按净增量：旧字节已计入占用，若覆盖写仍预留全量，
+	// 配额恰好用满时连同大小覆盖都会被 507/超时误拒。
 	prev := q.statSize(ctx, relPath)
-	res, err := q.reserve(ctx, size)
+	reserveSize := max(size-prev, 0)
+	res, err := q.reserve(ctx, reserveSize)
 	if err != nil {
 		return fmt.Errorf("备份目标配额不足: %w", err)
 	}
 	if res == nil {
-		return q.inner.WriteFile(ctx, key, relPath, r, size, mtime)
+		return q.inner.WriteFile(ctx, key, relPath, r, logicalSize, mtime)
 	}
-	if werr := q.inner.WriteFile(ctx, key, relPath, r, size, mtime); werr != nil {
+	if werr := q.inner.WriteFile(ctx, key, relPath, r, logicalSize, mtime); werr != nil {
 		res.Release()
 		return werr
 	}
@@ -216,7 +221,7 @@ func (q *QuotaFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, relPath
 			q.pool.Adjust(prev, size)
 			res.pool.Release()
 		}
-		res.smAdopt(prev)
+		res.smAdoptOverwrite(prev, size)
 	} else {
 		res.Commit(size)
 	}
