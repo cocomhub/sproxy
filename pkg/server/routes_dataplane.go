@@ -89,6 +89,8 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// 跨卷配额视图（/api/quota）：单一声明点是 `pkg/server/ops`（Phase 6 归域）。
 	router.Register(srvMux, localMux, ops.RoutePrefix, h.quotaView().Routes(),
 		bindHandler, h.routeWrapper)
+	router.Register(srvMux, localMux, ops.RoutePrefix, h.duView().Routes(),
+		bindHandler, h.routeWrapper)
 
 	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(h.notifySvc.Endpoints()),
 		bindHandler, h.routeWrapper)
