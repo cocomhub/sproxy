@@ -1847,3 +1847,126 @@ func TestCompareEntries_LegacyModeCompatibility(t *testing.T) {
 		t.Fatal("manifest 声明特殊位但实际缺失应报错")
 	}
 }
+
+func TestApplyRestore_UnicodeAndLongPath(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	oldRoot := filepath.Join(base, "old")
+	unicodeDir := filepath.Join(oldRoot, "alice", "user")
+	if err := os.MkdirAll(unicodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unicodeName := "中文 文件-üñîçødé.txt"
+	if err := os.WriteFile(filepath.Join(unicodeDir, unicodeName), []byte("unicode"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	longRel := filepath.Join("alice", "user")
+	for i := 0; i < 8; i++ {
+		longRel = filepath.Join(longRel, fmt.Sprintf("segment-%02d-abcdefghijklmnopqrstuvwx", i))
+	}
+	if err := os.MkdirAll(filepath.Join(oldRoot, longRel), 0o755); err != nil {
+		t.Fatalf("create long path: %v", err)
+	}
+	longFile := filepath.Join(oldRoot, longRel, "deep.txt")
+	if err := os.WriteFile(longFile, []byte("deep"), 0o600); err != nil {
+		t.Fatalf("write long path: %v", err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("storage_root: "+oldRoot+"\n"))
+	newRoot := filepath.Join(base, "new")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": newRoot},
+		ConfigOut:   filepath.Join(base, "out.yaml"),
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); err != nil {
+		t.Fatalf("ApplyRestore: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(newRoot, "alice", "user", unicodeName)); err != nil || string(data) != "unicode" {
+		t.Fatalf("Unicode 文件名恢复失败: %v %q", err, data)
+	}
+	if data, err := os.ReadFile(filepath.Join(newRoot, longRel, "deep.txt")); err != nil || string(data) != "deep" {
+		t.Fatalf("长路径恢复失败: %v %q", err, data)
+	}
+}
+
+func TestApplyRestore_FailedRestoreCleansCreatedParents(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	oldRoot := filepath.Join(base, "old")
+	if err := os.MkdirAll(filepath.Join(oldRoot, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "alice", "user", "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := buildTestArchive(t, oldRoot, []byte("config_version: 99\nstorage_root: "+oldRoot+"\n"))
+	newParent := filepath.Join(base, "new-parent", "nested")
+	target := filepath.Join(newParent, "storage")
+	cfgParent := filepath.Join(base, "new-cfg-parent", "nested")
+	cfgOut := filepath.Join(cfgParent, "out.yaml")
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": target},
+		ConfigOut:   cfgOut,
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); err == nil {
+		t.Fatal("未来 config_version 应导致恢复失败")
+	}
+	for _, p := range []string{newParent, cfgParent} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("失败恢复应清理新建的空父目录 %s: %v", p, err)
+		}
+	}
+}
+
+func TestRecoverRestoreJournal_CleansCreatedDirsAndRejectsForeign(t *testing.T) {
+	t.Parallel()
+	t.Run("cleans_created_dirs", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalRootPath(t.TempDir())
+		created := filepath.Join(base, "new-parent", "nested")
+		target := filepath.Join(created, "storage")
+		if err := os.MkdirAll(created, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		staging := filepath.Join(created, ".sproxy-restore-storage-x")
+		if err := os.Mkdir(staging, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		journalPath := filepath.Join(base, "journal.json")
+		j := &RestoreJournal{
+			Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+			Targets: []JournalTarget{{
+				RootID: "storage", Target: target, Staging: staging, State: JournalStateStaged,
+			}},
+			CreatedDirs: []string{filepath.Join(base, "new-parent"), created},
+		}
+		if err := writeRestoreJournal(journalPath, j); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(journalPath); err != nil {
+			t.Fatalf("RecoverRestoreJournal: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(base, "new-parent")); !os.IsNotExist(err) {
+			t.Fatalf("recover 应清理新建空父目录: %v", err)
+		}
+	})
+	t.Run("foreign_created_dir_rejected", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalRootPath(t.TempDir())
+		target := filepath.Join(base, "data")
+		journalPath := filepath.Join(base, "journal.json")
+		j := &RestoreJournal{
+			Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+			Targets: []JournalTarget{{
+				RootID: "storage", Target: target, Staging: filepath.Join(base, ".sproxy-restore-storage-x"), State: JournalStateStaged,
+			}},
+			CreatedDirs: []string{filepath.Join(base, "unrelated-empty")},
+		}
+		if err := writeRestoreJournal(journalPath, j); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(journalPath); err == nil ||
+			!strings.Contains(err.Error(), "created_dirs") {
+			t.Fatalf("非目标祖先的 created_dirs 应拒绝, got %v", err)
+		}
+	})
+}
