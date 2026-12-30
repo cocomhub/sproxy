@@ -1,0 +1,23 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package ops
+
+// routes.go 声明用量/配额域的只读 HTTP 面（Phase 6：HTTP 面归域；判据 52）。
+// 分类逐字照搬迁移前：外部面 ClassReader（只读用户面）、隧道内层 ClassTunnel。
+
+import (
+	"net/http"
+
+	"github.com/cocomhub/sproxy/pkg/server/router"
+)
+
+// RoutePrefix 是用量/配额域路由组前缀。
+const RoutePrefix = "/api"
+
+// Routes 返回本域只读端点。
+func (qv *QuotaView) Routes() []router.Route[http.HandlerFunc] {
+	return []router.Route[http.HandlerFunc]{
+		{Method: "GET", Path: "/quota", Server: router.ClassReader, Local: router.ClassTunnel, H: qv.HandleQuota},
+	}
+}

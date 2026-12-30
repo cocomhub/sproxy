@@ -1,9 +1,9 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package ops
 
-// quota_federated.go —— 配额查询**联邦化**（片 5，设计 docs/archive/2026-10-16-quota-volume-layer.md §1.5）。
+// quota_view.go —— 配额查询**联邦化**（片 5，设计 docs/archive/2026-10-16-quota-volume-layer.md §1.5）。
 //
 // **口径**（用户裁定 2026-10-16）：用户配额**按卷持有**（在各卷的配额层 ✓）；**用户视图 =
 // 对「该用户可访问的卷」求和** ✓ —— 本文件是**唯一实现**（逐卷读取 + 汇总 ✓）。
@@ -14,23 +14,29 @@ package server
 //  2. **未知显式**（禁当 0 ✗）：无每用户权威的卷 `HasQuota=false`，且整体 `Partial=true`
 //     —— 与 `QuotaVolume.UserUsage` 的 `ok=false` 语义同型 ✓；
 //  3. **上限 0 = 不限**：任一卷不限 ⇒ 总量 `Unlimited=true`（**不得**把 0 当普通值相加 ✗）。
+//
+// 迁移史（Phase 6）：此前位于装配根 `pkg/server/quota_federated.go`；该文件的汇总只依赖
+// 「卷集合 + 配额层查找」两个能力（无装配态耦合），故整体归位到用量统计域 `ops`。
 
 import (
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-// volumeQuotaView 是**别名**到 `client.VolumeQuota`（唯一实现，2026-12-09 收敛）：
+// VolumeQuotaView 是**别名**到 `client.VolumeQuota`（唯一实现，2026-12-09 收敛）：
 // 配额视图就是 SDK 消费的 wire 契约，双份定义只会漂移。
-type volumeQuotaView = client.VolumeQuota
+type VolumeQuotaView = client.VolumeQuota
 
-// quotaWaitView 是**等待队列可观测**快照（S4）：跨卷汇总 `pkg/waitq` 统计。
+// QuotaWaitView 是**等待队列可观测**快照（S4）：跨卷汇总 `pkg/waitq` 统计。
 // 语义：只统计**有配额池**的可访问卷（`volumes` 为参与卷数）；`volumes=0` ⇒ 无观测面。
-type quotaWaitView struct {
+type QuotaWaitView struct {
 	Volumes     int    `json:"volumes"`
 	Waiting     int    `json:"waiting"`     // 当前等待者
 	MaxWaiting  int    `json:"max_waiting"` // 历史峰值
@@ -42,8 +48,8 @@ type quotaWaitView struct {
 	TotalWaitMS int64  `json:"total_wait_ms"`
 }
 
-// federatedQuotaResponse 是 owner 的**跨卷汇总**视图。
-type federatedQuotaResponse struct {
+// FederatedQuotaResponse 是 owner 的**跨卷汇总**视图。
+type FederatedQuotaResponse struct {
 	Owner string `json:"owner"`
 	// Used = Σ 有权威卷的用量（无权威的卷**不计入** ⇒ 见 Partial）。
 	Used int64 `json:"used"`
@@ -54,14 +60,14 @@ type federatedQuotaResponse struct {
 	// Partial=true ⇒ 至少一个**可访问**卷无每用户权威（或读上限失败）⇒ Used/Capacity
 	// **不完整**（未知部分未计入）。消费方必须显式处置（禁当完整值 ✗）。
 	Partial bool              `json:"partial"`
-	Volumes []volumeQuotaView `json:"volumes"`
+	Volumes []VolumeQuotaView `json:"volumes"`
 	// Wait 是等待队列可观测快照（S4；跨可访问卷汇总）。
-	Wait quotaWaitView `json:"wait"`
+	Wait QuotaWaitView `json:"wait"`
 }
 
 // addWaitStats 把单卷的等待队列统计累加进跨卷视图（S4 等待可观测）。
-// 拆成 helper 只为把 federatedUserQuota 的认知复杂度留在阈值内（判定语义不变）。
-func addWaitStats(dst *quotaWaitView, q *registry.QuotaVolume) {
+// 拆成 helper 只为把 FederatedUserQuota 的认知复杂度留在阈值内（判定语义不变）。
+func addWaitStats(dst *QuotaWaitView, q *registry.QuotaVolume) {
 	ws, ok := q.WaitStats()
 	if !ok {
 		return // 该卷无配额池 ⇒ 无观测面（不计入卷数，不伪造零等待）
@@ -79,26 +85,45 @@ func addWaitStats(dst *quotaWaitView, q *registry.QuotaVolume) {
 	dst.TotalWaitMS += int64(ws.TotalWait / time.Millisecond)
 }
 
-// userQuotaHandler 返回**认证用户自己**的跨卷配额视图（`GET /api/quota`）。
-//
-// owner **恒取自请求认证**（`ownerFromRequest` ⇒ 经 `normalizeOwner` ✓）—— **不接受**请求参数
-// 指定 owner（否则等于允许任意用户窥探他人配额 ✗）。
-func (h *Handlers) userQuotaHandler(w http.ResponseWriter, r *http.Request) {
-	owner := normalizeOwner(ownerFromRequest(r))
-	sendJSONResponse(w, h.federatedUserQuota(owner), http.StatusOK)
+// QuotaViewDeps 是配额视图的窄能力（惰性访问器，判据 51）。
+type QuotaViewDeps struct {
+	// Volumes 返回卷集合；nil = 未装配（返回空视图）。
+	Volumes func() *registry.Set
+	// QuotaLayer 返回指定卷的配额层（nil = 该卷无每用户权威）。
+	QuotaLayer func(name string) *registry.QuotaVolume
 }
 
-// federatedUserQuota 汇总 owner 在**所有可访问卷**上的每用户配额（片 5 的**唯一**汇总入口）。
+// QuotaView 是跨卷配额视图的载体（含 `GET /api/quota` 的 HTTP 面）。
+type QuotaView struct{ d QuotaViewDeps }
+
+// NewQuotaView 构造配额视图载体。
+func NewQuotaView(d QuotaViewDeps) *QuotaView { return &QuotaView{d: d} }
+
+// HandleQuota 返回**认证用户自己**的跨卷配额视图（`GET /api/quota`）。
 //
-// `owner` 须为**归一化**后的 owner（调用方经 `normalizeOwner` ✓ —— 本层不再归一，避免双口径）。
-func (h *Handlers) federatedUserQuota(owner string) federatedQuotaResponse {
-	resp := federatedQuotaResponse{Owner: owner, Volumes: []volumeQuotaView{}}
-	if h.volSet == nil {
+// owner **恒取自请求认证**（`authn.ActorFrom` ⇒ 经 `storage.NormalizeOwner` ✓）—— **不接受**
+// 请求参数指定 owner（否则等于允许任意用户窥探他人配额 ✗）。
+func (qv *QuotaView) HandleQuota(w http.ResponseWriter, r *http.Request) {
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	httpjson.Send(w, http.StatusOK, qv.FederatedUserQuota(owner))
+}
+
+// FederatedUserQuota 汇总 owner 在**所有可访问卷**上的每用户配额（片 5 的**唯一**汇总入口）。
+//
+// `owner` 须为**归一化**后的 owner（调用方经 `storage.NormalizeOwner` ✓ —— 本层不再归一，
+// 避免双口径）。
+func (qv *QuotaView) FederatedUserQuota(owner string) FederatedQuotaResponse {
+	resp := FederatedQuotaResponse{Owner: owner, Volumes: []VolumeQuotaView{}}
+	if qv == nil || qv.d.Volumes == nil {
 		return resp
 	}
-	for _, v := range volume.AllowedVolumes(h.volSet.All(), owner) {
-		view := volumeQuotaView{Volume: v.Name, Kind: registry.KindOf(v).String()}
-		q := h.volumeQuotaLayer(v.Name)
+	set := qv.d.Volumes()
+	if set == nil {
+		return resp
+	}
+	for _, v := range volume.AllowedVolumes(set.All(), owner) {
+		view := VolumeQuotaView{Volume: v.Name, Kind: registry.KindOf(v).String()}
+		q := qv.quotaLayer(v.Name)
 		if q == nil {
 			// 该卷无配额层 ⇒ 无每用户权威（**未知**，不是 0 ✗）。
 			resp.Partial = true
@@ -131,4 +156,12 @@ func (h *Handlers) federatedUserQuota(owner string) federatedQuotaResponse {
 		resp.Volumes = append(resp.Volumes, view)
 	}
 	return resp
+}
+
+// quotaLayer 是 nil 安全访问器（Deps 字段是函数类型）。
+func (qv *QuotaView) quotaLayer(name string) *registry.QuotaVolume {
+	if qv == nil || qv.d.QuotaLayer == nil {
+		return nil
+	}
+	return qv.d.QuotaLayer(name)
 }

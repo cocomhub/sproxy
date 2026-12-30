@@ -34,6 +34,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
 	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
+	"github.com/cocomhub/sproxy/pkg/server/ops"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 	"github.com/cocomhub/sproxy/pkg/server/share"
 	"github.com/cocomhub/sproxy/pkg/server/verify"
@@ -61,6 +62,9 @@ func buildFileDomainClassIndex() map[string]router.Class {
 	}
 	for _, rt := range (&externalsource.Service{}).Routes() {
 		idx[rt.Method+" "+externalsource.RoutePrefix+rt.Path] = rt.Server
+	}
+	for _, rt := range (&ops.QuotaView{}).Routes() {
+		idx[rt.Method+" "+ops.RoutePrefix+rt.Path] = rt.Server
 	}
 	return idx
 }
@@ -90,56 +94,38 @@ func fileDomainClass(pattern string) (router.Class, bool) {
 // 文件域与分享域由 Class 派生（ClassUser = 写子组）；其余域的写路由显式声明 Mutating。
 var mutatingPatterns = buildMutatingIndex()
 
+// addDeclaredRoutes 把一张路由声明表按「写面判定」登记进索引（泛型：各表的 H 类型不同）。
+func addDeclaredRoutes[H any](idx map[string]bool, prefix string, routes []router.Route[H], mutating func(router.Route[H]) bool) {
+	for _, rt := range routes {
+		idx[rt.Method+" "+prefix+rt.Path] = mutating(rt)
+	}
+}
+
+// userClassIsMutating 是文件族（ClassUser = 写子组）的写面判定。
+func userClassIsMutating[H any](rt router.Route[H]) bool { return rt.Server == router.ClassUser }
+
+// declaredMutatingField 取显式声明的 Mutating 位（其余域的写路由自述）。
+func declaredMutatingField[H any](rt router.Route[H]) bool { return rt.Mutating }
+
 func buildMutatingIndex() map[string]bool {
 	idx := map[string]bool{}
-	add := func(method, pattern string, mut bool) { idx[method+" "+pattern] = mut }
-
-	for _, rt := range fileDomainRoutes() {
-		add(rt.Method, rt.Path, rt.Server == router.ClassUser)
-	}
-	for _, rt := range share.Routes(share.Endpoints{}) {
-		add(rt.Method, share.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
-	}
-	for _, rt := range (&fileops.Service{}).Routes() {
-		add(rt.Method, fileops.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
-	}
-	for _, rt := range (filesmeta.Service{}).Routes() {
-		add(rt.Method, filesmeta.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
-	}
-	for _, rt := range (&externalsource.Service{}).Routes() {
-		add(rt.Method, externalsource.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
-	}
-	for _, rt := range cloudtasks.Routes() {
-		add(rt.Method, cloudtasks.RoutePrefix+rt.Path, rt.Mutating)
-	}
-	for _, rt := range notify.Routes(notify.Endpoints{}) {
-		add(rt.Method, notify.RoutePrefix+rt.Path, rt.Mutating)
-	}
-	for _, rt := range ai.Routes(ai.Endpoints{}) {
-		add(rt.Method, ai.RoutePrefix+rt.Path, rt.Mutating)
-	}
-	for _, rt := range (&verify.Service{}).Routes() {
-		add(rt.Method, verify.RoutePrefix+rt.Path, rt.Mutating)
-	}
-	for _, rt := range issues.NewIssuesAPI(nil).Routes() {
-		add(rt.Method, issues.RoutePrefix+rt.Path, rt.Mutating)
-	}
+	addDeclaredRoutes(idx, "", fileDomainRoutes(), userClassIsMutating)
+	addDeclaredRoutes(idx, share.RoutePrefix, share.Routes(share.Endpoints{}), userClassIsMutating)
+	addDeclaredRoutes(idx, fileops.RoutePrefix, (&fileops.Service{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, filesmeta.RoutePrefix, (filesmeta.Service{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, externalsource.RoutePrefix, (&externalsource.Service{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.QuotaView{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, cloudtasks.RoutePrefix, cloudtasks.Routes(), declaredMutatingField)
+	addDeclaredRoutes(idx, notify.RoutePrefix, notify.Routes(notify.Endpoints{}), declaredMutatingField)
+	addDeclaredRoutes(idx, ai.RoutePrefix, ai.Routes(ai.Endpoints{}), declaredMutatingField)
+	addDeclaredRoutes(idx, verify.RoutePrefix, (&verify.Service{}).Routes(), declaredMutatingField)
+	addDeclaredRoutes(idx, issues.RoutePrefix, issues.NewIssuesAPI(nil).Routes(), declaredMutatingField)
 	// mesh 视图（P2 收尾下放到 pkg/server/meshapi）：两条均为只读。
-	for _, rt := range meshview.New(meshview.Deps{}).Routes() {
-		add(rt.Method, meshview.RoutePrefix+rt.Path, rt.Mutating)
-	}
-	for _, rt := range syncRoutes() {
-		add(rt.Method, syncRoutePrefix+rt.Path, rt.Mutating)
-	}
-	for _, rt := range trash.New(trash.Deps{}).Routes() {
-		add(rt.Method, trash.RoutePrefix+rt.Path, rt.Mutating)
-	}
-	for _, rt := range opsRoutes() {
-		add(rt.Method, rt.Path, rt.Mutating)
-	}
-	for _, rt := range credentialRoutes() {
-		add(rt.Method, credentialRoutePrefix+rt.Path, rt.Mutating)
-	}
+	addDeclaredRoutes(idx, meshview.RoutePrefix, meshview.New(meshview.Deps{}).Routes(), declaredMutatingField)
+	addDeclaredRoutes(idx, syncRoutePrefix, syncRoutes(), declaredMutatingField)
+	addDeclaredRoutes(idx, trash.RoutePrefix, trash.New(trash.Deps{}).Routes(), declaredMutatingField)
+	addDeclaredRoutes(idx, "", opsRoutes(), declaredMutatingField)
+	addDeclaredRoutes(idx, credentialRoutePrefix, credentialRoutes(), declaredMutatingField)
 	return idx
 }
 

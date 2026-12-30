@@ -17,6 +17,7 @@ package server
 import (
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/ops"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -26,6 +27,14 @@ func (h *Handlers) volumeQuotaLayer(name string) *registry.QuotaVolume {
 		return nil
 	}
 	return h.volSet.QuotaVolumeFor("", name)
+}
+
+// quotaView 返回跨卷配额视图载体（`GET /api/quota` 的 HTTP 面，Phase 6 归域 pkg/server/ops）。
+func (h *Handlers) quotaView() *ops.QuotaView {
+	return ops.NewQuotaView(ops.QuotaViewDeps{
+		Volumes:    func() *registry.Set { return h.volSet },
+		QuotaLayer: h.volumeQuotaLayer,
+	})
 }
 
 // volumeUsage 返回卷当前已用字节（**唯一实现**，供列表/指标等消费）。

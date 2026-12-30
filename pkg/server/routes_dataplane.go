@@ -37,6 +37,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
 	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
+	"github.com/cocomhub/sproxy/pkg/server/ops"
 	"github.com/cocomhub/sproxy/pkg/server/ratelimit"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 	"github.com/cocomhub/sproxy/pkg/server/share"
@@ -84,6 +85,9 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 		bindHandler, h.routeWrapper)
 	// 文件自定义元数据（extra）读写：单一声明点是 `pkg/server/filesmeta`。
 	router.Register(srvMux, localMux, filesmeta.RoutePrefix, h.filesMetaSvc().Routes(),
+		bindHandler, h.routeWrapper)
+	// 跨卷配额视图（/api/quota）：单一声明点是 `pkg/server/ops`（Phase 6 归域）。
+	router.Register(srvMux, localMux, ops.RoutePrefix, h.quotaView().Routes(),
 		bindHandler, h.routeWrapper)
 
 	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(h.notifySvc.Endpoints()),
