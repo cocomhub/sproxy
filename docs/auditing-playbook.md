@@ -29,7 +29,7 @@
 
 | 看起来像 | 实际 | 为什么正确 |
 | --- | --- | --- |
-| staging 残留没人清 | `tempclean.CleanupStale`（唯一实现）+ 周期任务 | 注释记着历史「累积 208 个」已修 |
+| staging 残留没人清 | `tempclean.CleanupStale`（唯一实现）+ 周期任务 | 已覆盖固定父目录、历史前缀及全部 spool 前缀（`sproxy-dav-put-`/`sproxy-import-`/`sproxy-ffprobe-`/`sproxy-sync-spool-`/`sproxy-remote-write-`/`sproxy-preview-`/`baidupcs-*`）；`FreedBytes` 删除前统计 |
 | 删/改名后不失效缓存 | 缓存键含内容派生名 | 内容寻址，旧键自然读不到 |
 | `Delete`/`Rename` 只在启动时补传（`awaiting_upload`） | `recover.go` 明写「下次启动重试」 | **有意的设计取舍**（避免运行期重 IO）；后按用户裁定改为周期 |
 | 库代码 65 处 `panic` | 全是装配期/注册期**编程错误** fail-fast | 不是运行时输入导致 |
