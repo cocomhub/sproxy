@@ -11,12 +11,15 @@ package metaaudit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/server/asyncjob"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -99,11 +102,33 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 		func(rep registry.OrphanReclaimReport) any { return rep })
 }
 
+// maxReclaimBodyBytes 是回收请求体上限（结构极小，仅 backup_dir/dry_run）。
+const maxReclaimBodyBytes = 1 << 10
+
 // decodeReclaimRequest 解析回收请求（两端点同形）并校验「写模式必须给备份目录」。
+//
+// 请求体严格校验（销毁性操作入口）：
+//   - 空体 ⇒ 全用默认（dry-run，安全默认）；
+//   - 未知字段 / 畸形 JSON / 尾随多余内容 ⇒ 400（不得静默退回默认或忽略错误）；
+//   - 读至 EOF 触发 SproxySig bodyValidator 哈希比对，失败 ⇒ 400。
 func decodeReclaimRequest(w http.ResponseWriter, r *http.Request, needBackupMsg string) (strayReclaimRequest, bool, bool) {
 	var req strayReclaimRequest
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req) // 空体 ⇒ 全用默认（dry-run）
+		r.Body = http.MaxBytesReader(w, r.Body, maxReclaimBodyBytes)
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if derr := dec.Decode(&req); derr != nil && !errors.Is(derr, io.EOF) {
+			httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求体非法"})
+			return req, true, false
+		}
+		if derr := dec.Decode(&struct{}{}); derr != io.EOF {
+			httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求体含多余内容"})
+			return req, true, false
+		}
+		if verr := httpx.DrainAndVerifyBody(r); verr != nil {
+			httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求体校验失败"})
+			return req, true, false
+		}
 	}
 	dry := true
 	if req.DryRun != nil {
