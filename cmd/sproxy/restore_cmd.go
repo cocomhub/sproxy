@@ -138,44 +138,53 @@ func runRestorePlan(opts restorePlanOptions, out io.Writer) error {
 }
 
 func buildCLIRestorePlan(opts restorePlanOptions) (*databackup.RestorePlan, error) {
+	plan, _, err := buildCLIRestorePlanWithDigest(opts)
+	return plan, err
+}
+
+func buildCLIRestorePlanWithDigest(opts restorePlanOptions) (*databackup.RestorePlan, string, error) {
 	if strings.TrimSpace(opts.Archive) == "" {
-		return nil, errors.New("--archive 必填")
+		return nil, "", errors.New("--archive 必填")
 	}
 	archive := filepath.Clean(opts.Archive)
 	expectedSHA, err := expectedArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	key, err := loadArchiveKey(opts.EncryptKeyFile)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	manifest, _, err := databackup.VerifyArchiveFile(archive, key, expectedSHA)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	targets, err := parseRestoreTargetMap(opts.TargetMap)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return databackup.BuildRestorePlan(archive, manifest, databackup.RestoreOptions{
+	plan, err := databackup.BuildRestorePlan(archive, manifest, databackup.RestoreOptions{
 		TargetMap: targets, ConfigOut: opts.ConfigOut, JournalPath: opts.Journal, Force: opts.Force,
 	})
+	if err != nil {
+		return nil, "", err
+	}
+	return plan, expectedSHA, nil
 }
 
 func runRestoreApply(ctx context.Context, opts restoreApplyOptions, out io.Writer) error {
-	plan, err := prepareRestoreApply(opts)
+	plan, expectedSHA, err := prepareRestoreApply(opts)
 	if err != nil {
 		return err
 	}
+	return applyPreparedRestore(ctx, opts, plan, expectedSHA, out)
+}
+
+func applyPreparedRestore(ctx context.Context, opts restoreApplyOptions, plan *databackup.RestorePlan, expectedSHA string, out io.Writer) error {
 	if cerr := checkRestoreStorageNotRunning(plan); cerr != nil {
 		return cerr
 	}
 	key, err := loadArchiveKey(opts.EncryptKeyFile)
-	if err != nil {
-		return err
-	}
-	expectedSHA, err := expectedArchiveDigest(filepath.Clean(opts.Archive), opts.SHA256, opts.AllowNoSHA256)
 	if err != nil {
 		return err
 	}
@@ -189,11 +198,11 @@ func runRestoreApply(ctx context.Context, opts restoreApplyOptions, out io.Write
 	return emitRestoreReport(out, opts.JSON, report)
 }
 
-func prepareRestoreApply(opts restoreApplyOptions) (*databackup.RestorePlan, error) {
+func prepareRestoreApply(opts restoreApplyOptions) (*databackup.RestorePlan, string, error) {
 	if !opts.Offline {
-		return nil, errors.New("restore apply 需要显式 --offline（确认服务已停止）")
+		return nil, "", errors.New("restore apply 需要显式 --offline（确认服务已停止）")
 	}
-	return buildCLIRestorePlan(restorePlanOptions{
+	return buildCLIRestorePlanWithDigest(restorePlanOptions{
 		Archive: opts.Archive, TargetMap: opts.TargetMap, ConfigOut: opts.ConfigOut,
 		Journal: opts.Journal, Force: opts.Force, SHA256: opts.SHA256,
 		AllowNoSHA256: opts.AllowNoSHA256, EncryptKeyFile: opts.EncryptKeyFile,
