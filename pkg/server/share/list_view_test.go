@@ -50,6 +50,18 @@ func TestOrderLinks_Deterministic(t *testing.T) {
 	}
 }
 
+// TestBuildItems_ExpiresAtBoundaryIsExpired 到期边界（now == ExpiresAt）必须与
+// resolveAccess/Consume 同口径（!Before 即已过期）：旧实现用 now.After 在 Windows
+// 同 tick 下把已拒绝访问的链接在列表里显示为未过期。
+func TestBuildItems_ExpiresAtBoundaryIsExpired(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	items := BuildItems([]*Link{{Token: "t", Filename: "a.bin", CreatedAt: now.Add(-time.Hour), ExpiresAt: now}}, now)
+	if len(items) != 1 || !items[0].Expired {
+		t.Fatalf("now == ExpiresAt 应判已过期（与 Consume/resolveAccess 一致），got expired=%v", items[0].Expired)
+	}
+}
+
 // TestBuildItems_NeverLeaksPasswordHash 投影绝不带出口令哈希，只给布尔。
 func TestBuildItems_NeverLeaksPasswordHash(t *testing.T) {
 	t.Parallel()
