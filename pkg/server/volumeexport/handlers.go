@@ -167,8 +167,10 @@ func (s *Service) writeEntries(ctx context.Context, tw *tar.Writer, sources []vo
 	for _, sv := range sources {
 		entry, err := s.writeEntry(ctx, tw, sv)
 		if err != nil {
-			if strict {
-				s.logger.Warn("导出卷：strict 中止", "file", sv.relName, "error", err)
+			// 只有「打开/stat 源失败」可在宽松模式跳过（尚未写 header，tar 流仍完好）；
+			// 一旦写 header/内容失败，tar 流已不可恢复，必须中止（否则返回 200 + 残缺 tar）。
+			if strict || errors.Is(err, errExportStreamBroken) {
+				s.logger.Warn("导出卷：中止", "file", sv.relName, "error", err)
 				return written, warnings, err
 			}
 			warnings = append(warnings, fmt.Sprintf("%s: %v", sv.relName, err))
@@ -229,6 +231,10 @@ func SafeManifestName(name string) string {
 // errVolumeNotAllowed 是「指定卷不存在或无权限」的哨兵错误：调用方据此返回 403
 // （客户端错误），而不是 500（服务端故障）。
 var errVolumeNotAllowed = errors.New(msgVolumeNotAllowed)
+
+// errExportStreamBroken 表示 tar 流已进入条目内容写入阶段后失败（短读/读错/ctx 取消）：
+// tar.Writer 处于未写满状态，无法再追加后续条目或 manifest，调用方必须中止导出（严格模式与非严格模式同）。
+var errExportStreamBroken = errors.New("volumeexport: tar 流已损坏")
 
 func (s *Service) ListSources(owner, explicitVol string) ([]volumeExportSource, error) {
 	// 注意：**不能**在此对 `s.set() == nil` 提前返回 —— 无卷语义的旧装配路径
@@ -360,7 +366,7 @@ func (s *Service) writeEntry(ctx context.Context, tw *tar.Writer, src volumeExpo
 		Size:    info.Size(),
 		ModTime: info.ModTime(),
 	}); err != nil {
-		return ManifestEntry{}, err
+		return ManifestEntry{}, fmt.Errorf("%w: 写 tar header 失败: %v", errExportStreamBroken, err)
 	}
 	// 单次流式写入：checksum/size 直接来自实际写入 tar 的字节（限长到 header size，
 	// 防止读期间文件增长导致 tar 溢出；短读则报错不写 manifest）。不再在写完后二次重读
@@ -369,10 +375,10 @@ func (s *Service) writeEntry(ctx context.Context, tw *tar.Writer, src volumeExpo
 	limited := io.LimitReader(f, info.Size())
 	n, cerr := iocopy.CopyWithContext(ctx, tw, io.TeeReader(limited, h))
 	if cerr != nil {
-		return ManifestEntry{}, cerr
+		return ManifestEntry{}, fmt.Errorf("%w: 写入内容失败: %v", errExportStreamBroken, cerr)
 	}
 	if n != info.Size() {
-		return ManifestEntry{}, fmt.Errorf("文件在导出中被截断（期望 %d 字节，实际 %d）", info.Size(), n)
+		return ManifestEntry{}, fmt.Errorf("%w: 文件在导出中被截断（期望 %d 字节，实际 %d）", errExportStreamBroken, info.Size(), n)
 	}
 	return ManifestEntry{
 		Path:     filepath.ToSlash(src.rel),

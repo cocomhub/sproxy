@@ -2726,7 +2726,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   "mtime": 1750000000000000000, "checksum": "…", "ledger": "…"}], "warnings": ["…"]}`
   （`checksum` = 流式写入 tar 时同步计算（与实际写入字节一致，不二次重读源文件）；`ledger` = 台账登记值，供交叉校验）
 - 错误：枚举失败 → `500` `{"success": false, "message": "读取卷文件失败"}`（JSON，在写 tar 头之前）；
-  非 strict 下单条目失败仅记入 `warnings`
+  非 strict 下单条目**打开/stat 失败**仅记入 `warnings` 并继续；一旦 tar 条目已开始写内容后失败
+  （短读/读错/取消）拖流已损坏 ⇒ 中止导出（不再写后续条目/manifest，不返回残缺成功归档）
 
 ### GET /api/volumes/{name}/trace?path=&disk=
 
