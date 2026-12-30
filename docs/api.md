@@ -2823,7 +2823,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   ```
   - `target`（必填）：目标卷名（ACL 校验；外部卷走其写面）；`source`（可选，空 = 默认卷）
   - `verify`：传输后对目标 `Stat` 校验 size；`concurrent`：并发文件数（≤0 = 引擎默认 4）；
-    `exclude`：`path.Match` glob 排除
+    `exclude`：`path.Match` glob 排除（非法 glob ⇒ 400，不再静默忽略）
+  - 请求体严格校验：未知字段 / 尾随多余 JSON ⇒ 400
 - 增量语义：manifest（size+mtime）命中后仍 `Stat` 复核目标存在且 size 一致才跳过；目标被删除/截断会重新传输（不因陈旧 manifest 永久漏备份）。
 - manifest 原子写使用唯一临时键（并发备份同一目标不会互相覆盖/误删临时文件）；写/替换失败清理临时文件（清理失败只 Warn，不覆盖主错误）。
 - 响应（部分失败也 `200`）：
