@@ -355,6 +355,9 @@ BuildAt: 2026-06-01T12:00:00Z
 {"backup_dir":"/backup","dry_run":true}
 ```
 
+- 请求体严格校验：空体 ⇒ 默认 dry-run；未知字段 / 畸形 JSON / 尾随多余内容 / 读至 EOF 触发
+  SproxySig bodyValidator 哈希校验失败 ⇒ `400`（不触发回收、不改状态）。
+
 - 判据复用只读孤儿审计的 fail-closed 校验：引用集合 = 索引 + 逐容器重读**全部** file meta，
   池引用（dedup）单独保护；引用集合不可信（无 meta / 孤儿占比超阈值）⇒ 拒绝出清单，更拒绝删；
 - **异步语义**（与 `/gc`、`/reclaim-stray` 一致）：首触/`?refresh=1` ⇒ **202**；完成 ⇒ **200** `{state:"done", report}`；
@@ -370,6 +373,8 @@ BuildAt: 2026-06-01T12:00:00Z
 {"backup_dir":"/backup","dry_run":true}
 ```
 
+- 请求体严格校验：空体 ⇒ 默认 dry-run；未知字段 / 畸形 JSON / 尾随多余内容 / 读至 EOF 触发
+  SproxySig bodyValidator 哈希校验失败 ⇒ `400`（不触发回收、不改状态）。
 - 判据（fail-closed，逐条）：索引非空；meta 名不在索引；
   整文件 sha256 **命中某个索引文件 ⇒ 判为冗余 meta**（数据由索引内活文件承载）：**只删 meta blob、不删块**
   （块名由内容派生，很可能正被活文件使用），并在报告里计入 `duplicate_metas` 与 `items[].duplicate`；
