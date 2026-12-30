@@ -40,6 +40,10 @@ func NewCmdTree(factory clientfactory.Factory, ios cli.IOStreams, st *state.Stat
 			--depth 限制递归深度（0 = 不限）；--dirs-only 只显示目录。`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			depth, _ := cmd.Flags().GetInt("depth")
+			if depth < 0 {
+				return fmt.Errorf("--depth 不能为负数（收到 %d；0 = 不限）", depth)
+			}
 			if err := applyVolumeContext(cmd, st, args); err != nil {
 				return err
 			}
@@ -52,7 +56,6 @@ func NewCmdTree(factory clientfactory.Factory, ios cli.IOStreams, st *state.Stat
 			if err != nil {
 				return err
 			}
-			depth, _ := cmd.Flags().GetInt("depth")
 			dirsOnly, _ := cmd.Flags().GetBool("dirs-only")
 			jsonOut, _ := cmd.Flags().GetBool("json")
 			list := func(dir string) ([]client.FileInfo, error) {
