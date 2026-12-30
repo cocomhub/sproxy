@@ -401,3 +401,34 @@ func TestCommitBackupSidecar_RollsBackArchiveOnFailure(t *testing.T) {
 		t.Fatalf("失败后不应残留 sidecar 临时文件: %v", list)
 	}
 }
+
+func TestBackupCLI_VerifyPrintsWarnings(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	cacheDir := filepath.Join(filepath.Dir(root), "cache-disk")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgData, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData = append(cfgData, []byte("cache_pools:\n  - name: pool\n    storages:\n      - path: "+cacheDir+"\n")...)
+	if err := os.WriteFile(cfgPath, cfgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(filepath.Dir(root), "warn.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	out.Reset()
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive}, &out); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !strings.Contains(out.String(), "warning:") {
+		t.Fatalf("verify 文本输出应包含 warning: %s", out.String())
+	}
+}

@@ -395,6 +395,9 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "校验通过：%s（format=%s profile=%s entries=%d roots=%d）\n",
 		archive, rep.Format, rep.Profile, rep.Entries, rep.Roots)
+	for _, w := range rep.Warnings {
+		fmt.Fprintf(out, "  warning: %s\n", w)
+	}
 	return nil
 }
 
