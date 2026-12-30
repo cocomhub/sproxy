@@ -142,14 +142,15 @@ func buildCLIRestorePlan(opts restorePlanOptions) (*databackup.RestorePlan, erro
 		return nil, errors.New("--archive 必填")
 	}
 	archive := filepath.Clean(opts.Archive)
-	if err := verifyArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256); err != nil {
+	expectedSHA, err := expectedArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256)
+	if err != nil {
 		return nil, err
 	}
 	key, err := loadArchiveKey(opts.EncryptKeyFile)
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := loadArchiveManifest(archive, key)
+	manifest, _, err := databackup.VerifyArchiveFile(archive, key, expectedSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -249,16 +250,6 @@ func runRestoreRecover(opts restoreRecoverOptions, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "已按 journal 回滚/清理：%s\n", opts.Journal)
 	return nil
-}
-
-func loadArchiveManifest(archive string, key []byte) (databackup.Manifest, error) {
-	rd, err := openArchiveForRead(archive, key)
-	if err != nil {
-		return databackup.Manifest{}, err
-	}
-	defer rd.Close()
-	manifest, _, err := databackup.VerifyArchive(rd)
-	return manifest, err
 }
 
 func parseRestoreTargetMap(raw []string) (map[string]string, error) {
