@@ -554,3 +554,24 @@ func TestHandleImport_UnauthorizedVolumeIs403BeforeBody(t *testing.T) {
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// TestWriteEntries_AbortsOnBrokenTarStream 锁定 tar 流一旦进入条目内容写入阶段后失败（短读/
+// 读错误/ctx 取消）必须中止导出：此时 tar.Writer 处于「条目未写满」的损坏态，继续下一条只会
+// 让 archive/tar 报 missed writing，非 strict 若把它当 warning 吞掉会返回 200 + 残缺 tar。
+func TestWriteEntries_AbortsOnBrokenTarStream(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.writeUserFile(t, "a.txt", "alpha")
+	f.writeUserFile(t, "b.txt", "beta")
+	sources, err := f.svc.ListSources("alice", "main")
+	if err != nil || len(sources) != 2 {
+		t.Fatalf("ListSources: %v (%d)", err, len(sources))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 让首个条目 WriteHeader 后、字节拷贝阶段立即失败
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if _, _, werr := f.svc.writeEntries(ctx, tw, sources, false); werr == nil {
+		t.Fatal("条目内容写入失败后 tar 流已损坏，必须中止（不得以 warning 吞掉继续写）")
+	}
+}
