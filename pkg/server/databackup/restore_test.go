@@ -2196,3 +2196,44 @@ func TestApplyRestore_ExternalStateSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("外部状态快照未恢复: %v %q", rErr, data)
 	}
 }
+
+func TestRecoverRestoreJournal_RejectsOversizedAndTooManyEntries(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	t.Run("oversized", func(t *testing.T) {
+		t.Parallel()
+		p := filepath.Join(base, "big-journal.json")
+		if err := os.WriteFile(p, bytes.Repeat([]byte(" "), maxRestoreJournalBytes+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(p); err == nil || !strings.Contains(err.Error(), "过大") {
+			t.Fatalf("超大 journal 应拒绝, got %v", err)
+		}
+	})
+	t.Run("too_many_targets", func(t *testing.T) {
+		t.Parallel()
+		p := filepath.Join(base, "many-targets.json")
+		j := &RestoreJournal{Format: RestoreJournalFormat, Targets: make([]JournalTarget, maxRestoreJournalTargets+1)}
+		if err := writeRestoreJournal(p, j); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(p); err == nil || !strings.Contains(err.Error(), "目标数量过多") {
+			t.Fatalf("超多 target journal 应拒绝, got %v", err)
+		}
+	})
+	t.Run("too_many_created_dirs", func(t *testing.T) {
+		t.Parallel()
+		p := filepath.Join(base, "many-dirs.json")
+		dirs := make([]string, maxRestoreJournalCreatedDirs+1)
+		for i := range dirs {
+			dirs[i] = filepath.Join(base, ".sproxy-restore-x", fmt.Sprintf("d%d", i))
+		}
+		j := &RestoreJournal{Format: RestoreJournalFormat, CreatedDirs: dirs}
+		if err := writeRestoreJournal(p, j); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverRestoreJournal(p); err == nil || !strings.Contains(err.Error(), "created_dirs 数量过多") {
+			t.Fatalf("超多 created_dirs journal 应拒绝, got %v", err)
+		}
+	})
+}

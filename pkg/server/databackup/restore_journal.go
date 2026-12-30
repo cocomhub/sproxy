@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,12 @@ import (
 )
 
 const RestoreJournalFormat = "sproxy-restore-journal/v1"
+
+const (
+	maxRestoreJournalBytes       = 4 << 20
+	maxRestoreJournalTargets     = 4096
+	maxRestoreJournalCreatedDirs = 4096
+)
 
 const (
 	JournalStateStaged     = "staged"
@@ -87,9 +94,9 @@ func writeRestoreJournal(path string, j *RestoreJournal) error {
 }
 
 func readRestoreJournal(path string) (*RestoreJournal, error) {
-	data, err := os.ReadFile(path)
+	data, err := readRestoreJournalBytes(path)
 	if err != nil {
-		return nil, fmt.Errorf("databackup: 读取 restore journal %q 失败: %w", path, err)
+		return nil, err
 	}
 	var j RestoreJournal
 	if err := json.Unmarshal(data, &j); err != nil {
@@ -97,6 +104,9 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 	}
 	if j.Format != RestoreJournalFormat {
 		return nil, fmt.Errorf("databackup: 不支持的 restore journal 格式 %q", j.Format)
+	}
+	if err := validateRestoreJournalLimits(&j); err != nil {
+		return nil, err
 	}
 	seenRoots := make(map[string]struct{}, len(j.Targets))
 	for i := range j.Targets {
@@ -117,6 +127,35 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 		return nil, err
 	}
 	return &j, nil
+}
+
+func readRestoreJournalBytes(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("databackup: 读取 restore journal %q 失败: %w", path, err)
+	}
+	data, rerr := io.ReadAll(io.LimitReader(f, maxRestoreJournalBytes+1))
+	cerr := f.Close()
+	if rerr != nil {
+		return nil, fmt.Errorf("databackup: 读取 restore journal %q 失败: %w", path, rerr)
+	}
+	if cerr != nil {
+		return nil, fmt.Errorf("databackup: 关闭 restore journal %q 失败: %w", path, cerr)
+	}
+	if len(data) > maxRestoreJournalBytes {
+		return nil, fmt.Errorf("databackup: restore journal 过大（超过 %d 字节）", maxRestoreJournalBytes)
+	}
+	return data, nil
+}
+
+func validateRestoreJournalLimits(j *RestoreJournal) error {
+	if len(j.Targets) > maxRestoreJournalTargets {
+		return fmt.Errorf("databackup: restore journal 目标数量过多（%d > %d）", len(j.Targets), maxRestoreJournalTargets)
+	}
+	if len(j.CreatedDirs) > maxRestoreJournalCreatedDirs {
+		return fmt.Errorf("databackup: restore journal created_dirs 数量过多（%d > %d）", len(j.CreatedDirs), maxRestoreJournalCreatedDirs)
+	}
+	return nil
 }
 
 func validateJournalCreatedDirs(j *RestoreJournal) error {
