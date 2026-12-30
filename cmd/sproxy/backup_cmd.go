@@ -319,25 +319,35 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
 	return nil
 }
 
-func verifyArchiveDigest(archive, expected string, allowNoSHA256 bool) error {
+func expectedArchiveDigest(archive, expected string, allowNoSHA256 bool) (string, error) {
 	expected = strings.TrimSpace(expected)
-	if expected == "" {
-		sd, ok, err := databackup.ReadSHA256Sidecar(archive)
-		if err != nil {
-			return err
-		}
-		if ok {
-			expected = sd
-		} else if !allowNoSHA256 {
-			return errors.New("缺少 sha256 sidecar（用 --sha256 指定期望摘要，或 --allow-no-sha256 降级仅校验内容）")
-		}
+	if expected != "" {
+		return expected, nil
+	}
+	sd, ok, err := databackup.ReadSHA256Sidecar(archive)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return sd, nil
+	}
+	if !allowNoSHA256 {
+		return "", errors.New("缺少 sha256 sidecar（用 --sha256 指定期望摘要，或 --allow-no-sha256 降级仅校验内容）")
+	}
+	return "", nil
+}
+
+func verifyArchiveDigest(archive, expected string, allowNoSHA256 bool) error {
+	resolved, err := expectedArchiveDigest(archive, expected, allowNoSHA256)
+	if err != nil {
+		return err
 	}
 	actual, err := databackup.SHA256File(archive)
 	if err != nil {
 		return fmt.Errorf("计算归档 sha256 失败: %w", err)
 	}
-	if expected != "" && !strings.EqualFold(expected, actual) {
-		return fmt.Errorf("归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
+	if resolved != "" && !strings.EqualFold(resolved, actual) {
+		return fmt.Errorf("归档 sha256 不匹配: 期望 %s 实际 %s", resolved, actual)
 	}
 	return nil
 }

@@ -174,9 +174,13 @@ func runRestoreApply(ctx context.Context, opts restoreApplyOptions, out io.Write
 	if err != nil {
 		return err
 	}
+	expectedSHA, err := expectedArchiveDigest(filepath.Clean(opts.Archive), opts.SHA256, opts.AllowNoSHA256)
+	if err != nil {
+		return err
+	}
 	report, err := databackup.ApplyRestore(ctx, filepath.Clean(opts.Archive), databackup.RestoreOptions{
 		TargetMap: planTargetMap(plan), ConfigOut: opts.ConfigOut, JournalPath: opts.Journal,
-		Force: opts.Force, KeepUnknown: opts.KeepUnknown, EncryptKey: key,
+		Force: opts.Force, KeepUnknown: opts.KeepUnknown, EncryptKey: key, ArchiveSHA256: expectedSHA,
 	})
 	if err != nil {
 		return err
