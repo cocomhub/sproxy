@@ -93,7 +93,7 @@ func TestRestoreCLI_RejectsRunningTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Release()
-	manifest, err := loadArchiveManifest(archive, nil)
+	manifest, _, err := databackup.VerifyArchiveFile(archive, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

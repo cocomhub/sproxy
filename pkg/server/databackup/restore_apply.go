@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,7 +24,7 @@ import (
 
 // ApplyRestore 校验归档并执行多 root 事务恢复（staging → journal → switch；失败自动回滚）。
 func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) (*RestoreReport, error) {
-	manifest, err := verifyArchiveFile(archivePath, opts.EncryptKey, opts.ArchiveSHA256)
+	manifest, _, err := VerifyArchiveFile(archivePath, opts.EncryptKey, opts.ArchiveSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -60,35 +59,6 @@ func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) 
 		return nil, failRestoreWithRollback(plan.JournalPath, journal, err)
 	}
 	return report, nil
-}
-
-func verifyArchiveFile(path string, key []byte, expectedSHA string) (Manifest, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return Manifest{}, fmt.Errorf("databackup: 打开归档 %q 失败: %w", path, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	raw := io.TeeReader(f, h)
-	rd, err := OpenArchiveReader(raw, key)
-	if err != nil {
-		return Manifest{}, err
-	}
-	manifest, _, err := VerifyArchive(rd)
-	if err != nil {
-		return Manifest{}, err
-	}
-	if _, derr := io.Copy(io.Discard, raw); derr != nil {
-		return Manifest{}, fmt.Errorf("databackup: 读取归档剩余数据失败: %w", derr)
-	}
-	expected := strings.TrimSpace(expectedSHA)
-	if expected != "" {
-		actual := hex.EncodeToString(h.Sum(nil))
-		if !strings.EqualFold(expected, actual) {
-			return Manifest{}, fmt.Errorf("databackup: 归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
-		}
-	}
-	return manifest, nil
 }
 
 func prepareRestoreJournal(plan *RestorePlan, now time.Time) (*RestoreJournal, error) {

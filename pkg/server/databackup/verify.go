@@ -499,3 +499,34 @@ func ReadSHA256Sidecar(archivePath string) (string, bool, error) {
 	}
 	return fields[0], true, nil
 }
+
+// VerifyArchiveFile 打开归档文件并在同一次读取流中校验内容结构 + 原始字节 SHA-256。
+// expectedSHA 非空时要求磁盘字节摘要一致（大小写不敏感），避免先算摘要再另行打开的 TOCTOU。
+func VerifyArchiveFile(path string, key []byte, expectedSHA string) (Manifest, VerifyReport, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 打开归档 %q 失败: %w", path, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	raw := io.TeeReader(f, h)
+	rd, err := OpenArchiveReader(raw, key)
+	if err != nil {
+		return Manifest{}, VerifyReport{}, err
+	}
+	manifest, report, err := VerifyArchive(rd)
+	if err != nil {
+		return Manifest{}, VerifyReport{}, err
+	}
+	if _, derr := io.Copy(io.Discard, raw); derr != nil {
+		return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 读取归档剩余数据失败: %w", derr)
+	}
+	expected := strings.TrimSpace(expectedSHA)
+	if expected != "" {
+		actual := hex.EncodeToString(h.Sum(nil))
+		if !strings.EqualFold(expected, actual) {
+			return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
+		}
+	}
+	return manifest, report, nil
+}

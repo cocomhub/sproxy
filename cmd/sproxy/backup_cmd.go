@@ -295,19 +295,15 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
 		return errors.New("--archive 必填")
 	}
 	archive := filepath.Clean(opts.Archive)
-	if err := verifyArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256); err != nil {
+	expectedSHA, err := expectedArchiveDigest(archive, opts.SHA256, opts.AllowNoSHA256)
+	if err != nil {
 		return err
 	}
 	key, err := loadArchiveKey(opts.EncryptKeyFile)
 	if err != nil {
 		return err
 	}
-	rd, err := openArchiveForRead(archive, key)
-	if err != nil {
-		return err
-	}
-	defer rd.Close()
-	rep, err := databackup.Verify(rd)
+	_, rep, err := databackup.VerifyArchiveFile(archive, key, expectedSHA)
 	if err != nil {
 		return err
 	}
@@ -335,21 +331,6 @@ func expectedArchiveDigest(archive, expected string, allowNoSHA256 bool) (string
 		return "", errors.New("缺少 sha256 sidecar（用 --sha256 指定期望摘要，或 --allow-no-sha256 降级仅校验内容）")
 	}
 	return "", nil
-}
-
-func verifyArchiveDigest(archive, expected string, allowNoSHA256 bool) error {
-	resolved, err := expectedArchiveDigest(archive, expected, allowNoSHA256)
-	if err != nil {
-		return err
-	}
-	actual, err := databackup.SHA256File(archive)
-	if err != nil {
-		return fmt.Errorf("计算归档 sha256 失败: %w", err)
-	}
-	if resolved != "" && !strings.EqualFold(resolved, actual) {
-		return fmt.Errorf("归档 sha256 不匹配: 期望 %s 实际 %s", resolved, actual)
-	}
-	return nil
 }
 
 func printBackupPlan(out io.Writer, plan *databackup.Plan) {
