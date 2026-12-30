@@ -886,6 +886,8 @@ sproxy restore recover --journal /tmp/restore.json
 - 归档摘要一致性：`backup verify` / `restore plan` / `restore apply` 均在打开归档的同一次读取流中同时完成内容校验与磁盘字节 sha256 核对（期望值来自 `--sha256` / `.sha256` sidecar；无 sidecar 需 `--allow-no-sha256`）；`restore apply` 复用计划阶段解析并固定的期望摘要，在写入目标前再次同流核对（不重新读取 sidecar），即使归档与 sidecar 被同时替换也会拒绝。
 - 并发互斥：`restore apply` / `restore recover` 会为目标 root、配置输出与 journal 获取进程级排他锁（临时目录下 `sproxy-restore-locks/`）；同一路径已有恢复/回滚进行中时 fail-closed 拒绝，避免两个恢复进程互相 rename/回滚破坏目标。
 - 失败回滚会清理本次为 staging/配置输出新建的空父目录（记录于 journal `created_dirs`，仅逆序删除仍为空者）；journal 恢复时校验 `created_dirs` 必须是目标父目录祖先，拒绝外部目录。
+- 恢复计划会提示目标/配置旁已存在的历史 `.pre-restore-*` 备份数量（不会自动清理，需人工确认/清理）。
+- 属性保留边界：仅保留文件类型（常规/目录/符号链接/硬链接）、低 12 位 Unix 权限（含 setuid/setgid/sticky，Windows 按 `os.Chmod` 能力）、size、mtime、SHA-256；不保留 `uid/gid`、ACL、xattr、Windows ADS、稀疏文件布局。
 - `logging.file` 与外部卷 `extra.local_root` 若位于被映射 root 外：恢复时 `logging.file` 重定位到 `<config-out 同目录>/logs/<原文件名>`（若该路径落在恢复目标 root 内则改用 `logs-1`、`logs-2`…），`extra.local_root` 移除（回落后端默认临时目录），并在恢复报告 `warnings` 中显式列出；相对路径保持不变。
 - `restore recover` 会校验 journal 内 staging/pre-restore 路径结构（同父目录、内部命名模式、禁止文件系统根）后才执行回滚；同时要求 journal 为普通文件（拒绝符号链接/目录），Unix 下要求权限 0600（宽权限拒绝）；journal 大小上限 4 MiB、targets/created_dirs 各上限 4096 条；journal 文件本身仍应来自可信恢复现场。
 - 恢复只支持物理 root 映射；嵌套 `covered_by` root 自动按外层目标推导；配置中的 `storage_root`、静态卷 root、
