@@ -534,6 +534,9 @@ func NewCmdCloudGroupDownload(factory clientfactory.Factory, ios cli.IOStreams, 
 		Short: "下载组内指定子任务的原始文件",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if verr := validateNonNegativeIntFlag(cmd, "concurrency", "0 = 不限制"); verr != nil {
+				return verr
+			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
 				ios.WriteErrLine(errFmtInitClientPrint, err)
