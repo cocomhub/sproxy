@@ -3501,6 +3501,8 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
   - `volume` 非空 = 只核该卷视图；空 = 全部视图
   - `force` 保留给客户端语义扩展（当前实现不改变行为：巡检重叠时直接返回 `concurrent`）
   - owner 由请求身份派生；**owner 为空（管理员/未认证）⇒ 全租户巡检**
+  - 请求体严格解析：未知字段（如 `volumne` 拼错）/ 尾部多余 JSON 或垃圾 / 读至 EOF 触发
+    SproxySig bodyValidator 哈希校验失败 ⇒ `400`（不会静默退化成全卷巡检）
 - 响应：`200` + `Report`
   ```json
   {"total": 10, "ok": 8, "mismatched": [{"path": "user/a.txt", "expected": "...", "actual": "..."}],

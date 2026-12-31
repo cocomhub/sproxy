@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
@@ -40,7 +41,13 @@ func (s *Service) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		Volume string `json:"volume"`
 		Force  bool   `json:"force"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（volume 拼错会退化成全卷巡检）
+	if err := dec.Decode(&req); err != nil {
+		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": msgBadRequestBody})
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": msgBadRequestBody})
 		return
 	}
