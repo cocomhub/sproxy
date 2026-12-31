@@ -173,6 +173,8 @@ var routeTableFiles = []string{
 	"pkg/server/archive/routes.go",
 	// 2026-12-14 Phase 6 P6-3k：公开探针与基础端点（5 条）的声明点归域 health。
 	"pkg/server/health/health.go",
+	// 2026-12-14 Phase 6 P6-3l：/api/config 两条路由的声明点归域 configview。
+	"pkg/server/configview/routes.go",
 	"pkg/server/verify/routes.go",
 }
 

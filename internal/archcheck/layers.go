@@ -343,6 +343,8 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/archive": 2,
 	// 公开探针与基础端点（Phase 6 归域）：依赖 router ⇒ G2（与 trash/share 同层）。
 	"github.com/cocomhub/sproxy/pkg/server/health": 2,
+	// 运行时配置 HTTP 面（Phase 6 归域）：依赖 config + router ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/configview": 2,
 	// 跨 hub 中继转发（server 作用域）：依赖 tunnel/hub(L1)/sproxysig(0) ⇒ G2；
 	// 装配根（RelayStreamHandler）持有 *FederationForwarder，同层 import 合法。
 	"github.com/cocomhub/sproxy/pkg/server/federation": 2,

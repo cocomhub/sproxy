@@ -45,8 +45,6 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		{Method: "GET", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: uiPrefsRoute((*uiprefs.Service).HandleUIPrefs)},
 		{Method: "PUT", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: uiPrefsRoute((*uiprefs.Service).HandleUpdateUIPrefs), Mutating: true},
 		// 运行时配置（GET 读 / PUT 改；SIGHUP 只覆盖软配置）。
-		{Method: "GET", Path: "/api/config", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).configHandler},
-		{Method: "PUT", Path: "/api/config", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).updateConfigHandler, Mutating: true},
 		// mesh 只读视图（owner 过滤即边界，不挂 fileRoute 角色门禁）。
 		// 统计 / 用量 / 备份 / checksum 台账 / URL 解析 / 事件流。
 		{Method: "POST", Path: "/api/backup", Server: router.ClassAuth, Local: router.ClassTunnel, H: backupRoute((*backupview.Service).HandleBackup), Mutating: true},

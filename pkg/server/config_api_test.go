@@ -23,6 +23,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 
+	"github.com/cocomhub/sproxy/pkg/server/configview"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
@@ -43,7 +44,7 @@ func TestConfigAPI_WebTunnelField(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 
-	var cfg configResponse
+	var cfg configview.Response
 	if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestConfig_GetConfig(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 
-	var cfg configResponse
+	var cfg configview.Response
 	if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestConfig_UpdateLogFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer getResp.Body.Close()
-	var shown configResponse
+	var shown configview.Response
 	if decErr := json.NewDecoder(getResp.Body).Decode(&shown); decErr != nil {
 		t.Fatalf("decode: %v", decErr)
 	}
@@ -266,7 +267,7 @@ func TestConfig_UpdateMaxUploadBytes(t *testing.T) {
 		t.Fatal(gerr)
 	}
 	defer gr.Body.Close()
-	var cfg configResponse
+	var cfg configview.Response
 	if err := json.NewDecoder(gr.Body).Decode(&cfg); err != nil {
 		t.Fatal(err)
 	}

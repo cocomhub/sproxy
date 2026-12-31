@@ -32,6 +32,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/archive"
 	"github.com/cocomhub/sproxy/pkg/server/auditview"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
+	"github.com/cocomhub/sproxy/pkg/server/configview"
 	"github.com/cocomhub/sproxy/pkg/server/dedupview"
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
@@ -129,6 +130,7 @@ func buildMutatingIndex() map[string]bool {
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.Du{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, archive.RoutePrefix, (&archive.Service{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, health.RoutePrefix, (&health.Service{}).Routes(), declaredMutatingField)
+	addDeclaredRoutes(idx, configview.RoutePrefix, (&configview.Service{}).Routes(), declaredMutatingField)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.UsageReport{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.StatsView{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, dedupview.RoutePrefix, (&dedupview.Service{}).Routes(), userClassIsMutating)
