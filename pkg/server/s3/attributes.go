@@ -91,8 +91,29 @@ func (s *Service) s3GetObjectAttributes(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "s3: 属性读取失败", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
+	modtime := fi.ModTime()
+	w.Header().Set("Last-Modified", modtime.UTC().Format(http.TimeFormat))
 	etag := s.s3ObjectETag(r.Context(), root, rel)
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	// 条件请求：与 HEAD/GET 同口径（If-Match 已在 dispatch 预检；此处处理
+	// If-Unmodified-Since 412 与 If-None-Match/If-Modified-Since 304）。
+	if ifUnmodifiedSinceFailed(r, modtime) {
+		writePutPreconditionFailed(w)
+		return
+	}
+	if notModified(r, etag, modtime) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	s.writeGetObjectAttributesXML(w, r, root, rel, attrs, etag, size)
+}
+
+// writeGetObjectAttributesXML 渲染 GetObjectAttributesOutput XML（按请求属性子集）。
+func (s *Service) writeGetObjectAttributesXML(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string,
+	attrs map[string]bool, etag string, size int64,
+) {
 	w.Header().Set(headerContentType, "application/xml")
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><GetObjectAttributesOutput>`)
