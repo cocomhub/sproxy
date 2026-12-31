@@ -40,6 +40,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/transfer"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // archiveUsage 按 owner 登记归档产物在租户 archive 桶的已确认占用（归档名 → 字节），
@@ -484,11 +485,17 @@ func (s *Service) archiveTargetCharge(volName, owner, fsRel, userRel string) int
 	if n, ok := s.deps.Volumes.PhysFootprint(volName, owner, userRel); ok && n > 0 {
 		return n
 	}
-	fs, _, _, ok := s.deps.Volumes.TransferFS(owner, volName)
+	fs, _, vol, ok := s.deps.Volumes.TransferFS(owner, volName)
 	if !ok || fs == nil {
 		return 0
 	}
 	if e, err := fs.Stat(context.Background(), fsRel); err == nil && e != nil {
+		// 本地 at-rest 加密卷：fs.Stat（经 rootfs）返回**逻辑明文** P，而写路径按物理密文 C
+		// 记账（`storage.EncryptedPhysicalSize(P)`，与 files.RootPhysSizer/Save 同公式）⇒
+		// 必须折算，否则 owner Scope/卷池按 P 少记 C−P（幽灵泄漏、可超配额）。
+		if s.deps.Volumes.IsLocal(owner, volName) && volume.ExtraBool(vol.Extra, "encrypt") {
+			return storage.EncryptedPhysicalSize(e.Size)
+		}
 		return e.Size
 	}
 	return 0
