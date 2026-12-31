@@ -869,7 +869,7 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
 - `backup create --include-external-files`（显式 opt-in）：把 TLS cert/key/client_ca、credential master key、
   Vault token/CA、Hub persist/dht/xfer identity/federation persist/peer CA、卷 `extra.encrypt_key_file`
   等普通外部文件以 0600 复制进归档（位于已备份 root 内的跳过；缺失/非普通文件/复制期间变化 fail-closed；
-  `logging.file` 与 `binary_path` 仍不纳入）；归档新增 `external_files` root（`files/NNNN`）与
+  `logging.file` 与 `binary_path` 仍不纳入）；归档新增 `external_files` root（`files/NNNN`）与 收集外部文件时对这两类未纳入项输出 warning，提示需按新环境人工处理。
   `manifest.external_files` 映射；恢复必须 `--target-map external_files=<目录>`，配置中等于旧路径的标量会
   自动改写为 `<目标>/files/NNNN`（已纳入的文件不再重复 warning）。
 - 归档创建对每个普通文件复制后复查 size/mtime，备份期间文件被并发修改即失败（不静默产出不一致归档）；

@@ -993,3 +993,39 @@ func TestMetaProfileLayout_AuthoritativeCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectExternalFiles_WarnsExcludedLoggingAndBinary(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "data")
+	mustMkdir(t, root)
+	cert := filepath.Join(base, "cert.pem")
+	mustWrite(t, cert, []byte("CERT"))
+	logFile := filepath.Join(base, "sproxy.log")
+	mustWrite(t, logFile, []byte("LOG"))
+	bin := filepath.Join(base, "plugin.bin")
+	mustWrite(t, bin, []byte("BIN"))
+	cfg := &config.Config{
+		StorageRoot: root,
+		Logging:     config.LoggingConfig{File: logFile},
+		TLS:         config.TLSConfig{CertFile: cert},
+		Volumes: []config.VolumeConfig{{
+			Name: "v1", Type: "webdav", Extra: map[string]any{"binary_path": bin},
+		}},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs, warnings, err := CollectExternalFiles(cfg, plan)
+	if err != nil {
+		t.Fatalf("CollectExternalFiles: %v", err)
+	}
+	if len(specs) != 1 || specs[0].Name != "tls.cert_file" {
+		t.Fatalf("仅 TLS 证书应纳入外部文件: %+v", specs)
+	}
+	joined := strings.Join(warnings, "\n")
+	if !strings.Contains(joined, "logging.file") || !strings.Contains(joined, "volume:v1.binary_path") {
+		t.Fatalf("应告警未纳入的 logging.file/binary_path: %s", joined)
+	}
+}

@@ -408,3 +408,68 @@ func TestBackupRestoreCLI_IncludeExternalFilesSymlinkSource(t *testing.T) {
 		t.Fatalf("恢复配置未指向 symlink 解析后的外部文件: %s", rawCfg)
 	}
 }
+
+func TestBackupRestoreCLI_ExternalFilesExistingTargetBoundary(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	certPath := filepath.Join(base, "cert.pem")
+	keyPath := filepath.Join(base, "key.pem")
+	if err := os.WriteFile(certPath, []byte("CERT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgData := strings.Join([]string{"storage_root: " + root, "tls:", "  cert_file: " + certPath, "  key_file: " + keyPath, ""}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "existing-ext.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, IncludeExternalFiles: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	extTarget := filepath.Join(base, "existing-ext")
+	if err := os.MkdirAll(extTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extTarget, "old.txt"), []byte("OLD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgOut := filepath.Join(base, "existing-restored.yaml")
+	journal := filepath.Join(base, "existing-journal.json")
+	// 无 --force：已存在非空 external_files 目标应拒绝且不破坏旧内容。
+	err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive:   archive,
+		TargetMap: []string{"storage=" + filepath.Join(base, "existing-root"), "external_files=" + extTarget},
+		ConfigOut: cfgOut, Journal: journal, Offline: true,
+	}, &out)
+	if err == nil {
+		t.Fatal("已存在非空 external_files 目标且未 --force 应拒绝")
+	}
+	if data, rerr := os.ReadFile(filepath.Join(extTarget, "old.txt")); rerr != nil || string(data) != "OLD" {
+		t.Fatalf("拒绝时不应破坏旧目标内容: %v %q", rerr, data)
+	}
+	// --force：成功恢复，旧目标保留为 .pre-restore-* 目录。
+	out.Reset()
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, Force: true,
+		TargetMap: []string{"storage=" + filepath.Join(base, "existing-root2"), "external_files=" + extTarget},
+		ConfigOut: cfgOut, Journal: journal, Offline: true,
+	}, &out); err != nil {
+		t.Fatalf("force restore existing external target: %v", err)
+	}
+	if data, rerr := os.ReadFile(filepath.Join(extTarget, "files", "0001")); rerr != nil || string(data) != "CERT" {
+		t.Fatalf("force 恢复后外部文件不符: %v %q", rerr, data)
+	}
+	preBackups, _ := filepath.Glob(extTarget + ".pre-restore-*")
+	if len(preBackups) != 1 {
+		t.Fatalf("force 恢复应保留旧目标备份，实际 %v", preBackups)
+	}
+	if data, rerr := os.ReadFile(filepath.Join(preBackups[0], "old.txt")); rerr != nil || string(data) != "OLD" {
+		t.Fatalf("旧目标备份内容不符: %v %q", rerr, data)
+	}
+}
