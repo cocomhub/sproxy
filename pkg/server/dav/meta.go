@@ -170,7 +170,7 @@ func (d *davMetaFS) Delete(ctx context.Context, p string) error {
 // files.Service.RemoveDir：释放配额/卷池/目录足迹、清理 checksum 台账/标签/事件与 sidecar。
 // 旧的裸 FS.Delete 只清 sidecar（主文件与目录配额永不释放）。未装配 FileService/路径空走原路径。
 func (d *davMetaFS) deleteViaFileService(ctx context.Context, p string) (bool, error) {
-	if d.deps.FileService == nil || d.owner == "" {
+	if d.deps.FileService == nil {
 		return false, nil
 	}
 	svc := d.deps.FileService()
@@ -211,7 +211,7 @@ func (d *davMetaFS) MakeDir(ctx context.Context, p string) error {
 }
 
 func (d *davMetaFS) makeDirViaFileService(ctx context.Context, p string) (bool, error) {
-	if d.deps.FileService == nil || d.owner == "" {
+	if d.deps.FileService == nil {
 		return false, nil
 	}
 	svc := d.deps.FileService()
@@ -241,7 +241,7 @@ func (d *davMetaFS) Rename(ctx context.Context, from, to string) error {
 // 标签、版本目录、meta sidecar、配额转移与审计/事件（旧实现裸 FS.Rename + 手工搬 sidecar
 // 会留下旧路径台账/标签/版本孤儿）。WebDAV MOVE 无 checksum 头 ⇒ SkipChecksumVerify。
 func (d *davMetaFS) renameViaFileService(ctx context.Context, from, to string) (bool, error) {
-	if d.deps.FileService == nil || d.owner == "" {
+	if d.deps.FileService == nil {
 		return false, nil
 	}
 	svc := d.deps.FileService()
