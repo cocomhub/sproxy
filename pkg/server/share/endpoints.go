@@ -116,8 +116,14 @@ func (s *Service) parseCreateRequest(w http.ResponseWriter, r *http.Request) (*s
 		return nil, false
 	}
 	var req shareCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（创建分享入口）
+	if err := dec.Decode(&req); err != nil {
 		sendJSON(w, CreateResponse{Success: false, Message: "请求体解析失败"}, http.StatusBadRequest)
+		return nil, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSON(w, CreateResponse{Success: false, Message: "请求体含多余内容"}, http.StatusBadRequest)
 		return nil, false
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
