@@ -1482,6 +1482,9 @@ CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-o
 
 创建存档任务（压缩/解压缩）。请求体含 `{sources: [...], target: "...", action: "compress|decompress"}` 等。
 
+- 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig
+  bodyValidator 哈希校验失败 ⇒ `400`（不开始流式归档）。
+
 ### GET /api/archive-dir
 
 获取可存档目录列表。
