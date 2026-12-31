@@ -63,8 +63,6 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "POST", Path: "/upload/complete", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadComplete},
 		{Method: "GET", Path: "/download/chunk", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).downloadChunk},
 		// 读标签（2026-12，配套 sclient tag show）：只读，不改状态。
-		{Method: "POST", Path: "/api/archive", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).archiveHandler},
-		{Method: "GET", Path: "/api/archive-dir", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).archiveDirHandler},
 		{Method: "GET", Path: "/api/versions", Server: router.ClassReader, Local: router.ClassTunnel, H: versioningRoute((*versioning.Service).HandleList)},
 		{Method: "POST", Path: "/api/versions/restore", Server: router.ClassUser, Local: router.ClassTunnel, H: versioningRoute((*versioning.Service).HandleRestore)},
 		{Method: "DELETE", Path: "/api/versions", Server: router.ClassUser, Local: router.ClassTunnel, H: versioningRoute((*versioning.Service).HandleDelete)},

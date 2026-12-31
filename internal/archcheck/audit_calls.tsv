@@ -12,7 +12,7 @@ pkg/files/trash.go	1
 pkg/files/write_ops.go	6	
 pkg/server/ai_embed_wiring.go	1	
 pkg/server/ai_wiring.go	1	AI HTTP 面的审计出口（窄回调注入 pkg/server/ai，5 个端点的业务审计走它）
-pkg/server/archive.go	1	
+pkg/server/archive_wiring.go	1	归档打包端点已归域 pkg/server/archive；本文件是其审计出口的唯一注入映射
 pkg/server/backends/backends.go	4	
 pkg/server/backends_wiring.go	1	装配层把窄审计回调适配成 AuditEvent（backends 包不得依赖装配根类型）
 pkg/server/backup_wiring.go	2	

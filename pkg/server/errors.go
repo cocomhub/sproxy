@@ -31,8 +31,6 @@ const (
 	headerContentType  = httpx.HeaderContentType
 	headerFileChecksum = httpx.HeaderFileChecksum
 	headerFileMTime    = httpx.HeaderFileMTime // stat/download 的修改时间（UnixNano）
-	// headerContentDisposition 是下载响应文件名头（archive 下载共用）。
-	headerContentDisposition = httpx.HeaderContentDisposition
 
 	// Content-Type 值常量
 	contentTypeJSON        = httpx.ContentTypeJSON
