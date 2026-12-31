@@ -109,6 +109,11 @@ func planExcludedRules(profile Profile) []ExcludedRule {
 }
 
 func appendProfilePlanDetails(plan *Plan, cfg *config.Config, profile Profile, opts PlanOptions) {
+	if profile == ProfileMeta {
+		layout := MetaProfileLayoutSpec()
+		plan.MetaLayout = &layout
+		return
+	}
 	if profile != ProfileFull {
 		return
 	}

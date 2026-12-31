@@ -18,8 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 type archiveWriter struct {
@@ -221,41 +219,41 @@ func skipMetaDir(rel string) bool {
 	parts := strings.Split(rel, "/")
 	if len(parts) == 1 {
 		name := parts[0]
-		if name == "meta" || name == "state" {
+		if name == metaLayoutMetaDir || name == metaLayoutLegacyState {
 			return false
 		}
 		if name == "__local_volumes" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "__") {
 			return true
 		}
-		return storage.IsReservedBucketName(name)
+		return isExcludedMetaBucket(name)
 	}
 	if len(parts) == 2 {
-		if parts[0] == "state" && isOwnerStateDataBucket(parts[1]) {
+		if parts[0] == metaLayoutLegacyState && isOwnerStateDataBucket(parts[1]) {
 			// top-level state 同时可能是 owner=state 的租户根：跳过其数据桶，保护用户内容不被 meta 归档带入。
 			return true
 		}
-		if parts[0] != "meta" && parts[0] != "state" {
-			return parts[1] != "meta"
+		if parts[0] != metaLayoutMetaDir && parts[0] != metaLayoutLegacyState {
+			return parts[1] != metaLayoutOwnerMetaDir
 		}
 	}
 	return false
 }
 
 func isOwnerStateDataBucket(seg string) bool {
-	return seg != "meta" && storage.IsReservedBucketName(seg)
+	return seg != metaLayoutOwnerMetaDir && isExcludedMetaBucket(seg)
 }
 
 func includeMetaFile(rel string) bool {
-	if rel == "LAYOUT_VERSION" {
+	if rel == metaLayoutVersionFile {
 		return true
 	}
 	parts := strings.Split(rel, "/")
 	switch {
-	case len(parts) >= 2 && parts[0] == "state":
+	case len(parts) >= 2 && parts[0] == metaLayoutLegacyState:
 		return len(parts) < 3 || !isOwnerStateDataBucket(parts[1])
-	case len(parts) >= 2 && parts[0] == "meta":
+	case len(parts) >= 2 && parts[0] == metaLayoutMetaDir:
 		return true
-	case len(parts) >= 3 && parts[1] == "meta" && !storage.IsReservedBucketName(parts[0]):
+	case len(parts) >= 3 && parts[1] == metaLayoutOwnerMetaDir && !isExcludedMetaBucket(parts[0]):
 		return true
 	default:
 		return false

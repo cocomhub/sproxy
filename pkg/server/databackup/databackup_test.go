@@ -14,11 +14,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
@@ -903,5 +905,91 @@ func TestValidateManifestLimitsAndLongEntryName(t *testing.T) {
 	if err := validateCreateInput(plan, CreateOptions{}); err == nil ||
 		!strings.Contains(err.Error(), "备份 root 数量过多") {
 		t.Fatalf("Create 应拒绝超多 roots, got %v", err)
+	}
+}
+
+func TestMetaProfileLayout_AuthoritativeCoverage(t *testing.T) {
+	t.Parallel()
+	spec := MetaProfileLayoutSpec()
+	if spec.LayoutVersionFile != "LAYOUT_VERSION" || spec.OwnerMetaSubdir != "meta" {
+		t.Fatalf("meta layout 常量漂移: %+v", spec)
+	}
+	if strings.Join(spec.TopLevelRoots, ",") != "meta,state" {
+		t.Fatalf("meta layout top roots 漂移: %+v", spec.TopLevelRoots)
+	}
+	buckets := storage.ReservedBucketNames()
+	var excluded []string
+	for _, b := range buckets {
+		if b != "meta" {
+			excluded = append(excluded, b)
+		}
+	}
+	slices.Sort(excluded)
+	if strings.Join(spec.ExcludedBuckets, ",") != strings.Join(excluded, ",") {
+		t.Fatalf("meta layout 排除桶漂移: got=%v want=%v", spec.ExcludedBuckets, excluded)
+	}
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "state"))
+	mustMkdir(t, filepath.Join(root, "alice", "meta", "volume"))
+	mustMkdir(t, filepath.Join(root, "stranger", "meta", "deep"))
+	mustWrite(t, filepath.Join(root, "LAYOUT_VERSION"), []byte("2\n"))
+	mustWrite(t, filepath.Join(root, "stranger.txt"), []byte("x"))
+	mustWrite(t, filepath.Join(root, "state", "top.json"), []byte("{}"))
+	mustWrite(t, filepath.Join(root, "alice", "meta", "volume", "v.json"), []byte("{}"))
+	mustWrite(t, filepath.Join(root, "stranger", "meta", "deep", "x.json"), []byte("{}"))
+	var include, exclude []string
+	for _, b := range buckets {
+		mustMkdir(t, filepath.Join(root, b))
+		mustMkdir(t, filepath.Join(root, "alice", b))
+		mustMkdir(t, filepath.Join(root, "state", b))
+		mustMkdir(t, filepath.Join(root, "meta", b))
+		mustMkdir(t, filepath.Join(root, "alice", "meta", b))
+		mustWrite(t, filepath.Join(root, b, "data.bin"), []byte("x"))
+		mustWrite(t, filepath.Join(root, "alice", b, "data.bin"), []byte("x"))
+		mustWrite(t, filepath.Join(root, "state", b, "data.bin"), []byte("x"))
+		mustWrite(t, filepath.Join(root, "meta", b, "data.bin"), []byte("x"))
+		mustWrite(t, filepath.Join(root, "alice", "meta", b, "data.bin"), []byte("x"))
+		include = append(include,
+			"meta/"+b+"/data.bin",
+			"alice/meta/"+b+"/data.bin",
+		)
+		if b == "meta" {
+			include = append(include, "meta/data.bin", "alice/meta/data.bin", "state/meta/data.bin")
+			continue
+		}
+		exclude = append(exclude,
+			b+"/data.bin",
+			"alice/"+b+"/data.bin",
+			"state/"+b+"/data.bin",
+		)
+	}
+	cfg := &config.Config{StorageRoot: root}
+	plan, err := BuildPlan(cfg, ProfileMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.MetaLayout == nil || strings.Join(plan.MetaLayout.ExcludedBuckets, ",") != strings.Join(spec.ExcludedBuckets, ",") {
+		t.Fatalf("plan 应输出权威 meta layout: %+v", plan.MetaLayout)
+	}
+	var buf bytes.Buffer
+	m, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf)
+	if err != nil {
+		t.Fatalf("Create meta: %v", err)
+	}
+	got := map[string]bool{}
+	for _, e := range m.Entries {
+		if e.Root == "storage" && e.Type == "file" {
+			got[e.Path] = true
+		}
+	}
+	for _, p := range append(include, "LAYOUT_VERSION", "state/top.json", "alice/meta/volume/v.json", "stranger/meta/deep/x.json") {
+		if !got[p] {
+			t.Fatalf("meta 归档缺少权威路径 %s", p)
+		}
+	}
+	for _, p := range append(exclude, "stranger.txt") {
+		if got[p] {
+			t.Fatalf("meta 归档不应包含非元数据路径 %s", p)
+		}
 	}
 }

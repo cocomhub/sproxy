@@ -479,3 +479,19 @@ func TestBackupCLI_PlanIncludeExternalFiles(t *testing.T) {
 		t.Fatalf("plan 应包含将纳入的外部文件清单: %s", txt)
 	}
 }
+
+func TestBackupCLI_PlanMetaShowsLayout(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	_ = root
+	var out bytes.Buffer
+	if err := runBackupPlan(cfgPath, backupPlanOptions{Profile: "meta"}, &out); err != nil {
+		t.Fatalf("plan meta: %v", err)
+	}
+	txt := out.String()
+	if !strings.Contains(txt, "meta-layout version_file=LAYOUT_VERSION") ||
+		!strings.Contains(txt, "excluded_buckets=") ||
+		strings.Contains(txt, "excluded_buckets=meta") {
+		t.Fatalf("meta plan 应展示权威 layout 且不含 meta 桶: %s", txt)
+	}
+}

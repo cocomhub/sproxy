@@ -491,6 +491,13 @@ func printBackupPlan(out io.Writer, plan *databackup.Plan) {
 	for _, d := range plan.ExternalDependencies {
 		fmt.Fprintf(out, "  external %s %s path=%s required=%v %s\n", d.Type, d.Name, d.Path, d.Required, d.Detail)
 	}
+	if plan.MetaLayout != nil {
+		fmt.Fprintf(out, "  meta-layout version_file=%s top_roots=%s owner_meta=%s excluded_buckets=%s\n",
+			plan.MetaLayout.LayoutVersionFile,
+			strings.Join(plan.MetaLayout.TopLevelRoots, ","),
+			plan.MetaLayout.OwnerMetaSubdir,
+			strings.Join(plan.MetaLayout.ExcludedBuckets, ","))
+	}
 	for _, w := range plan.Warnings {
 		fmt.Fprintf(out, "  warning: %s\n", w)
 	}
