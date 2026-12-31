@@ -15,6 +15,7 @@ package uiprefs
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
@@ -202,6 +204,10 @@ func (s *Service) HandleUpdateUIPrefs(w http.ResponseWriter, r *http.Request) {
 		httpjson.SendError(w, http.StatusBadRequest, msgInvalidRequestBody)
 		return
 	}
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		httpjson.SendError(w, http.StatusBadRequest, msgInvalidRequestBody)
+		return
+	}
 	if req.Delete == nil {
 		httpjson.SendError(w, http.StatusBadRequest, "delete 不能为空")
 		return
@@ -247,5 +253,14 @@ func decodeSmallJSON(r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(nil, r.Body, 4096)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("请求体含多余内容")
+	}
+	return nil
 }

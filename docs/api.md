@@ -3432,6 +3432,7 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
 ```
 
 - `default_mode` ∈ `soft` / `hard`（大小写不敏感）；其它值 ⇒ **400 且不落盘**（破坏性语义不接受含糊值）。
+- 请求体严格解析（≤ 4 KiB）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator 哈希校验失败 ⇒ **400 且不落盘**。
 - 响应：`{"prefs": {"delete": {"default_mode": "<生效值>"}}}`；审计动作 `ui_prefs_update`。
 - 语义边界（**重要**）：本配置**不改变任何 API 默认语义**——`POST /delete` 不带 `soft` 仍是硬删、
   `/api/batch/delete` 不带 `soft` 仍是硬删（CLI/脚本零回归）。配置只决定 **Web 页面**删除时
