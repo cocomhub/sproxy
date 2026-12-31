@@ -6,6 +6,7 @@ package cloudtasks
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -36,12 +37,22 @@ func (s *Service) RetryTasks(w http.ResponseWriter, r *http.Request, owner strin
 		Limit                   int    `json:"limit"`
 		IncludeCompletedDamaged bool   `json:"include_completed_damaged"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
 		return
 	}
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeError(w, http.StatusBadRequest, msgBadRequest)
+		return
+	}
+	if req.Limit < 0 {
+		s.writeError(w, http.StatusBadRequest, "limit 不能为负数")
 		return
 	}
 	if req.TaskID == "" && req.URL == "" && req.TransferPath == "" && req.GroupID == "" {

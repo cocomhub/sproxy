@@ -1331,10 +1331,10 @@ CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-o
 | `transfer_volume` | 按转存目标卷匹配（必须与 `transfer_path` 同时给出，否则 400） |
 | `group_id` | 按任务组 |
 | `force` | 透传 `ResumeTask(force)` |
-| `limit` | 最多重试数量（0 = 不限） |
+| `limit` | 最多重试数量（0 = 不限；负数 ⇒ 400） |
 | `include_completed_damaged` | 是否把 `completed` 且完整性 `damaged` 也纳入（重下自愈） |
 
-响应：`{"success":bool,"retried":["task-id"...],"errors":{"task-id":"原因"}}`；
+请求体按严格 JSON 对象解析（未知字段 / 尾部多余内容 ⇒ 400）。响应：`{"success":bool,"retried":["task-id"...],"errors":{"task-id":"原因"}}`；
 `retried` 为空且 `errors` 非空 ⇒ `409`（例如任务仍在运行）。匹配顺序稳定为**创建时间升序**
 （同时间按 ID 升序），`limit` 截取最早的前 N 个。审计动作 `cloud_task_retry`。
 
