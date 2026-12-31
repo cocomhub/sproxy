@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/archive"
 )
 
 type archiveErrAtEOFReader struct {
@@ -39,7 +41,7 @@ func TestArchiveDecodeBody_Strict(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/api/archive", strings.NewReader(c.body))
-			if _, ok := archiveDecodeBody(rec, req); ok {
+			if _, ok := archive.DecodeArchiveBody(rec, req); ok {
 				t.Fatalf("%s：非法请求体必须拒绝", c.name)
 			}
 			if rec.Code != http.StatusBadRequest {
@@ -51,7 +53,7 @@ func TestArchiveDecodeBody_Strict(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/archive", nil)
 		req.Body = &archiveErrAtEOFReader{data: valid}
-		if _, ok := archiveDecodeBody(rec, req); ok {
+		if _, ok := archive.DecodeArchiveBody(rec, req); ok {
 			t.Fatal("bodyValidator EOF 失败必须拒绝")
 		}
 		if rec.Code != http.StatusBadRequest {

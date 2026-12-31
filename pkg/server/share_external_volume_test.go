@@ -230,7 +230,7 @@ func TestArchive_ExternalVolumeFailsLoudly(t *testing.T) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	req := httptest.NewRequest(http.MethodPost, "/api/archive", nil)
-	fileErr, aborted := h.archiveWriteFiles(tw, req, "anonymous", []string{"arch/doc.txt"}, testLogger())
+	fileErr, aborted := h.archiveSvc().WriteFilesToTar(tw, req, "anonymous", []string{"arch/doc.txt"}, testLogger())
 	_ = tw.Close()
 	if aborted != nil {
 		t.Fatalf("不应因客户端断开中止: %v", aborted)

@@ -32,6 +32,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
+	"github.com/cocomhub/sproxy/pkg/server/archive"
 	"github.com/cocomhub/sproxy/pkg/server/auditview"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 	"github.com/cocomhub/sproxy/pkg/server/dedupview"
@@ -96,6 +97,9 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	router.Register(srvMux, localMux, ops.RoutePrefix, h.usageReport().Routes(),
 		bindHandler, h.routeWrapper)
 	router.Register(srvMux, localMux, ops.RoutePrefix, h.statsView().Routes(),
+		bindHandler, h.routeWrapper)
+	// 归档打包（/api/archive、/api/archive-dir）：单一声明点是 `pkg/server/archive`。
+	router.Register(srvMux, localMux, archive.RoutePrefix, h.archiveSvc().Routes(),
 		bindHandler, h.routeWrapper)
 	// 审计读面（/api/audit /export /cold/seg）：单一声明点是 `pkg/server/auditview`。
 	router.Register(srvMux, localMux, auditview.RoutePrefix, h.auditView().Routes(),

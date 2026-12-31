@@ -24,6 +24,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
 
+	"github.com/cocomhub/sproxy/pkg/server/archive"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
@@ -207,13 +208,13 @@ func TestArchiveDirSingleVolumeSource_ValidatesDirectory(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	srcs, ok := archiveDirSingleVolumeSource(rec, tnt, "user/dir")
-	if !ok || len(srcs) != 1 || srcs[0].userRel != "user/dir" {
+	srcs, ok := archive.ArchiveDirSingleVolumeSource(rec, tnt, "user/dir")
+	if !ok || len(srcs) != 1 || srcs[0].UserRel() != "user/dir" {
 		t.Fatalf("目录应以单一源返回: ok=%v srcs=%+v", ok, srcs)
 	}
 
 	rec = httptest.NewRecorder()
-	if _, ok := archiveDirSingleVolumeSource(rec, tnt, "user/missing"); ok {
+	if _, ok := archive.ArchiveDirSingleVolumeSource(rec, tnt, "user/missing"); ok {
 		t.Fatal("目录不存在必须拒绝")
 	}
 	if rec.Code != http.StatusNotFound {
@@ -221,7 +222,7 @@ func TestArchiveDirSingleVolumeSource_ValidatesDirectory(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	if _, ok := archiveDirSingleVolumeSource(rec, tnt, "user/file.bin"); ok {
+	if _, ok := archive.ArchiveDirSingleVolumeSource(rec, tnt, "user/file.bin"); ok {
 		t.Fatal("文件路径不得作为归档目录")
 	}
 	if rec.Code != http.StatusBadRequest {
