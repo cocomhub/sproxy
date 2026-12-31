@@ -32,8 +32,8 @@ func volumeRWMux(h *Handlers, actor string) *http.ServeMux {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
-	mux.HandleFunc("GET /download", wrap(h.download))
-	mux.HandleFunc("HEAD /api/files/stat", wrap(h.stat))
+	mux.HandleFunc("GET /download", wrap(h.ensureFileopsService().Download))
+	mux.HandleFunc("HEAD /api/files/stat", wrap(h.ensureFileopsService().Stat))
 	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
 	mux.HandleFunc("POST /rename", wrap(h.ensureFileopsService().Rename))
 	mux.HandleFunc("GET /api/files", wrap(h.ensureFileopsService().ListFiles))

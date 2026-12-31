@@ -287,18 +287,3 @@ func (h *Handlers) resolveCloudTaskPath(r *http.Request, name string) (*download
 // （resolveDownloadPath：kind 白名单 / 跨卷读定位 / 云任务归属校验 / 归档名单文件名校验），
 // 经接缝 Deps.ResolveDownloadPath 交给领域包消费；错误类型 *downloadPathError 也留在本层，
 // 由 files_service.go 的 toFilesHTTPError 映射为领域的 HTTPError。
-
-// download 是 GET /download 的薄适配（实体：files.Service.Download）。
-func (h *Handlers) download(w http.ResponseWriter, r *http.Request) {
-	h.fileService().Download(w, r)
-}
-
-// stat 是 HEAD /api/files/stat 的薄适配（实体：files.Service.Stat）。
-func (h *Handlers) stat(w http.ResponseWriter, r *http.Request) {
-	h.fileService().Stat(w, r)
-}
-
-// locateByChecksum 是 GET /api/files/locate 的薄适配（实体：files.Service.LocateByChecksumHTTP）。
-func (h *Handlers) locateByChecksum(w http.ResponseWriter, r *http.Request) {
-	h.fileService().LocateByChecksumHTTP(w, r)
-}

@@ -53,9 +53,6 @@ const filesRoutePrefix = ""
 // 本表只剩文件域中仍依赖装配编排的条目。
 func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Request)] {
 	return []router.Route[func(*Handlers, http.ResponseWriter, *http.Request)]{
-		{Method: "GET", Path: "/download", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).download},
-		{Method: "HEAD", Path: "/api/files/stat", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).stat},
-		{Method: "GET", Path: "/api/files/locate", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).locateByChecksum},
 		{Method: "POST", Path: "/upload/init", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadInit},
 		{Method: "POST", Path: "/upload/chunk", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadChunk},
 		{Method: "GET", Path: "/upload/status", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadStatus},

@@ -76,7 +76,7 @@ func actorCloudMux(h *Handlers, actor string) *http.ServeMux {
 	mux.HandleFunc("POST /api/cloud/groups/{id}/cancel", wrap(h.cloudTaskHandler(h.cloudTaskService().CancelGroup)))
 	mux.HandleFunc("DELETE /api/cloud/groups/{id}", wrap(h.cloudTaskHandler(h.cloudTaskService().DeleteGroup)))
 	mux.HandleFunc("POST /api/cloud/groups/{id}/archive", wrap(h.cloudTaskHandler(h.cloudTaskService().ArchiveGroup)))
-	mux.HandleFunc("HEAD /api/files/stat", wrap(h.stat))
+	mux.HandleFunc("HEAD /api/files/stat", wrap(h.ensureFileopsService().Stat))
 	return mux
 }
 

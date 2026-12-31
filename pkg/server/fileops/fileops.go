@@ -81,6 +81,21 @@ func (s *Service) ListFiles(w http.ResponseWriter, r *http.Request) {
 	s.dispatch(w, r, (*files.Service).ListFiles)
 }
 
+// Download 是 `GET /download` 的 HTTP 面（实体：files.Service.Download）。
+func (s *Service) Download(w http.ResponseWriter, r *http.Request) {
+	s.dispatch(w, r, (*files.Service).Download)
+}
+
+// Stat 是 `HEAD /api/files/stat` 的 HTTP 面（实体：files.Service.Stat）。
+func (s *Service) Stat(w http.ResponseWriter, r *http.Request) {
+	s.dispatch(w, r, (*files.Service).Stat)
+}
+
+// LocateByChecksum 是 `GET /api/files/locate` 的 HTTP 面（实体：files.Service.LocateByChecksumHTTP）。
+func (s *Service) LocateByChecksum(w http.ResponseWriter, r *http.Request) {
+	s.dispatch(w, r, (*files.Service).LocateByChecksumHTTP)
+}
+
 // LocateVolumes 是 `GET /api/volumes/locate` 的 HTTP 面（显式卷定位候选）。
 func (s *Service) LocateVolumes(w http.ResponseWriter, r *http.Request) {
 	s.dispatch(w, r, (*files.Service).LocateVolumesHTTP)

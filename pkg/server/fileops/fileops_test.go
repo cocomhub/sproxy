@@ -69,6 +69,9 @@ func TestRoutes_TableShape(t *testing.T) {
 		"POST /api/batch/delete":      {router.ClassUser},
 		"POST /api/batch/rename":      {router.ClassUser},
 		"POST /api/checksums/rebuild": {router.ClassAuth},
+		"GET /download":               {router.ClassReader},
+		"HEAD /api/files/stat":        {router.ClassReader},
+		"GET /api/files/locate":       {router.ClassReader},
 	}
 	routes := New(Deps{}).Routes()
 	if len(routes) != len(want) {
