@@ -13,7 +13,6 @@ package files
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -98,7 +97,7 @@ func batchRenameMessage(err error) string {
 func (s *Service) BatchRename(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	var req BatchRenameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if derr := decodeStrictJSONBody(r, &req); derr != nil {
 		s.sendJSON(w, UploadResponse{Success: false, Message: "无法解析请求体"}, http.StatusBadRequest)
 		return
 	}

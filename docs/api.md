@@ -253,7 +253,7 @@ BuildAt: 2026-06-01T12:00:00Z
 批量重命名的成功条目带 `renamed` / `unchanged`（源=目标短路）。失败条目无 `outcome`。
 
 
-批量删除文件（continue-on-error 模式）。请求体 JSON：
+批量删除文件（continue-on-error 模式）。请求体为严格 JSON（未知字段 / 尾部多余内容 ⇒ 400）。请求体 JSON：
 
 ```json
 {
@@ -284,7 +284,7 @@ BuildAt: 2026-06-01T12:00:00Z
 
 ### POST /api/batch/rename
 
-批量重命名 / 移动文件（continue-on-error 模式）。请求体 JSON：
+批量重命名 / 移动文件（continue-on-error 模式）。请求体为严格 JSON（未知字段 / 尾部多余内容 ⇒ 400）。请求体 JSON：
 
 ```json
 {
@@ -672,7 +672,7 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 
 ### POST /upload/init
 
-初始化分块上传会话。请求体 JSON：
+初始化分块上传会话。请求体为严格 JSON（未知字段 / 尾部多余内容 ⇒ 400）。请求体 JSON：
 
 ```jso
 
@@ -748,7 +748,7 @@ n
 
 ### POST /upload/complete
 
-合并所有分块。请求体 JSON：`{"upload_id": "..."}`。
+合并所有分块。请求体为严格 JSON（未知字段 / 尾部多余内容 ⇒ 400）：`{"upload_id": "..."}`。
 
 服务端会按序读取所有 chunk 文件、流式合并、再次计算完整文件 SHA-256 并与
 `file_checksum` 对比。校验失败时**不保留**已合并文件。
