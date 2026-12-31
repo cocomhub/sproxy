@@ -1404,6 +1404,8 @@ JSON 解析——未知字段 / 尾部多余内容 ⇒ 400，且读完 body 触�
 ### POST /api/cloud/archive
 
 批量归档（请求体含任务 ID 列表）。支持与单任务相同的 `target_volume` 统一转存语义。
+单任务 / 批量 / 组归档三入口请求体均按严格 JSON 解析（未知字段 / 尾部多余内容 ⇒ 400，并读至
+EOF 触发 SproxySig 哈希校验）。
 
 
 ### POST /api/cloud/groups/{id}/archive

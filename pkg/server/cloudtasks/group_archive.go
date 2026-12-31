@@ -13,14 +13,12 @@
 package cloudtasks
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"time"
 
-	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -125,14 +123,7 @@ func (s *Service) ArchiveGroup(w http.ResponseWriter, r *http.Request, owner str
 // archiveGroupParseRequest 解析归档请求体（限 1 MiB + bodyValidator EOF 哈希校验）。
 // 返回 false 表示已回错误响应包。
 func (s *Service) archiveGroupParseRequest(w http.ResponseWriter, r *http.Request) (req CloudArchiveRequest, ok bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeJSON(w, CloudArchiveResult{Success: false, Message: msgInvalidRequestBody}, http.StatusBadRequest)
-		return req, false
-	}
-	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+	if !s.decodeArchiveBody(w, r, 1<<20, &req) {
 		return req, false
 	}
 	return req, true

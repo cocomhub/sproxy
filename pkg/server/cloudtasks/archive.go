@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -312,6 +313,27 @@ func (s *Service) ArchiveBatch(w http.ResponseWriter, r *http.Request, owner str
 	}, http.StatusOK)
 }
 
+// decodeArchiveBody 严格解析云归档请求体（单任务/批量/组共用）：MaxBytesReader 限长、
+// 未知字段/尾部多余内容 400，并读至 EOF 触发 bodyValidator 哈希校验。
+func (s *Service) decodeArchiveBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		s.writeJSON(w, CloudArchiveResult{Success: false, Message: msgInvalidRequestBody}, http.StatusBadRequest)
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+		return false
+	}
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 // archivePrepare 校验云任务（存在 + completed + 归属请求者）、解析请求体、
 // 推导任务源文件路径（任务 owner 租户 cloud 桶）。任一失败已写响应并返回 ok=false。
 func (s *Service) archivePrepare(w http.ResponseWriter, r *http.Request, owner, taskID string) (task *cloud.CloudTask, req CloudArchiveRequest, srcTnt *storage.Tenant, srcRel string, ok bool) {
@@ -331,15 +353,8 @@ func (s *Service) archivePrepare(w http.ResponseWriter, r *http.Request, owner, 
 		return task, req, nil, "", false
 	}
 
-	// 解析请求体
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeJSON(w, CloudArchiveResult{Success: false, Message: msgInvalidRequestBody}, http.StatusBadRequest)
-		return task, req, nil, "", false
-	}
-	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+	// 解析请求体（严格 JSON + 读到 EOF 触发 SproxySig bodyValidator 哈希校验）
+	if !s.decodeArchiveBody(w, r, 1<<20, &req) {
 		return task, req, nil, "", false
 	}
 
@@ -479,15 +494,7 @@ func (s *Service) archiveBatchToVolume(w http.ResponseWriter, r *http.Request, o
 // archiveBatchParse 解析批量归档请求体并校验 task_ids 数量（1..100）。
 // 失败已写响应并返回 ok=false。
 func (s *Service) archiveBatchParse(w http.ResponseWriter, r *http.Request) (req CloudArchiveBatchRequest, ok bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeJSON(w, CloudArchiveResult{Success: false, Message: msgInvalidRequestBody}, http.StatusBadRequest)
-		return req, false
-	}
-	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+	if !s.decodeArchiveBody(w, r, 1<<20, &req) {
 		return req, false
 	}
 
