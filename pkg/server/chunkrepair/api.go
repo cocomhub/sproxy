@@ -20,11 +20,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/api"
+	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -47,28 +49,8 @@ func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少卷名"}, http.StatusBadRequest)
 		return
 	}
-	var req chunkRepairRequest
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields() // 未知字段不得静默忽略（销毁性写模式入口）
-	if derr := dec.Decode(&req); derr != nil {
-		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
-			http.StatusBadRequest)
-		return
-	}
-	if derr := dec.Decode(&struct{}{}); derr != io.EOF {
-		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
-			http.StatusBadRequest)
-		return
-	}
-	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
-	if derr := httpx.DrainAndVerifyBody(r); derr != nil {
-		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
-			http.StatusBadRequest)
-		return
-	}
-	if req.Path == "" {
-		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少 path"}, http.StatusBadRequest)
+	req, reqOK := decodeChunkRepairRequest(w, r)
+	if !reqOK {
 		return
 	}
 	owner := storage.NormalizeOwner(s.ownerFor(r))
@@ -96,7 +78,10 @@ func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 			"message": "source / source_url / from_parity / from_volume_copy 只能给一个"}, http.StatusBadRequest)
 		return
 	}
-	rel := s.userRelForRequest(r, req.Path)
+	rel, relOK := s.repairRelForRequest(w, r, req.Path)
+	if !relOK {
+		return
+	}
 	out, err := repairChunksFromRequest(s, r, req, rel, rep)
 	if err != nil {
 		// 远端源参数不可用属**调用方错误**（URL/协议/白名单）⇒ 400，不能伪装成服务端故障。
@@ -114,6 +99,54 @@ func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		Detail: "dry_run=" + strconv.FormatBool(req.DryRun) + " backup=" + req.BackupDir,
 	})
 	sendJSONResponse(w, map[string]any{"success": true, "report": out}, http.StatusOK)
+}
+
+// decodeChunkRepairRequest 严格解析修复请求体并读至 EOF（失败已回包）。
+func decodeChunkRepairRequest(w http.ResponseWriter, r *http.Request) (chunkRepairRequest, bool) {
+	var req chunkRepairRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（销毁性写模式入口）
+	if derr := dec.Decode(&req); derr != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
+			http.StatusBadRequest)
+		return req, false
+	}
+	if derr := dec.Decode(&struct{}{}); derr != io.EOF {
+		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
+			http.StatusBadRequest)
+		return req, false
+	}
+	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
+	if derr := httpx.DrainAndVerifyBody(r); derr != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
+			http.StatusBadRequest)
+		return req, false
+	}
+	if req.Path == "" {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少 path"}, http.StatusBadRequest)
+		return req, false
+	}
+	return req, true
+}
+
+// repairRelForRequest 归一并校验修复目标路径（拒绝父段/内部保留前缀）。
+func (s *Service) repairRelForRequest(w http.ResponseWriter, r *http.Request, p string) (string, bool) {
+	rel := s.userRelForRequest(r, p)
+	if hasParentPathSegment(p) || hasParentPathSegment(rel) {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "无效的 path"}, http.StatusBadRequest)
+		return "", false
+	}
+	if _, err := pathguard.ValidateFilePath(rel); err != nil || pathguard.HasServiceInternalPrefix(rel) {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "无效的 path"}, http.StatusBadRequest)
+		return "", false
+	}
+	return rel, true
+}
+
+// hasParentPathSegment 报告路径是否含 `..` 段（不依赖 Clean，避免被归一后绕过）。
+func hasParentPathSegment(p string) bool {
+	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
 }
 
 // resolveChunkMissingIssue 在修复成功后闭环 `blob_chunk_missing` 事项（nil 安全）。
