@@ -178,8 +178,14 @@ func TestV2_CardsModePacksShortFieldsOnOneRow(t *testing.T) {
 	}
 
 	// 短字段（卷/大小/时间）必须并排：至少有两格 top 相同且 left 不同。
-	rows, err := page.Evaluate(`() => {
+	// **测量必须放进 `WaitForFunction`（行存在的那一帧）**：`waitLoc` 通过后、`Evaluate`
+	// 执行前，卷列表到达会触发一次 `load()`（`files-view.js` 的 `load()` 先清空表体再请求），
+	// 此时 `#v2-file-body tr` 短暂为 null ⇒ CI 实测 `Cannot read properties of null (reading 'cells')`
+	// （连续两次命中）。返回 null 让 Playwright 自动重试到行真的存在；返回对象则照常断言
+	// （布局回归仍会报出）。
+	handle, err := page.WaitForFunction(`() => {
 		const r = document.querySelector('#v2-file-body tr');
+		if (!r || !r.cells || r.cells.length < 3) return null;
 		const cells = [...r.cells].map((c) => {
 			const b = c.getBoundingClientRect();
 			return { cls: c.className, top: Math.round(b.top), left: Math.round(b.left), h: Math.round(b.height) };
@@ -189,9 +195,13 @@ func TestV2_CardsModePacksShortFieldsOnOneRow(t *testing.T) {
 		const packed = Object.values(byTop).some((n) => n >= 3);
 		return { cells, packed, rowH: Math.round(r.getBoundingClientRect().height),
 			docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
-	}`, nil)
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("量卡片布局: %v", err)
+	}
+	rows, rerr := handle.JSONValue()
+	if rerr != nil {
+		t.Fatalf("量卡片布局读数: %v", rerr)
 	}
 	m, _ := rows.(map[string]interface{})
 	if m["packed"] != true {
