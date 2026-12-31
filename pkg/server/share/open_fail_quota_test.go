@@ -25,6 +25,7 @@ func TestAccess_OpenFailureDoesNotConsumeQuota(t *testing.T) {
 	}{
 		{"full", ""},
 		{"single-range", "bytes=0-2"},
+		{"multi-range", "bytes=0-1,3-4"},
 	} {
 		st := NewStore(slog.New(slog.DiscardHandler))
 		link, err := st.Create(Spec{
