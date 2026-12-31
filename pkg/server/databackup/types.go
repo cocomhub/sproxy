@@ -97,6 +97,7 @@ type Plan struct {
 	Excluded             []ExcludedRule        `json:"excluded,omitempty"`
 	ExternalFiles        []ExternalFileSpec    `json:"external_files,omitempty"`
 	Warnings             []string              `json:"warnings,omitempty"`
+	MetaLayout           *MetaProfileLayout    `json:"meta_layout,omitempty"`
 }
 
 // Manifest 是归档末尾的自证清单。
