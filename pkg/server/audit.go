@@ -110,7 +110,9 @@ func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 	// 通知中心 dispatch：按规则路由到渠道（异步，绝不阻塞审计/业务）；nil = 未启用零回归。
 	if h.notifyCenter != nil {
 		// 通知域只依赖自己的 Event（不反向依赖装配层，R6）：这里做一次字段映射。
-		h.notifyCenter.Dispatch(ctx, notify.Event{
+		// 异步通知不得继承请求取消：RecordAudit 返回后 handler 立即返回，net/http 会取消
+		// 请求 ctx ⇒ 渠道 Send（NewRequestWithContext）必报 context canceled，审计通知全丢。
+		h.notifyCenter.Dispatch(context.WithoutCancel(ctx), notify.Event{
 			Action: evt.Action, Object: evt.Object, Result: evt.Result,
 			Detail: evt.Detail, TS: evt.TS,
 		})
