@@ -29,8 +29,8 @@ func (s *Service) serveShareHead(w http.ResponseWriter, r *http.Request, src *so
 	if !modtime.IsZero() {
 		w.Header().Set("Last-Modified", modtime.UTC().Format(http.TimeFormat))
 	}
-	w.Header().Set(httpx.HeaderContentType, "application/octet-stream")
-	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
+	w.Header().Set(httpx.HeaderContentType, httpx.ContentTypeForName(link.Rel))
+	w.Header().Set("Content-Disposition", httpx.ContentDispositionInline(filepath.Base(link.Rel)))
 	w.Header().Set("Accept-Ranges", "bytes")
 	if strings.TrimSpace(r.Header.Get("Range")) != "" && shareIfRangeAllowsRange(r, modtime) {
 		ranges, present, rerr := resolveShareRanges(r.Header.Get("Range"), size)

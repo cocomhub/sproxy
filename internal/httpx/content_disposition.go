@@ -25,14 +25,24 @@ import (
 //
 // ASCII 文件名仍同时给 `filename` 与 `filename*`（老客户端兼容）。
 func ContentDisposition(filename string) string {
+	return contentDisposition("attachment", filename)
+}
+
+// ContentDispositionInline 构造 `inline` 的 Content-Disposition 头值（分享直链内联播放/预览用）。
+// 文件名参数规则与 ContentDisposition 完全一致（ASCII 双参数、非 ASCII 只发 filename*）。
+func ContentDispositionInline(filename string) string {
+	return contentDisposition("inline", filename)
+}
+
+func contentDisposition(disposition, filename string) string {
 	if filename == "" {
-		return "attachment"
+		return disposition
 	}
 	params := map[string]string{"filename*": "UTF-8''" + url.PathEscape(filename)}
 	if isASCII(filename) {
 		params["filename"] = filename // 传统参数仅在不引入第二个 filename* 时使用
 	}
-	return mime.FormatMediaType("attachment", params)
+	return mime.FormatMediaType(disposition, params)
 }
 
 // isASCII 报告 s 是否全部为 ASCII（决定是否需要传统 `filename` 参数）。

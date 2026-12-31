@@ -209,7 +209,7 @@ func (s *Service) writeExternalChunkBody(w http.ResponseWriter, r *http.Request,
 
 // setChunkResponseHeaders 设置分块下载的响应头。
 func setChunkResponseHeaders(w http.ResponseWriter, filename string, offset, length, fileSize int64) {
-	w.Header().Set(headerContentType, contentTypeOctetStream)
+	w.Header().Set(headerContentType, httpx.ContentTypeForName(filename))
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, fileSize))
 	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filename))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", length))
@@ -220,7 +220,7 @@ func setChunkResponseHeaders(w http.ResponseWriter, filename string, offset, len
 // 为什么不发 Content-Range：`bytes 0--1/0` 非法（first>last）；而 `bytes */0` 只允许出现在
 // 416 响应里。零长度 200 响应按 RFC 只需 Content-Length: 0。
 func setEmptyChunkHeaders(w http.ResponseWriter, filename string) {
-	w.Header().Set(headerContentType, contentTypeOctetStream)
+	w.Header().Set(headerContentType, httpx.ContentTypeForName(filename))
 	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filename))
 	w.Header().Set("Content-Length", "0")
 }
