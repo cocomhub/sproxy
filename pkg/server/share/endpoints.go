@@ -310,18 +310,11 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 	s.serveShareContent(w, r, token, src, link, size, ranges, hasRange)
 }
 
-// serveShareContent 按全量/单区间/多区间写出分享内容；全量与单区间在消费额度前打开源文件
-// （打开失败 500 不烧 max_downloads/one_time），多区间流式合成保持既有 consume 语义。
+// serveShareContent 按全量/单区间/多区间写出分享内容；全量、单区间与多区间均在消费额度前
+// 打开源文件（打开失败 500 不烧 max_downloads/one_time）。
 func (s *Service) serveShareContent(w http.ResponseWriter, r *http.Request, token string,
 	src *sourceview.Source, link *Link, size int64, ranges []shareByteRange, hasRange bool) {
-	if hasRange && len(ranges) == 1 {
-		s.serveShareSingleRange(w, r, token, src, link, size, ranges[0])
-		return
-	}
 	if hasRange {
-		if !s.consumeAccess(w, token, &link) {
-			return
-		}
 		s.serveShareRanges(w, r, token, src, link, size, ranges)
 		return
 	}
@@ -479,12 +472,17 @@ func (s *Service) parseShareRange(w http.ResponseWriter, r *http.Request, link *
 // serveShareRanges 写出已校验的单/多区间 Range 响应（206/500）。
 func (s *Service) serveShareRanges(w http.ResponseWriter, r *http.Request, token string,
 	src *sourceview.Source, link *Link, size int64, ranges []shareByteRange) {
-	if len(ranges) > 1 {
-		s.streamMultiRangeFile(w, r, token, link, src, ranges, size)
+	if len(ranges) == 1 {
+		s.serveShareSingleRange(w, r, token, src, link, size, ranges[0])
 		return
 	}
-	rng := ranges[0]
-	f, oerr := src.OpenRangeRead(r.Context(), rng.Start, rng.Length)
+	if len(ranges) == 0 { // 防御：parseShareRange 不会返回空且 hasRange=true
+		http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	// 多区间：先打开**首区间**（失败 ⇒ 500，不写 206 头、不消费额度）；成功后消费额度再开写，
+	// 其余区间仍按需打开（流式合成，内存恒定）。
+	first, oerr := src.OpenRangeRead(r.Context(), ranges[0].Start, ranges[0].Length)
 	if oerr != nil {
 		if s.logger != nil {
 			s.logger.Warn("分享 Range 文件打开失败", "token", token, "error", oerr)
@@ -492,8 +490,11 @@ func (s *Service) serveShareRanges(w http.ResponseWriter, r *http.Request, token
 		http.Error(w, "文件读取失败", http.StatusInternalServerError)
 		return
 	}
-	defer f.Close()
-	s.streamRangeFile(w, r, token, link, f, rng, size)
+	if !s.consumeAccess(w, token, &link) {
+		_ = first.Close()
+		return
+	}
+	s.streamMultiRangeFile(w, r, token, link, src, ranges, size, first)
 }
 
 // resolveAccess 校验分享链接与源可用性（Peek → 口令 → 源定位 → 文件存在），不消费额度。
