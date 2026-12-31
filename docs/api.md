@@ -3457,7 +3457,8 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
   **回切到仅 stdout**（非空时目录必须可创建、文件必须可打开，否则 `400` 且**不提交**配置）；
   `rate_limit_requests`
   > 0；`rate_limit_window` 为合法 duration 且 > 0；`max_storage_bytes`/`max_upload_bytes`/`max_file_meta_bytes` ≥ 0
-- 空请求体 `{}`（无任何字段）→ `400`；任一字段非法 → `400`（`{"success": false, "message": "..."}`）
+- 空请求体 `{}`（无任何字段）→ `400`；任一字段非法 → `400`（`{"success": false, "message": "..."}`）；
+  日志管线拒绝导致失败时整次更新不提交，所有副作用（含 `max_storage_bytes` 到 `storageMgr`/`globalPool`）均不应用
 - 响应：`{"success": true, "changed": true}`
 - 生效范围：日志级别/格式/落盘路径立即生效（级别对新旧 logger 都生效；格式或落点变更会重建
   内部 handler/sink，日志不断流；`log_file` 目标不可打开时返回 `400` 且配置不提交）；限流参数与 `max_storage_bytes` 热更新到现有实例；
