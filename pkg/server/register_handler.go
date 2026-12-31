@@ -40,10 +40,7 @@ type registerCredentialRequest struct {
 	Owner string `json:"owner"`
 }
 
-// registerCredentialResponse 是 register 成功的响应体（简单模式）。
-//
-// SK 仅在本次响应明文下发一次（打印到 CLI / Web 展示后即弃），**不落日志**、不
-// 重复返回——服务端不保存可复返回的明文 SK（Ring 存 32B 字节，验证走签名）。
+// registerCredentialResponse 是 register 成功响应（简单模式）：SK 仅本次明文下发一次，不落日志。
 type registerCredentialResponse struct {
 	AK     string `json:"ak"`
 	Owner  string `json:"owner"`
@@ -103,7 +100,7 @@ func (h *Handlers) registerCredentialHandler(w http.ResponseWriter, r *http.Requ
 	// 3. body 防护（M7）：公开端点更应防大 body DoS / 请求走私。validateCredentialBody
 	// 已执行 MaxBytesReader + json 解码（白名单）+ drainAndVerifyBody；失败写 400 并 return。
 	var req registerCredentialRequest
-	if h.validateCredentialBody(w, r, &req) {
+	if h.validateCredentialBody(w, r, &req, true) {
 		return
 	}
 
@@ -290,23 +287,26 @@ func (h *Handlers) totpRegistrationEnabled() bool {
 }
 
 // validateCredentialBody 是公开凭据端点（register/nonce/login）共用的 body 防护
-// （M7）：MaxBytesReader(credentials.MaxCredentialsBodyBytes) + JSON 解码 + drainAndVerifyBody
-// （触发 SproxySig bodyValidator EOF 哈希比对，I-3）。bad=true 时已写 400 响应
-// （调用方 return）。req 由调用方预分配零值并通过指针传入解码目标——不同端点各自
-// 声明请求体类型（白名单字段），本函数负责 wire 层校验。
-func (h *Handlers) validateCredentialBody(w http.ResponseWriter, r *http.Request, req any) bool {
+// （M7）：MaxBytesReader + JSON 解码 + drainAndVerifyBody（I-3）；bad=true 表示已写 400。
+// strict=true（register）拒绝未知字段/尾随内容；nonce/login 保持既有宽松语义。
+func (h *Handlers) validateCredentialBody(w http.ResponseWriter, r *http.Request, req any, strict bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, credentials.MaxCredentialsBodyBytes)
-	if err := json.NewDecoder(r.Body).Decode(req); err != nil && !errors.Is(err, http.ErrBodyReadAfterClose) {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) || errors.Is(err, http.ErrBodyReadAfterClose) {
-			sendJSONResponse(w, map[string]any{"error": credentials.CredentialBodyDecodeError(err)}, http.StatusBadRequest)
+	dec := json.NewDecoder(r.Body)
+	if strict {
+		dec.DisallowUnknownFields()
+	}
+	if err := dec.Decode(req); err != nil && !errors.Is(err, http.ErrBodyReadAfterClose) && !isEOF(err) {
+		sendJSONResponse(w, map[string]any{"error": credentials.CredentialBodyDecodeError(err)}, http.StatusBadRequest)
+		return true
+	} else if strict && err == nil {
+		if terr := dec.Decode(&struct{}{}); terr != io.EOF {
+			if terr != nil {
+				sendJSONResponse(w, map[string]any{"error": credentials.CredentialBodyDecodeError(terr)}, http.StatusBadRequest)
+			} else {
+				sendJSONResponse(w, map[string]any{"error": "请求体含多余内容"}, http.StatusBadRequest)
+			}
 			return true
 		}
-		if !isEOF(err) {
-			sendJSONResponse(w, map[string]any{"error": credentials.CredentialBodyDecodeError(err)}, http.StatusBadRequest)
-			return true
-		}
-		// 空 body（EOF）允许：仅可选字段端点。
 	}
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
@@ -384,7 +384,7 @@ func (h *Handlers) nonceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// body 防护（M7）：nonce 请求无业务字段，仍防大 body DoS / 请求走私。
 	var req map[string]any
-	if h.validateCredentialBody(w, r, &req) {
+	if h.validateCredentialBody(w, r, &req, false) {
 		return
 	}
 	nonce := sproxysig.NewNonce()
@@ -573,7 +573,7 @@ func (h *Handlers) loginCredentialHandler(w http.ResponseWriter, r *http.Request
 
 	// body 防护（M7）：MaxBytesReader + 白名单解析 + drainAndVerifyBody。
 	var req loginCredentialRequest
-	if h.validateCredentialBody(w, r, &req) {
+	if h.validateCredentialBody(w, r, &req, false) {
 		return
 	}
 	// owner 用户名登录：与 AK 互斥（同传 → 400），owner 优先反查 AK（免记 AK）。
