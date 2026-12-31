@@ -187,11 +187,17 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	for _, t := range journal.Targets {
 		stagingRoots = append(stagingRoots, t.Staging)
 	}
-	n, err := rewriteStagedVolumeRecords(stagingRoots, plan)
+	n, recordWarnings, err := rewriteStagedVolumeRecords(stagingRoots, plan)
 	if err != nil {
 		return nil, err
 	}
 	report.VolumeRecordsRewritten = n
+	report.Warnings = append(report.Warnings, recordWarnings...)
+	uiWarnings, err := rewriteStagedUIPools(stagingRoots, plan)
+	if err != nil {
+		return nil, err
+	}
+	report.Warnings = append(report.Warnings, uiWarnings...)
 	cfgWarnings, serr := stageRestoreConfig(plan, journal, configRaw, opts, hooks)
 	if serr != nil {
 		return nil, serr

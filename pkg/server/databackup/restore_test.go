@@ -328,13 +328,13 @@ func TestRewriteOwnerVolumeRecords_FailsClosedOnReadOrBadRoot(t *testing.T) {
 	if err := os.WriteFile(rec, []byte(`{"root":123}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rewriteOwnerVolumeRecords(dir, plan); err == nil {
+	if _, _, err := rewriteOwnerVolumeRecords(dir, plan); err == nil {
 		t.Fatal("root 非字符串记录应报错（不得静默保留旧路径）")
 	}
 	if err := os.WriteFile(rec, []byte(`{bad json`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rewriteOwnerVolumeRecords(dir, plan); err == nil {
+	if _, _, err := rewriteOwnerVolumeRecords(dir, plan); err == nil {
 		t.Fatal("损坏记录应报错（不得静默跳过 root 改写）")
 	}
 }

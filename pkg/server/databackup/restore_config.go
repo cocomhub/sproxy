@@ -408,97 +408,284 @@ func rewriteYAMLSequence(seq *yaml.Node, fn func(*yaml.Node)) {
 	}
 }
 
-// rewriteStagedVolumeRecords 重写 staging 中用户卷记录 JSON 的 root 字段（保留 extra_enc/未知字段）。
-func rewriteStagedVolumeRecords(stagingRoots []string, plan *RestorePlan) (int, error) {
+// rewriteStagedVolumeRecords 重写 staging 中用户卷记录 JSON 的 root 与 extra 路径字段（保留 extra_enc/未知字段）。
+func rewriteStagedVolumeRecords(stagingRoots []string, plan *RestorePlan) (int, []string, error) {
 	total := 0
+	var warnings []string
 	for _, staging := range stagingRoots {
-		n, err := rewriteVolumeRecordsUnderStaging(staging, plan)
+		n, ws, err := rewriteVolumeRecordsUnderStaging(staging, plan)
 		if err != nil {
-			return total, err
+			return total, warnings, err
 		}
 		total += n
+		warnings = append(warnings, ws...)
 	}
-	return total, nil
+	return total, warnings, nil
 }
 
-func rewriteVolumeRecordsUnderStaging(staging string, plan *RestorePlan) (int, error) {
+func rewriteVolumeRecordsUnderStaging(staging string, plan *RestorePlan) (int, []string, error) {
 	owners, err := os.ReadDir(staging)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return 0, nil
+			return 0, nil, nil
 		}
-		return 0, err
+		return 0, nil, err
 	}
 	total := 0
+	var warnings []string
 	for _, owner := range owners {
 		if !owner.IsDir() {
 			continue
 		}
-		n, oerr := rewriteOwnerVolumeRecords(filepath.Join(staging, owner.Name(), "meta", "volume"), plan)
+		n, ws, oerr := rewriteOwnerVolumeRecords(filepath.Join(staging, owner.Name(), "meta", "volume"), plan)
 		if oerr != nil {
-			return total, oerr
+			return total, warnings, oerr
 		}
 		total += n
+		warnings = append(warnings, ws...)
 	}
-	return total, nil
+	return total, warnings, nil
 }
 
-func rewriteOwnerVolumeRecords(dir string, plan *RestorePlan) (int, error) {
+func rewriteOwnerVolumeRecords(dir string, plan *RestorePlan) (int, []string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return 0, nil
+			return 0, nil, nil
 		}
-		return 0, fmt.Errorf("databackup: 读取用户卷记录目录 %q 失败: %w", dir, err)
+		return 0, nil, fmt.Errorf("databackup: 读取用户卷记录目录 %q 失败: %w", dir, err)
 	}
 	count := 0
+	var warnings []string
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		changed, rerr := rewriteVolumeRecordJSON(filepath.Join(dir, e.Name()), plan)
+		changed, ws, rerr := rewriteVolumeRecordJSON(filepath.Join(dir, e.Name()), plan)
 		if rerr != nil {
-			return count, rerr
+			return count, warnings, rerr
 		}
 		if changed {
 			count++
 		}
+		warnings = append(warnings, ws...)
 	}
-	return count, nil
+	return count, warnings, nil
 }
 
-func rewriteVolumeRecordJSON(path string, plan *RestorePlan) (bool, error) {
+func rewriteVolumeRecordJSON(path string, plan *RestorePlan) (bool, []string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	var obj map[string]json.RawMessage
-	if uerr := json.Unmarshal(data, &obj); uerr != nil {
-		return false, fmt.Errorf("databackup: 解析用户卷记录 %q 失败: %w", path, uerr)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var obj map[string]any
+	if uerr := dec.Decode(&obj); uerr != nil {
+		return false, nil, fmt.Errorf("databackup: 解析用户卷记录 %q 失败: %w", path, uerr)
 	}
-	raw, ok := obj["root"]
-	if !ok {
-		return false, nil
+	changed := false
+	var warnings []string
+	if rawRoot, ok := obj["root"]; ok {
+		oldRoot, ok := rawRoot.(string)
+		if !ok {
+			return false, warnings, fmt.Errorf("databackup: 用户卷记录 %q 的 root 不是字符串", path)
+		}
+		if newRoot, mapped := plan.MapOldPath(oldRoot); mapped && newRoot != oldRoot {
+			obj["root"] = newRoot
+			changed = true
+		}
 	}
-	var oldRoot string
-	if uerr := json.Unmarshal(raw, &oldRoot); uerr != nil {
-		return false, fmt.Errorf("databackup: 用户卷记录 %q 的 root 不是字符串: %w", path, uerr)
+	if extra, ok := obj["extra"].(map[string]any); ok {
+		if rewriteVolumeExtraMap(extra, filepath.Base(path), plan, &warnings) {
+			changed = true
+		}
 	}
-	newRoot, mapped := plan.MapOldPath(oldRoot)
-	if !mapped || newRoot == oldRoot {
-		return false, nil
+	if !changed {
+		return false, warnings, nil
 	}
-	encoded, err := json.Marshal(newRoot)
-	if err != nil {
-		return false, err
-	}
-	obj["root"] = encoded
 	out, err := json.MarshalIndent(obj, "", "  ")
 	if err != nil {
-		return false, err
+		return false, warnings, err
 	}
 	if err := atomicfile.WriteFile(path, out, 0o600); err != nil {
-		return false, fmt.Errorf("databackup: 写回用户卷记录 %q 失败: %w", path, err)
+		return false, warnings, fmt.Errorf("databackup: 写回用户卷记录 %q 失败: %w", path, err)
 	}
-	return true, nil
+	return true, warnings, nil
+}
+
+func rewriteVolumeExtraMap(m map[string]any, recordName string, plan *RestorePlan, warnings *[]string) bool {
+	changed := false
+	for k, v := range m {
+		if rewriteVolumeExtraValue(k, v, m, recordName, plan, warnings) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func rewriteVolumeExtraValue(k string, v any, parent map[string]any, recordName string, plan *RestorePlan, warnings *[]string) bool {
+	switch tv := v.(type) {
+	case string:
+		return rewriteVolumeExtraString(k, tv, parent, recordName, plan, warnings)
+	case map[string]any:
+		return rewriteVolumeExtraMap(tv, recordName, plan, warnings)
+	case []any:
+		changed := false
+		for _, item := range tv {
+			if im, ok := item.(map[string]any); ok && rewriteVolumeExtraMap(im, recordName, plan, warnings) {
+				changed = true
+			}
+		}
+		return changed
+	default:
+		return false
+	}
+}
+
+func rewriteVolumeExtraString(k, value string, parent map[string]any, recordName string, plan *RestorePlan, warnings *[]string) bool {
+	if value == "" {
+		return false
+	}
+	if mapped, ok := mapConfigPath(value, plan); ok && mapped != value {
+		parent[k] = mapped
+		return true
+	}
+	if k == "local_root" && filepath.IsAbs(value) {
+		delete(parent, k)
+		*warnings = append(*warnings, fmt.Sprintf("用户卷记录 %s 的 extra.local_root %q 不在恢复映射内，已移除（将使用后端默认本地目录）", recordName, value))
+		return true
+	}
+	return false
+}
+
+// rewriteStagedUIPools 重写动态 UI 缓存池声明文件（storage/meta/cache-pools.ui.yaml）中的本地盘路径。
+func rewriteStagedUIPools(stagingRoots []string, plan *RestorePlan) ([]string, error) {
+	var warnings []string
+	for _, staging := range stagingRoots {
+		ws, err := rewriteOneStagedUIPools(filepath.Join(staging, "meta", "cache-pools.ui.yaml"), plan)
+		warnings = append(warnings, ws...)
+		if err != nil {
+			return warnings, err
+		}
+	}
+	return warnings, nil
+}
+
+func rewriteOneStagedUIPools(p string, plan *RestorePlan) ([]string, error) {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var doc yaml.Node
+	if uerr := yaml.Unmarshal(data, &doc); uerr != nil {
+		return nil, fmt.Errorf("databackup: 解析动态缓存池文件 %q 失败: %w", p, uerr)
+	}
+	root := &doc
+	if len(doc.Content) > 0 {
+		root = doc.Content[0]
+	}
+	var warnings []string
+	if !rewriteUIPoolsNode(root, plan, &warnings) {
+		return warnings, nil
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if encErr := enc.Encode(&doc); encErr != nil {
+		_ = enc.Close()
+		return warnings, encErr
+	}
+	if closeErr := enc.Close(); closeErr != nil {
+		return warnings, closeErr
+	}
+	if werr := atomicfile.WriteFile(p, buf.Bytes(), 0o600); werr != nil {
+		return warnings, fmt.Errorf("databackup: 写回动态缓存池文件 %q 失败: %w", p, werr)
+	}
+	return warnings, nil
+}
+
+func rewriteUIPoolsNode(root *yaml.Node, plan *RestorePlan, warnings *[]string) bool {
+	pools, ok := findYamlMapValue(root, "pools")
+	if !ok || pools.Kind != yaml.SequenceNode {
+		return false
+	}
+	changed := false
+	for _, pool := range pools.Content {
+		if rewriteUIPoolNode(pool, plan, warnings) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func rewriteUIPoolNode(pool *yaml.Node, plan *RestorePlan, warnings *[]string) bool {
+	if pool.Kind != yaml.MappingNode {
+		return false
+	}
+	poolName := "pool"
+	if nn, ok := findYamlMapValue(pool, "name"); ok && nn.Kind == yaml.ScalarNode && strings.TrimSpace(nn.Value) != "" {
+		poolName = strings.TrimSpace(nn.Value)
+	}
+	storages, ok := findYamlMapValue(pool, "storages")
+	if !ok || storages.Kind != yaml.SequenceNode {
+		return false
+	}
+	changed := false
+	for idx, st := range storages.Content {
+		if rewriteUIPoolStoragePath(st, plan, poolName, idx, warnings) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func rewriteUIPoolStoragePath(st *yaml.Node, plan *RestorePlan, poolName string, idx int, warnings *[]string) bool {
+	pathNode := findYAMLStoragePath(st)
+	if pathNode == nil {
+		return false
+	}
+	oldPath := strings.TrimSpace(pathNode.Value)
+	if mapped, mappedOK := mapConfigPath(oldPath, plan); mappedOK {
+		if mapped == oldPath {
+			return false
+		}
+		pathNode.Value = mapped
+		return true
+	}
+	if oldPath == "" || !filepath.IsAbs(oldPath) {
+		return false
+	}
+	relocated, warn := relocateUIPoolPath(plan, oldPath, poolName, idx)
+	if relocated == oldPath {
+		return false
+	}
+	pathNode.Value = relocated
+	if warn != "" {
+		*warnings = append(*warnings, warn)
+	}
+	return true
+}
+
+func findYAMLStoragePath(st *yaml.Node) *yaml.Node {
+	if st == nil || st.Kind != yaml.MappingNode {
+		return nil
+	}
+	pathNode, ok := findYamlMapValue(st, "path")
+	if !ok || pathNode.Kind != yaml.ScalarNode {
+		return nil
+	}
+	return pathNode
+}
+
+func relocateUIPoolPath(plan *RestorePlan, oldPath, poolName string, idx int) (string, string) {
+	if plan == nil || strings.TrimSpace(plan.ConfigOut) == "" {
+		return oldPath, fmt.Sprintf("动态缓存池 %s 盘路径 %q 不在恢复映射内且未指定配置输出目录，保留原路径", poolName, oldPath)
+	}
+	cfgDir := filepath.Dir(filepath.Clean(plan.ConfigOut))
+	relocated := filepath.Join(cfgDir, "cache-pools", fmt.Sprintf("%s-%d", safeRootID(poolName), idx))
+	return relocated, fmt.Sprintf("动态缓存池 %s 盘路径 %q 不在恢复映射内，已重定位为 %q", poolName, oldPath, relocated)
 }
