@@ -53,7 +53,6 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		// mesh 只读视图（owner 过滤即边界，不挂 fileRoute 角色门禁）。
 		// 统计 / 用量 / 备份 / checksum 台账 / URL 解析 / 事件流。
 		{Method: "GET", Path: "/api/stats", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).statsHandler},
-		{Method: "GET", Path: "/api/usage/report", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).usageReportHandler},
 		{Method: "POST", Path: "/api/backup", Server: router.ClassAuth, Local: router.ClassTunnel, H: backupRoute((*backupview.Service).HandleBackup), Mutating: true},
 		// 重复文件发现（11.5-⑦）：台账快照（瞬时）或全量扫描（重 IO，有超时 + 指标）。
 		// **GET**（纯只读：只遍历读数 + SHA-256，不改文件/台账）；ClassAuth = 已认证运维面
