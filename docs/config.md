@@ -821,7 +821,7 @@ SIGHUP 与凭据无关；轮换/管理凭据请用 `sclient trust renew` / `/api
 sproxy config migrate --config sproxy.yaml --check
 # 输出到新文件（已有目标会先写备份 <target>.bak-<timestamp>）
 sproxy config migrate --config sproxy.yaml --output sproxy.upgraded.yaml
-# 就地升级（原文件自动备份 .bak-<timestamp>）
+# 就地升级（原文件自动备份 .bak-<timestamp>；配置文件为 symlink 时更新真实目标并保留 symlink，备份在真实目标旁）
 sproxy config migrate --config sproxy.yaml
 ```
 
