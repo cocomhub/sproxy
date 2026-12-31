@@ -29,9 +29,9 @@ func actorDownloadMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /download", wrap(h.download))
+	mux.HandleFunc("GET /download", wrap(h.ensureFileopsService().Download))
 	mux.HandleFunc("GET /download/chunk", wrap(h.downloadChunk))
-	mux.HandleFunc("HEAD /api/files/stat", wrap(h.stat))
+	mux.HandleFunc("HEAD /api/files/stat", wrap(h.ensureFileopsService().Stat))
 	return mux
 }
 

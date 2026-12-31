@@ -85,7 +85,7 @@ func newTestServerWithChunked(t *testing.T, modifyCfg func(*Config)) (string, *a
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /upload", h.authMiddleware(h.ensureFileopsService().Upload))
-	mux.HandleFunc("GET /download", h.authMiddleware(h.download))
+	mux.HandleFunc("GET /download", h.authMiddleware(h.ensureFileopsService().Download))
 	mux.HandleFunc("POST /upload/init", h.authMiddleware(h.uploadInit))
 	mux.HandleFunc("POST /upload/chunk", h.authMiddleware(h.uploadChunk))
 	mux.HandleFunc("GET /upload/status", h.authMiddleware(h.uploadStatus))

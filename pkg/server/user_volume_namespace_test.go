@@ -67,7 +67,7 @@ func TestUserVolumeNamespace_SameNameAcrossOwnersE2E(t *testing.T) {
 	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
 	mux.HandleFunc("GET /api/files", wrap(h.ensureFileopsService().ListFiles))
 	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
-	mux.HandleFunc("GET /download", wrap(h.download))
+	mux.HandleFunc("GET /download", wrap(h.ensureFileopsService().Download))
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 

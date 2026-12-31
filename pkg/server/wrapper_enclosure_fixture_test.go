@@ -49,7 +49,7 @@ func actorFileWriteMux(h *Handlers, actor string) *http.ServeMux {
 	mux.HandleFunc("POST /rename", wrap(h.ensureFileopsService().Rename))
 	mux.HandleFunc("POST /mkdir", wrap(h.ensureFileopsService().Mkdir))
 	mux.HandleFunc("POST /rmdir", wrap(h.ensureFileopsService().Rmdir))
-	mux.HandleFunc("GET /download", wrap(h.download))
+	mux.HandleFunc("GET /download", wrap(h.ensureFileopsService().Download))
 	mux.HandleFunc("GET /api/files", wrap(h.ensureFileopsService().ListFiles))
 	mux.HandleFunc("POST /upload/init", wrap(h.uploadInit))
 	mux.HandleFunc("POST /upload/chunk", wrap(h.uploadChunk))
