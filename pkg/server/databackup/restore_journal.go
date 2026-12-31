@@ -15,8 +15,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-
-	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 const RestoreJournalFormat = "sproxy-restore-journal/v1"
@@ -79,6 +77,10 @@ type RestoreReport struct {
 }
 
 func writeRestoreJournal(path string, j *RestoreJournal) error {
+	return writeRestoreJournalWithHooks(path, j, restoreHooks{})
+}
+
+func writeRestoreJournalWithHooks(path string, j *RestoreJournal, hooks restoreHooks) error {
 	data, err := json.MarshalIndent(j, "", "  ")
 	if err != nil {
 		return fmt.Errorf("databackup: 序列化 restore journal 失败: %w", err)
@@ -87,7 +89,7 @@ func writeRestoreJournal(path string, j *RestoreJournal) error {
 	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 		return fmt.Errorf("databackup: 创建 journal 目录失败: %w", mkErr)
 	}
-	if werr := atomicfile.WriteFile(path, data, 0o600); werr != nil {
+	if werr := writeRestoreFileWithHooks(path, data, 0o600, hooks); werr != nil {
 		return fmt.Errorf("databackup: 写 restore journal 失败: %w", werr)
 	}
 	return nil

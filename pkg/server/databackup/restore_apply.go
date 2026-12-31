@@ -27,6 +27,9 @@ type restoreHooks struct {
 	beforeRename func(oldPath, newPath string)
 	afterRename  func(oldPath, newPath string)
 	beforeRemove func(path string)
+	failWrite    func(path string) error
+	failRename   func(oldPath, newPath string) error
+	failRemove   func(path string) error
 }
 
 // ApplyRestore 校验归档并执行多 root 事务恢复（staging → journal → switch；失败自动回滚）。
@@ -61,7 +64,7 @@ func applyRestoreWithHooks(ctx context.Context, archivePath string, opts Restore
 	if err != nil {
 		return nil, err
 	}
-	if werr := writeRestoreJournal(plan.JournalPath, journal); werr != nil {
+	if werr := writeRestoreJournalWithHooks(plan.JournalPath, journal, hooks); werr != nil {
 		_ = rollbackRestoreJournal(journal)
 		return nil, werr
 	}
@@ -186,7 +189,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		return nil, err
 	}
 	report.VolumeRecordsRewritten = n
-	cfgWarnings, serr := stageRestoreConfig(plan, journal, configRaw, opts)
+	cfgWarnings, serr := stageRestoreConfig(plan, journal, configRaw, opts, hooks)
 	if serr != nil {
 		return nil, serr
 	}
@@ -197,7 +200,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	if derr := restoreStagingDirMetadata(journal, &plan.Manifest); derr != nil {
 		return nil, derr
 	}
-	if werr := writeRestoreJournal(plan.JournalPath, journal); werr != nil {
+	if werr := writeRestoreJournalWithHooks(plan.JournalPath, journal, hooks); werr != nil {
 		return nil, werr
 	}
 	preBackups, err := promoteRestore(plan.JournalPath, journal, hooks)
@@ -208,7 +211,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	if hooks.beforeRemove != nil {
 		hooks.beforeRemove(plan.JournalPath)
 	}
-	if err := os.Remove(plan.JournalPath); err != nil && !os.IsNotExist(err) {
+	if err := removeRestorePath(plan.JournalPath, hooks); err != nil && !os.IsNotExist(err) {
 		report.Warnings = append(report.Warnings, "清理 restore journal 失败: "+err.Error())
 	}
 	return report, nil
@@ -381,7 +384,7 @@ func openStagingRoots(journal *RestoreJournal) (map[string]*os.Root, error) {
 	return roots, nil
 }
 
-func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, opts RestoreOptions) ([]string, error) {
+func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, opts RestoreOptions, hooks restoreHooks) ([]string, error) {
 	if plan.ConfigOut == "" {
 		if journal.Config != nil {
 			return nil, errors.New("databackup: 内部错误：配置 staging 存在但 ConfigOut 为空")
@@ -398,7 +401,7 @@ func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, 
 	if err != nil {
 		return nil, err
 	}
-	if err := atomicfile.WriteFile(journal.Config.Staging, rewritten, 0o600); err != nil {
+	if err := writeRestoreFileWithHooks(journal.Config.Staging, rewritten, 0o600, hooks); err != nil {
 		return nil, fmt.Errorf("databackup: 写配置 staging 失败: %w", err)
 	}
 	return warnings, nil
@@ -429,7 +432,7 @@ func promoteRestore(journalPath string, j *RestoreJournal, hooks restoreHooks) (
 func promoteJournalTarget(journalPath string, j *RestoreJournal, idx int, t *JournalTarget, hooks restoreHooks) error {
 	prev := t.State
 	if t.TargetExisted {
-		if err := transitionJournalState(journalPath, j, func() { t.State = JournalStateOldMoved }); err != nil {
+		if err := transitionJournalState(journalPath, j, func() { t.State = JournalStateOldMoved }, hooks); err != nil {
 			return err
 		}
 		if err := renameRestorePath(t.Target, t.PreRestore, hooks); err != nil {
@@ -437,7 +440,7 @@ func promoteJournalTarget(journalPath string, j *RestoreJournal, idx int, t *Jou
 			return fmt.Errorf("databackup: 备份旧目标 %q -> %q 失败: %w", t.Target, t.PreRestore, err)
 		}
 	}
-	if err := transitionJournalState(journalPath, j, func() { t.State = JournalStatePromoted }); err != nil {
+	if err := transitionJournalState(journalPath, j, func() { t.State = JournalStatePromoted }, hooks); err != nil {
 		return err
 	}
 	if err := renameRestorePath(t.Staging, t.Target, hooks); err != nil {
@@ -450,7 +453,7 @@ func promoteJournalFile(journalPath string, j *RestoreJournal, hooks restoreHook
 	f := j.Config
 	prev := f.State
 	if f.Existed {
-		if err := transitionJournalState(journalPath, j, func() { f.State = JournalStateOldMoved }); err != nil {
+		if err := transitionJournalState(journalPath, j, func() { f.State = JournalStateOldMoved }, hooks); err != nil {
 			return err
 		}
 		if err := renameRestorePath(f.Target, f.PreRestore, hooks); err != nil {
@@ -458,7 +461,7 @@ func promoteJournalFile(journalPath string, j *RestoreJournal, hooks restoreHook
 			return fmt.Errorf("databackup: 备份旧配置 %q 失败: %w", f.Target, err)
 		}
 	}
-	if err := transitionJournalState(journalPath, j, func() { f.State = JournalStatePromoted }); err != nil {
+	if err := transitionJournalState(journalPath, j, func() { f.State = JournalStatePromoted }, hooks); err != nil {
 		return err
 	}
 	if err := renameRestorePath(f.Staging, f.Target, hooks); err != nil {
@@ -467,7 +470,30 @@ func promoteJournalFile(journalPath string, j *RestoreJournal, hooks restoreHook
 	return nil
 }
 
+func writeRestoreFileWithHooks(path string, data []byte, perm os.FileMode, hooks restoreHooks) error {
+	if hooks.failWrite != nil {
+		if err := hooks.failWrite(path); err != nil {
+			return err
+		}
+	}
+	return atomicfile.WriteFile(path, data, perm)
+}
+
+func removeRestorePath(path string, hooks restoreHooks) error {
+	if hooks.failRemove != nil {
+		if err := hooks.failRemove(path); err != nil {
+			return err
+		}
+	}
+	return os.Remove(path)
+}
+
 func renameRestorePath(oldPath, newPath string, hooks restoreHooks) error {
+	if hooks.failRename != nil {
+		if err := hooks.failRename(oldPath, newPath); err != nil {
+			return err
+		}
+	}
 	if hooks.beforeRename != nil {
 		hooks.beforeRename(oldPath, newPath)
 	}
@@ -480,9 +506,9 @@ func renameRestorePath(oldPath, newPath string, hooks restoreHooks) error {
 	return nil
 }
 
-func transitionJournalState(path string, j *RestoreJournal, mutate func()) error {
+func transitionJournalState(path string, j *RestoreJournal, mutate func(), hooks restoreHooks) error {
 	mutate()
-	if err := writeRestoreJournal(path, j); err != nil {
+	if err := writeRestoreJournalWithHooks(path, j, hooks); err != nil {
 		return err
 	}
 	return nil
