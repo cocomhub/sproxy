@@ -82,3 +82,33 @@ func TestCreateBatchDownload_PassesExpectedChecksum(t *testing.T) {
 		t.Fatalf("fallback_urls 未透传: %+v", p)
 	}
 }
+
+// TestRetryTasks_RejectsMalformedRequest 锁定 retry 请求体严格解析与 limit 下界：
+// - 未知字段 / 尾部多余 JSON 不得静默忽略（否则拼错字段名会静默变语义）；
+// - limit<0 不得被选择器当成 <=0「不限」（一次误传 -1 会批量重试全部匹配任务），必须 400。
+func TestRetryTasks_RejectsMalformedRequest(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"unknown_field", `{"task_id":"t1","bogus_field":1}`},
+		{"trailing_json", `{"task_id":"t1"}{"x":1}`},
+		{"negative_limit", `{"task_id":"t1","limit":-1}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tasks := &stubTasks{retryIDs: []string{"t1"}}
+			svc := &Service{deps: Deps{Tasks: tasks, Audit: &stubAudit{}}}
+			req := httptest.NewRequest(http.MethodPost, "/api/cloud/tasks/retry", strings.NewReader(tc.body))
+			rec := httptest.NewRecorder()
+			svc.RetryTasks(rec, req, "o")
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status=%d want 400 body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+			if tasks.retrySel.TaskID != "" {
+				t.Fatalf("%s: 非法请求不得调用 RetryTasks（selector=%+v）", tc.name, tasks.retrySel)
+			}
+		})
+	}
+}
