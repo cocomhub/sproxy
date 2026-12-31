@@ -316,3 +316,95 @@ func TestBackupRestoreCLI_IncludeExternalFilesRoundTrip(t *testing.T) {
 		t.Fatalf("已纳入的外部文件不应再出现手工外部依赖告警: %s", out.String())
 	}
 }
+
+func TestBackupRestoreCLI_IncludeExternalFilesEncrypted(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	certPath := filepath.Join(base, "cert.pem")
+	keyPath := filepath.Join(base, "key.pem")
+	if err := os.WriteFile(certPath, []byte("ENC-CERT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("ENC-KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgData := strings.Join([]string{"storage_root: " + root, "tls:", "  cert_file: " + certPath, "  key_file: " + keyPath, ""}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encKey := filepath.Join(base, "backup.key")
+	if err := os.WriteFile(encKey, bytes.Repeat([]byte{0x42}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "enc-ext.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, EncryptKeyFile: encKey, IncludeExternalFiles: true,
+	}, &out); err != nil {
+		t.Fatalf("create encrypted external: %v", err)
+	}
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive, EncryptKeyFile: encKey}, &out); err != nil {
+		t.Fatalf("verify encrypted external: %v", err)
+	}
+	extTarget := filepath.Join(base, "enc-ext-out")
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, EncryptKeyFile: encKey,
+		TargetMap: []string{"storage=" + filepath.Join(base, "enc-root"), "external_files=" + extTarget},
+		ConfigOut: filepath.Join(base, "enc-restored.yaml"),
+		Journal:   filepath.Join(base, "enc-journal.json"), Offline: true,
+	}, &out); err != nil {
+		t.Fatalf("restore encrypted external: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(extTarget, "files", "0001")); err != nil || string(data) != "ENC-CERT" {
+		t.Fatalf("恢复加密归档证书不符: %v %q", err, data)
+	}
+}
+
+func TestBackupRestoreCLI_IncludeExternalFilesSymlinkSource(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	realCert := filepath.Join(base, "real-cert.pem")
+	linkCert := filepath.Join(base, "link-cert.pem")
+	if err := os.WriteFile(realCert, []byte("SYMLINK-CERT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realCert, linkCert); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	keyPath := filepath.Join(base, "key.pem")
+	if err := os.WriteFile(keyPath, []byte("SYMLINK-KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgData := strings.Join([]string{"storage_root: " + root, "tls:", "  cert_file: " + linkCert, "  key_file: " + keyPath, ""}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "link-ext.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true, IncludeExternalFiles: true,
+	}, &out); err != nil {
+		t.Fatalf("create symlink external: %v", err)
+	}
+	extTarget := filepath.Join(base, "link-ext-out")
+	cfgOut := filepath.Join(base, "link-restored.yaml")
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive:   archive,
+		TargetMap: []string{"storage=" + filepath.Join(base, "link-root"), "external_files=" + extTarget},
+		ConfigOut: cfgOut, Journal: filepath.Join(base, "link-journal.json"), Offline: true,
+	}, &out); err != nil {
+		t.Fatalf("restore symlink external: %v", err)
+	}
+	rawCfg, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawCfg), linkCert) {
+		t.Fatalf("恢复配置不应保留旧 symlink 路径: %s", rawCfg)
+	}
+	if !strings.Contains(string(rawCfg), filepath.Join(extTarget, "files", "0001")) {
+		t.Fatalf("恢复配置未指向 symlink 解析后的外部文件: %s", rawCfg)
+	}
+}
