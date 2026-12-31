@@ -14,6 +14,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/server/auditview"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
@@ -24,7 +25,7 @@ func TestFilesRuntimeRecord_CarriesAuditVolume(t *testing.T) {
 	attachTestAudit(t, h)
 	ctx := files.WithAuditVolume(context.Background(), "volA")
 	filesRuntime{h: h}.Record(ctx, "upload", "a.bin", "success", "volume=volA sink=true")
-	es, degraded := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "upload"}, 10, true)
+	es, degraded := h.auditView().ReadEvents(context.Background(), audit.EntryFilter{Action: "upload"}, 10, true)
 	if len(degraded) != 0 || len(es) != 1 {
 		t.Fatalf("审计读取失败: n=%d degraded=%v", len(es), degraded)
 	}
@@ -86,7 +87,7 @@ func TestRecordAudit_UploadTraceEnrichesEvent(t *testing.T) {
 	h.RecordAudit(ctx, AuditEvent{
 		Action: "upload", ObjectType: "file", Object: "trace.bin", Result: "success", TS: start.Add(3 * time.Second),
 	})
-	es, degraded := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "upload"}, 10, true)
+	es, degraded := h.auditView().ReadEvents(context.Background(), audit.EntryFilter{Action: "upload"}, 10, true)
 	if len(degraded) != 0 || len(es) != 1 {
 		t.Fatalf("审计读取失败: n=%d degraded=%v", len(es), degraded)
 	}
@@ -117,7 +118,7 @@ func TestUploadAuditRecord_SimpleIncludesTraceAndSummary(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("/api/audit status=%d", resp.StatusCode)
 	}
-	var out auditResponse
+	var out auditview.Response
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatalf("decode audit: %v", err)
 	}
@@ -186,7 +187,7 @@ func TestUploadAuditRecord_ChunkedIncludesTraceAndSummary(t *testing.T) {
 		t.Fatalf("GET /api/audit: %v", err)
 	}
 	defer ar.Body.Close()
-	var out auditResponse
+	var out auditview.Response
 	if err := json.NewDecoder(ar.Body).Decode(&out); err != nil {
 		t.Fatalf("decode audit: %v", err)
 	}

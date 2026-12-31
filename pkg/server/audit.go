@@ -14,6 +14,10 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/notify"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
+
+	"github.com/cocomhub/sproxy/pkg/server/auditview"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // systemAuditScope 是请求面合规事件的**合成作用域**（设计 E1：所有审计都有作用域）。
@@ -44,9 +48,6 @@ func firstNonEmpty(vals ...string) string {
 
 // auditEventFromEntry 把统一审计条目投影为对外审计事件（委托 audit 域包唯一实现）。
 func auditEventFromEntry(e audit.Entry) AuditEvent { return audit.EventFromEntry(e) }
-
-// auditEventsFromEntries 批量投影（nil 入参 ⇒ 空切片，保持 JSON `[]` 而非 null）。
-func auditEventsFromEntries(es []audit.Entry) []AuditEvent { return audit.EventsFromEntries(es) }
 
 // auditVolumeFallback 只在「既无显式值、ctx 也未绑定」时，为**单卷部署**的文件/卷域事件
 // 补上唯一卷名（此时按构造必然落在该卷，是真值而非猜测）。
@@ -154,4 +155,51 @@ func (h *Handlers) auditReadAllowed(r *http.Request) bool {
 		return true
 	}
 	return h.isAuditAdmin(authn.ActorFrom(r.Context()))
+}
+
+// auditView 返回审计读面的载体（Phase 6 归域 pkg/server/auditview）。
+//
+// 注入窄能力：热段 journal + 审计服务（内存索引/冷段元数据缓存）+ 冷段 FS +
+// 读面权限裁决 + 告警出口 + 日志。装配层不再持有读面的三个 handler。
+func (h *Handlers) auditView() *auditview.Service {
+	return auditview.New(auditview.Deps{
+		Journal:     func() *audit.FileJournal { return h.auditJournal },
+		Service:     func() *audit.Service { return h.AuditService },
+		ColdFS:      h.auditColdFS,
+		ReadAllowed: h.auditReadAllowed,
+		Warn:        h.auditWarn,
+		Logger:      h.auditLogger,
+	})
+}
+
+// auditColdFS 返回冷段归档存储（`audit.archive_volume` 卷优先，其次 `audit.archive_dir`）。
+//
+// 与归档写侧**共用同一构造**（`newColdArchiveFS`）⇒ 读写看到同一布局；未配置归档 ⇒ nil
+// （读面跳过冷段，零开销）。
+func (h *Handlers) auditColdFS() syncpkg.FS {
+	if h.cfgPtr == nil {
+		return nil
+	}
+	cfg := h.cfgPtr.Load()
+	if cfg == nil {
+		return nil
+	}
+	logger := h.auditLogger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return newColdArchiveFS(cfg, h.volSet, logger)
+}
+
+// auditWarn 记录审计读面告警（失败不打断读：审计读面 best-effort，但必须留痕 ✓）。
+func (h *Handlers) auditWarn(msg string, err error) {
+	logger := h.auditLogger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if err != nil {
+		logger.Warn(msg, "error", err.Error())
+		return
+	}
+	logger.Warn(msg)
 }

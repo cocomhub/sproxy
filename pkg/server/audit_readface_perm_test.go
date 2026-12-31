@@ -100,8 +100,8 @@ func TestAuditHandlers_NonAdminForbidden(t *testing.T) {
 		fn   func(http.ResponseWriter, *http.Request)
 		path string
 	}{
-		{"read", h.auditHandler, "/api/audit"},
-		{"export", h.auditExportHandler, "/api/audit/export"},
+		{"read", h.auditView().HandleList, "/api/audit"},
+		{"export", h.auditView().HandleExport, "/api/audit/export"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

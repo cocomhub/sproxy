@@ -20,6 +20,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 
+	"github.com/cocomhub/sproxy/pkg/server/auditview"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 )
 
@@ -222,8 +223,8 @@ func TestAuditHandler_LocalMuxReachable(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("LocalHandler 直连 GET /api/audit 应为 200（隧道内层可达），got %d (body=%s)", w.Code, w.Body.String())
 	}
-	// 响应体应为合法 auditResponse（events 数组 + total）。
-	var got auditResponse
+	// 响应体应为合法 auditview.Response（events 数组 + total）。
+	var got auditview.Response
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("解析隧道内层 /api/audit 响应: %v", err)
 	}

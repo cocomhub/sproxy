@@ -87,7 +87,7 @@ func TestAuditColdSeg_RangeRead(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/audit/cold/seg?path="+path+"&offset=0&length=40", nil)
 	req = req.WithContext(permCtxPrincipal(&Principal{AK: "", Role: "admin"}))
 	rec := httptest.NewRecorder()
-	h.auditColdSegHandler(rec, req)
+	h.auditView().HandleColdSegment(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("区间读应 200, got %d body=%s", rec.Code, rec.Body.String())
@@ -107,7 +107,7 @@ func TestAuditColdSeg_RangeRead(t *testing.T) {
 	big := httptest.NewRequest(http.MethodGet, "/api/audit/cold/seg?path="+path+"&offset=999999", nil)
 	big = big.WithContext(permCtxPrincipal(&Principal{AK: "", Role: "admin"}))
 	rec2 := httptest.NewRecorder()
-	h.auditColdSegHandler(rec2, big)
+	h.auditView().HandleColdSegment(rec2, big)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("越界应夹紧为 200 空区间, got %d", rec2.Code)
 	}
@@ -122,7 +122,7 @@ func TestAuditColdSeg_RangeRead(t *testing.T) {
 	zero := httptest.NewRequest(http.MethodGet, "/api/audit/cold/seg?path="+path+"&offset=0&length=0", nil)
 	zero = zero.WithContext(permCtxPrincipal(&Principal{AK: "", Role: "admin"}))
 	rec3 := httptest.NewRecorder()
-	h.auditColdSegHandler(rec3, zero)
+	h.auditView().HandleColdSegment(rec3, zero)
 	if rec3.Code != http.StatusOK || rec3.Body.Len() != 0 || rec3.Header().Get("Content-Range") != "" {
 		t.Fatalf("length=0 应 200 空区间且无 Content-Range: code=%d len=%d cr=%q", rec3.Code, rec3.Body.Len(), rec3.Header().Get("Content-Range"))
 	}
@@ -135,7 +135,7 @@ func TestAuditColdSeg_RejectsUnknownPath(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/audit/cold/seg?path=../../etc/passwd", nil)
 	req = req.WithContext(permCtxPrincipal(&Principal{AK: "", Role: "admin"}))
 	rec := httptest.NewRecorder()
-	h.auditColdSegHandler(rec, req)
+	h.auditView().HandleColdSegment(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("非白名单路径应 404, got %d", rec.Code)
 	}
@@ -147,7 +147,7 @@ func TestAuditColdSeg_NonAdminForbidden(t *testing.T) {
 	h, _ := coldSegServer(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/audit/cold/seg?path=audit.log.1", nil)
 	rec := httptest.NewRecorder()
-	h.auditColdSegHandler(rec, req)
+	h.auditView().HandleColdSegment(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("非管理员应 403, got %d", rec.Code)
 	}
@@ -163,7 +163,7 @@ func TestReadAuditEvents_NewestFirstUsesColdTail(t *testing.T) {
 	// 单段 5 条：最新一条是 ...-4。limit=1 必须拿到它。
 	writeColdAuditSegment(t, dir, "audit.log.1.aaaaaaaaaaaaaaaa", base, 5)
 
-	evs, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "cold_probe"}, 1, true)
+	evs, _ := h.auditView().ReadEvents(context.Background(), audit.EntryFilter{Action: "cold_probe"}, 1, true)
 	if len(evs) != 1 {
 		t.Fatalf("应返回 1 条, got %d", len(evs))
 	}
