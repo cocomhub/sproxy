@@ -257,9 +257,24 @@ func parsePASV(msg string) (string, int, error) {
 		return "", 0, fmt.Errorf("ftp: PASV 地址格式非法: %q", msg)
 	}
 	host := strings.Join(parts[0:4], ".")
-	p1, _ := strconv.Atoi(parts[4])
-	p2, _ := strconv.Atoi(parts[5])
+	// 端口两段必须严格解析（0..255）：`strconv.Atoi` 的错误被丢弃时解析失败变成 0，
+	// 端口立刻算成 p1*256+p2（如 10）—— 反向数据连接会拨到错误端口，而不是报错。
+	p1, e1 := parsePASVPortPart(parts[4])
+	p2, e2 := parsePASVPortPart(parts[5])
+	if e1 != nil || e2 != nil {
+		return "", 0, fmt.Errorf("ftp: PASV 端口段非法: %q", msg)
+	}
 	return host, p1*256 + p2, nil
+}
+
+// parsePASVPortPart 解析 PASV 端口的一段（0..255 的十进制整数）。
+func parsePASVPortPart(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 0 || v > 255 {
+		return 0, fmt.Errorf("非法端口段 %q", s)
+	}
+	return v, nil
 }
 
 // Close 关闭控制连接（幂等）。
@@ -389,7 +404,12 @@ func (f *FTPFS) Stat(ctx context.Context, relPath string) (*syncpkg.Entry, error
 		return nil, err
 	}
 	if code == 213 {
-		size, _ := strconv.ParseInt(sizeMsg, 10, 64)
+		// SIZE 回包体必须是非负整数：解析失败/负数**不得**当 0（未知大小被谎报成空文件，
+		// 同步/覆盖判定会据此跳过或误判）。fail-closed 返回 err。
+		size, perr := strconv.ParseInt(strings.TrimSpace(sizeMsg), 10, 64)
+		if perr != nil || size < 0 {
+			return nil, fmt.Errorf("ftp: SIZE %q 回包大小非法: %q", abs, sizeMsg)
+		}
 		return &syncpkg.Entry{Path: strings.TrimPrefix(relPath, "/"), Name: name, Size: size}, nil
 	}
 	// SIZE 负回复：仅明确的「550 + not found/no such 类文案」映射缺失（幂等判定目标缺失）；
