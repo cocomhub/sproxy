@@ -529,3 +529,67 @@ func TestListTasks_NoSinceMeansZeroFilter(t *testing.T) {
 		}
 	}
 }
+
+// actionBodyEOFReader 首次给出完整 JSON，第二次读返回错误（模拟 bodyValidator EOF 哈希失败）。
+type actionBodyEOFReader struct {
+	data []byte
+	off  int
+}
+
+func (r *actionBodyEOFReader) Read(p []byte) (int, error) {
+	if r.off < len(r.data) {
+		n := copy(p, r.data[r.off:])
+		r.off += n
+		return n, nil
+	}
+	return 0, errors.New("body checksum mismatch")
+}
+func (r *actionBodyEOFReader) Close() error { return nil }
+
+// TestTaskActions_StrictRequestBody 锁定任务动作端点请求体严格解析：未知字段/尾部 JSON 不得
+// 静默忽略（动作会改变执行路径/切源），且必须读至 EOF 触发 SproxySig bodyValidator 校验。
+func TestTaskActions_StrictRequestBody(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		method string
+		body   string
+	}{
+		{"single_unknown_field", http.MethodPost, `{"action":"rotate_source","bogus":1}`},
+		{"single_trailing_json", http.MethodPost, `{"action":"rotate_source"}{"x":1}`},
+		{"batch_unknown_field", http.MethodPost, `{"action":"rotate_source","ids":["t1"],"bogus":1}`},
+		{"batch_trailing_json", http.MethodPost, `{"action":"rotate_source","ids":["t1"]}{"x":1}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tasks := &stubTasks{tasks: map[string]*cloud.CloudTask{"t1": {ID: "t1", Owner: "owner-1"}}}
+			svc := New(Deps{Tasks: tasks, Audit: &stubAudit{}})
+			req := httptest.NewRequest(tc.method, "/api/cloud/tasks/t1/actions", strings.NewReader(tc.body))
+			req.SetPathValue("id", "t1")
+			rec := httptest.NewRecorder()
+			if strings.HasPrefix(tc.name, "batch_") {
+				svc.ApplyTaskActionsBatch(rec, req, "owner-1")
+			} else {
+				svc.ApplyTaskAction(rec, req, "owner-1")
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status=%d want 400 body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+			if tasks.actionID != "" {
+				t.Fatalf("%s: 非法请求不得执行动作（actionID=%q）", tc.name, tasks.actionID)
+			}
+		})
+	}
+	t.Run("body_validator_eof_error", func(t *testing.T) {
+		tasks := &stubTasks{tasks: map[string]*cloud.CloudTask{"t1": {ID: "t1", Owner: "owner-1"}}}
+		svc := New(Deps{Tasks: tasks, Audit: &stubAudit{}})
+		req := httptest.NewRequest(http.MethodPost, "/api/cloud/tasks/t1/actions", nil)
+		req.Body = &actionBodyEOFReader{data: []byte(`{"action":"rotate_source"}`)}
+		req.SetPathValue("id", "t1")
+		rec := httptest.NewRecorder()
+		svc.ApplyTaskAction(rec, req, "owner-1")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bodyValidator EOF error 应 400, got %d", rec.Code)
+		}
+	})
+}

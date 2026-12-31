@@ -1340,7 +1340,8 @@ CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-o
 
 ### POST /api/cloud/tasks/actions/batch
 
-批量执行同一动作：body `{action, url?, ids:[...]}`（`ids` ≤ 50，串行执行）。
+批量执行同一动作：body `{action, url?, ids:[...]}`（`ids` ≤ 50，串行执行；单条/批量动作请求体均按严格
+JSON 解析——未知字段 / 尾部多余内容 ⇒ 400，且读完 body 触发 SproxySig 哈希校验）。
 返回 `{success, action, succeeded, failed, results:[{task_id, ok, task?, error?}]}`。
 
 > 为什么串行：批量修复场景一次几十个任务，串行可避免瞬间打满下载槽；逐项结果便于定位。
