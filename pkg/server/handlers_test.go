@@ -263,7 +263,7 @@ func TestRegisterRoutes_DefaultFallback_LayoutArtifactsVisibleInStorageRoot(t *t
 	}
 	// healthz 正常。
 	rr := httptest.NewRecorder()
-	h.healthz(rr, httptest.NewRequest("GET", "/healthz", nil))
+	h.healthSvc().HandleHealthz(rr, httptest.NewRequest("GET", "/healthz", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("healthz 应 200, got %d", rr.Code)
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
 	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
+	"github.com/cocomhub/sproxy/pkg/server/health"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 	"github.com/cocomhub/sproxy/pkg/server/router"
@@ -127,6 +128,7 @@ func buildMutatingIndex() map[string]bool {
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.QuotaView{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.Du{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, archive.RoutePrefix, (&archive.Service{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, health.RoutePrefix, (&health.Service{}).Routes(), declaredMutatingField)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.UsageReport{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.StatsView{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, dedupview.RoutePrefix, (&dedupview.Service{}).Routes(), userClassIsMutating)

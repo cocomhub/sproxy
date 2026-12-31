@@ -22,6 +22,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/health"
+	"github.com/cocomhub/sproxy/pkg/server/router"
 	"github.com/cocomhub/sproxy/web"
 )
 
@@ -29,10 +31,10 @@ import (
 func registerPublicRoutes(h *Handlers, srvMux, localMux *http.ServeMux, cfg *Config, log *slog.Logger) {
 	_ = log
 
-	srvMux.HandleFunc("GET /livez", h.livez)
-	srvMux.HandleFunc("GET /readyz", h.readyz)
-	srvMux.HandleFunc("GET /healthz", h.healthz)
-	srvMux.HandleFunc("GET /version", h.versionHandler)
+	// 公开探针与基础端点（/livez、/readyz、/healthz、/version、/）：单一声明点是
+	// `pkg/server/health`（Phase 6 归域；仅 srvMux，Local = ClassNone）。
+	router.Register(srvMux, localMux, health.RoutePrefix, h.healthSvc().Routes(),
+		bindHandler, h.routeWrapper)
 	srvMux.Handle("GET /metrics", h.MetricsAuth(http.HandlerFunc(h.MetricsHandler)))
 	// 隧道内层（localMux）裸注册 /metrics：隧道加密 + SproxySig 已提供认证，使
 	// `sclient perf metrics`（默认走传统隧道）可用。
@@ -81,9 +83,6 @@ func registerPublicRoutes(h *Handlers, srvMux, localMux *http.ServeMux, cfg *Con
 		}))
 	}
 
-	// GET / -> /ui/v2/ 重定向（v2 为默认入口）。
-	// 用 "{$}" 只精确匹配根路径：Go 1.22+ ServeMux 中 "GET /" 是 catch-all，
-	// 会把任意未匹配路径（如 /foobar）也 301 到 /ui/v2/；{$} 使未知路径返回 404。
-	// （实测 /ui 无尾斜杠在 {$} 下返回 307 到 /ui/。）
-	srvMux.HandleFunc("GET /{$}", h.webRedirect)
+	// GET / -> /ui/v2/ 重定向已在上面 health 路由表内声明（`GET /{$}` 只精确匹配根路径：
+	// Go 1.22+ ServeMux 中 "GET /" 是 catch-all，会把 /foobar 也 301；{$} 使未知路径 404）。
 }

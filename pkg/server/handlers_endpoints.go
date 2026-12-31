@@ -2,16 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // handlers_endpoints.go 是**基础端点与自愈循环**：Handler（返回装配好的 http.Handler）、
-// livez（纯进程存活探针）、readyz（依赖就绪探针：未就绪时 503）、healthz（兼容别名，
-// 复用 readyz 语义）、versionHandler、webRedirect（/ → /ui/v2/），以及上传残留文件的
-// 周期清理（cleanupUploadingFilesPass 等 Pass 函数）。
+// readinessCheck（就绪检查实现；公开探针端点 `/livez`/`/readyz`/`/healthz`/`/version`/
+// `/` 已随 Phase 6 归域 `pkg/server/health`），以及上传残留文件的周期清理
+// （cleanupUploadingFilesPass 等 Pass 函数）。
 //
 // 拆分说明见 handlers.go 顶部。
 
 package server
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -21,13 +20,6 @@ import (
 // Handler 返回包装了 metricsMiddleware 的 HTTP handler，用于 http.Server.Handler。
 func (h *Handlers) Handler() http.Handler {
 	return h.handler
-}
-
-// livez 是纯进程存活探针：不访问任何外部依赖，进程活着即 200 OK。
-func (h *Handlers) livez(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set(headerContentType, contentTypeTextPlain)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("OK"))
 }
 
 // readinessCheck 执行就绪检查：探活 per-tenant UploadStore，任一已创建的 store 停止
@@ -47,34 +39,6 @@ func (h *Handlers) readinessCheck() (bool, string) {
 		}
 	}
 	return true, "OK"
-}
-
-// readyz 是就绪探针：依赖未就绪（任一 store 停止）返回 503。
-func (h *Handlers) readyz(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set(headerContentType, contentTypeTextPlain)
-	healthy, detail := h.readinessCheck()
-	if !healthy {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(detail))
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("OK"))
-}
-
-// healthz 保持原语义（兼容现有监控），实现复用 readyz 的就绪检查。
-func (h *Handlers) healthz(w http.ResponseWriter, r *http.Request) {
-	h.readyz(w, r)
-}
-
-func (h *Handlers) versionHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set(headerContentType, contentTypeTextPlain)
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, "Version: %s\nBuildAt: %s\n", h.version, h.buildAt)
-}
-
-func (h *Handlers) webRedirect(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/ui/v2/", http.StatusMovedPermanently)
 }
 
 // 周期清理的 Pass 函数（cleanupUploadingFilesPass / trashGCLoop / versionGCLoop
