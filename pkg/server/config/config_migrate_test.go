@@ -156,3 +156,43 @@ func TestMigrateRawYAML_Idempotent(t *testing.T) {
 		t.Fatalf("二次迁移应幂等:\nfirst=%s\nsecond=%s", first, second)
 	}
 }
+
+func TestMigrateRawYAML_CRLFCommentsAnchors(t *testing.T) {
+	t.Parallel()
+	raw := []byte("# keep comment\r\nstorage_root: /data\r\ntls:\r\n  enabled: &disabled false\r\nlogging:\r\n  keep_stdout: *disabled\r\n")
+	out, _, err := MigrateRawYAML(raw, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("MigrateRawYAML: %v", err)
+	}
+	txt := string(out)
+	if !strings.Contains(txt, "# keep comment") || !strings.Contains(txt, "config_version: 1") {
+		t.Fatalf("CRLF/注释/版本处理异常: %s", txt)
+	}
+	cfg, err := LoadConfig(writeTempConfig(t, txt))
+	if err != nil {
+		t.Fatalf("迁移输出应可加载: %v", err)
+	}
+	if cfg.TLS.Enabled || cfg.Logging.KeepStdout {
+		t.Fatalf("锚点/别名值不保真: tls.enabled=%v keep_stdout=%v", cfg.TLS.Enabled, cfg.Logging.KeepStdout)
+	}
+	again, _, err := MigrateRawYAML(out, MigrateOptions{})
+	if err != nil || string(again) != txt {
+		t.Fatalf("复杂配置二次迁移应幂等: err=%v", err)
+	}
+}
+
+func TestMigrateRawYAML_MergeKey(t *testing.T) {
+	t.Parallel()
+	raw := []byte("<<: &base\n  storage_root: /data\ntls:\n  enabled: false\n")
+	out, _, err := MigrateRawYAML(raw, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("merge key 配置迁移: %v (out=%s)", err, out)
+	}
+	cfg, err := LoadConfig(writeTempConfig(t, string(out)))
+	if err != nil {
+		t.Fatalf("merge key 输出应可加载: %v", err)
+	}
+	if cfg.StorageRoot != "/data" {
+		t.Fatalf("merge key 值丢失: root=%q", cfg.StorageRoot)
+	}
+}

@@ -99,7 +99,29 @@ func validateConfigMigrateOptions(configPath *string, opts configMigrateOptions)
 	return nil
 }
 
+func resolveConfigWriteTarget(target string) (string, error) {
+	fi, err := os.Lstat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return target, nil
+		}
+		return "", fmt.Errorf("检查目标路径 %q 失败: %w", target, err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return target, nil
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", fmt.Errorf("解析配置符号链接 %q 失败: %w", target, err)
+	}
+	return filepath.Clean(resolved), nil
+}
+
 func backupAndWriteConfig(target string, migrated []byte) (string, error) {
+	target, err := resolveConfigWriteTarget(target)
+	if err != nil {
+		return "", err
+	}
 	var backupPath string
 	if _, serr := os.Stat(target); serr == nil {
 		backupPath = target + ".bak-" + time.Now().UTC().Format("20060102-150405.000000000")
