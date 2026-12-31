@@ -21,16 +21,20 @@ import (
 	"time"
 )
 
-// openFD 打开文件并返回 fd（并在测试结束后兜底关闭）。
+// openFD 打开文件并返回**复制**出来的 fd（所有权移交给 AdoptFileLock）。
+//
+// 为什么必须复制（而不是直接交 `os.File.Fd()`）：`AdoptFileLock` 会接管并 Close 它；
+// 原 `*os.File` 的内层 finalizer 之后仍会再关一次同一 fd 号（可能已被别人复用）⇒
+// 偶发破坏并行用例的文件锁（Windows 实测：同包全量 7/12 偶发失败）。原句柄由
+// 本函数登记 t.Cleanup 关闭。
 func openFD(t *testing.T, path string) int {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatalf("打开 %q: %v", path, err)
 	}
-	// 所有权移交 AdoptFileLock（它会自行 Close）；这里只兜底记录。
 	t.Cleanup(func() { _ = f.Close() })
-	return int(f.Fd())
+	return dupTestFD(t, f)
 }
 
 // TestAdoptFileLock_RejectsMismatchedPath：fd 与 path 不是同一文件 ⇒ 报错（防 split-brain）。
@@ -94,6 +98,10 @@ func TestAdoptFileLock_AdoptsAndReleases(t *testing.T) {
 }
 
 // TestAdoptFileLock_InvalidInputs：非法 fd/path、不存在的路径 ⇒ 报错（不 panic）。
+//
+// 所有权口径：`AdoptFileLock` 在**包裹前**早退（负 fd / 空 path）时不接手 fd —— 调用方
+// 仍须自己关；进入包裹后的错误路径由它关闭。测试按此回收，否则 Windows 上残留句柄
+// 会让 `t.TempDir` 的 RemoveAll 报「文件被占用」。
 func TestAdoptFileLock_InvalidInputs(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -101,18 +109,21 @@ func TestAdoptFileLock_InvalidInputs(t *testing.T) {
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatalf("写锁文件: %v", err)
 	}
-	for _, c := range []struct {
-		name string
-		fd   int
-		path string
-	}{
-		{"负 fd", -1, lock},
-		{"空 path", openFD(t, lock), ""},
-		{"路径不存在", openFD(t, lock), filepath.Join(dir, "missing.lock")},
-	} {
-		if _, err := AdoptFileLock(c.fd, c.path); err == nil {
-			t.Fatalf("%s：必须报错", c.name)
-		}
+	if _, err := AdoptFileLock(-1, lock); err == nil {
+		t.Fatal("负 fd 必须报错")
+	}
+
+	// 空 path：早退不接手 fd ⇒ 测试自己关。
+	fd := openFD(t, lock)
+	if _, err := AdoptFileLock(fd, ""); err == nil {
+		t.Fatal("空 path 必须报错")
+	}
+	closeTestFD(fd)
+
+	// 路径不存在：Adopt 已接手并关闭该 fd（不再由测试关）。
+	fd2 := openFD(t, lock)
+	if _, err := AdoptFileLock(fd2, filepath.Join(dir, "missing.lock")); err == nil {
+		t.Fatal("路径不存在必须报错")
 	}
 }
 
