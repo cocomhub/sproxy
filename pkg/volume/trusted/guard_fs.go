@@ -303,7 +303,14 @@ func (g *MetaBucketGuard) ChecksumAndSize(ctx context.Context, rel string) (stri
 }
 
 // RegisterMeta 委托 inner（presign 直传 meta 登记）。
+//
+// **先过桶守卫**（与 UpdateMetaExtra / WriteFromStagedPath 同口径）：它是**写路径**
+// （经内层写 `meta/<rel>.meta`），漏守卫时 `../x`、`meta/x` 这类路径会穿透到内层
+// （守卫自身 fail-closed 承诺失守，2026-12-31 修）。
 func (g *MetaBucketGuard) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
+	if err := g.guardPath(rel); err != nil {
+		return err
+	}
 	if r, ok := g.inner.(syncpkg.MetaRegistrar); ok {
 		return r.RegisterMeta(ctx, rel, size, sha256, mtime, extra)
 	}
