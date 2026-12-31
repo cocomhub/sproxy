@@ -195,6 +195,10 @@ func (s *Service) EmptyHandler(w http.ResponseWriter, r *http.Request) {
 	// volume=<卷> ⇒ 只清该卷；all=1 ⇒ 清全部卷；二者皆无 ⇒ 只清默认卷（既有语义，零回归）。
 	volumeName := r.URL.Query().Get("volume")
 	all := r.URL.Query().Get("all") == "1"
+	if volumeName != "" && all {
+		httpjson.Send(w, http.StatusBadRequest, response{Success: false, Message: "volume 与 all=1 不能同时指定"})
+		return
+	}
 	removed, err := s.files().EmptyTrashIn(r.Context(), s.owner(r), volumeName, all)
 	if err != nil {
 		if he, ok := err.(*files.HTTPError); ok {
