@@ -846,6 +846,7 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
 ```
 
 - 归档资源上限：roots ≤ `1024`、manifest entries ≤ `1,000,000`、单条归档路径 ≤ `8192` 字节（`Create` 与 `VerifyArchive` 双侧强制）。
+  - backup plan/create/verify 与 restore plan/apply/recover 在 `--json` 模式失败时向 stdout 输出 `{"success":false,"error":"..."}`（错误仍返回非零退出码）；`restore recover --json` 成功为 `{"success":true,"journal":"..."}`。
 - 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
   末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系（Unix mode 记录 12 位
   `07777`，恢复时保留 setuid/setgid/sticky；Windows 仅恢复 `os.Chmod` 支持的属性；兼容旧归档仅含 `0777` 的 manifest）；
