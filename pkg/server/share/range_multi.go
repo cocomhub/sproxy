@@ -38,11 +38,12 @@ func (s *Service) streamMultiRangeFile(w http.ResponseWriter, r *http.Request, t
 	mw := multipart.NewWriter(out)
 	s.setHeaders(w, link)
 	w.Header().Set(httpx.HeaderContentType, "multipart/byteranges; boundary="+mw.Boundary())
-	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
+	w.Header().Set("Content-Disposition", httpx.ContentDispositionInline(filepath.Base(link.Rel)))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.WriteHeader(http.StatusPartialContent)
 	start := time.Now()
 	total := int64(0)
+	partContentType := httpx.ContentTypeForName(link.Rel)
 	for i, rng := range ranges {
 		var f io.ReadCloser
 		if i == 0 {
@@ -56,7 +57,7 @@ func (s *Service) streamMultiRangeFile(w http.ResponseWriter, r *http.Request, t
 				return
 			}
 		}
-		n, werr := writeMultiRangePart(mw, r, rng, size, f)
+		n, werr := writeMultiRangePart(mw, r, rng, size, f, partContentType)
 		if werr != nil {
 			s.warnMultiRange(token, "区间写出失败", werr)
 			return
@@ -71,10 +72,13 @@ func (s *Service) streamMultiRangeFile(w http.ResponseWriter, r *http.Request, t
 }
 
 // writeMultiRangePart 写出单个 multipart 分段（创建段头 + 拷贝区间 + 校验短读）；f 必被关闭。
-func writeMultiRangePart(mw *multipart.Writer, r *http.Request, rng shareByteRange, size int64, f io.ReadCloser) (int64, error) {
+func writeMultiRangePart(mw *multipart.Writer, r *http.Request, rng shareByteRange, size int64, f io.ReadCloser, contentType string) (int64, error) {
 	defer func() { _ = f.Close() }()
+	if contentType == "" {
+		contentType = httpx.ContentTypeOctetStream
+	}
 	part, perr := mw.CreatePart(textproto.MIMEHeader{
-		"Content-Type":  {"application/octet-stream"},
+		"Content-Type":  {contentType},
 		"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", rng.Start, rng.End, size)},
 	})
 	if perr != nil {

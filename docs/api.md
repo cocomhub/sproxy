@@ -170,8 +170,10 @@ BuildAt: 2026-06-01T12:00:00Z
 | 项 | 内容 |
 |---|---|
 | 查询参数 | `filename`；可选 `ciphertext=1` |
-| 响应头 | `X-File-Checksum`、`X-File-MTime`、`Accept-Ranges: bytes`、`Content-Disposition`；有 checksum 时另带 `ETag: "<sha256>"` |
+| 响应头 | `X-File-Checksum`、`X-File-MTime`、`Accept-Ranges: bytes`、`Content-Disposition: attachment`、按扩展名派生的媒体 `Content-Type`（见下）；有 checksum 时另带 `ETag: "<sha256>"` |
 | Range 支持 | 是（返回 206 + `Content-Range`）；带 `If-Range` 时校验器不匹配 ⇒ 回 **200 全量**（客户端据此判定「文件已换」并从零重下） |
+
+**媒体 `Content-Type`**：按文件名扩展名映射安全媒体类型（如 `.mp4`→`video/mp4`、`.vob/.mpg/.mpeg`→`video/mpeg`、`.avi`→`video/x-msvideo`、`.mkv`→`video/x-matroska`、`.ts/.m2ts`→`video/mp2t`、`.mov`→`video/quicktime`、`.iso`→`application/x-iso9660-image`、常见图片/音频/字幕）；未知或非媒体（HTML/SVG/JS 等）一律回落 `application/octet-stream`，避免浏览器嗅探执行。
 
 **`ciphertext=1`**：at-rest 加密卷（`volumes[].extra.encrypt`）默认返回**明文**（加密只在
 存储层，用户访问恒见明文）；带此参数时返回**存储原样密文**（不解密），`Range`/`Content-Length`
@@ -1048,6 +1050,7 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 
 通过分享 token 访问文件（无需认证）。
 
+- **播放友好响应头**：媒体类型按扩展名设置正确 `Content-Type`（范围同 `GET /download`，未知/非媒体回落 `application/octet-stream`）；`Content-Disposition` 使用 `inline`（保留文件名参数），便于 VLC/浏览器内联播放而非强制下载。
 - **单/多区间 Range**：支持标准 `Range: bytes=` 请求。单区间（`start-end` / `start-` / `-N`）⇒ **206** + `Content-Range: bytes a-b/size` + `Accept-Ranges: bytes`；多区间 ⇒ **206** + `Content-Type: multipart/byteranges; boundary=...`（每个 part 带各自 `Content-Range`，单个不可满足区间按 RFC 忽略）；全部不可满足或语法非法（含 `bytes=-0`）⇒ **416** + `Content-Range: bytes */size`；无 Range 仍为 200 全量。每次 GET 访问（含 Range 分段/多区间请求）按既有 Consume 语义消耗访问计数；**HEAD、口令校验失败、非法/不可满足 Range（416）、源文件打开失败（500，全量/单区间/多区间/派生 `?transform=`）不消耗计数**（416 不会烧掉 `max_downloads`，也不会删除 `one_time` 链接）。
 - **Last-Modified / If-Range**：GET/HEAD 响应带源文件 `Last-Modified`；`If-Range` 日期校验器匹配（源文件未晚于该日期）才按 Range 返回 206，旧日期/未知 ETag/无时间 ⇒ 忽略 Range 回 200 全量。
 - **HEAD**：返回与 GET 同口径头（`Content-Length` / `Accept-Ranges` / `Content-Disposition` / `Last-Modified` / 分享头，不读内容），单区间 Range 返回 206 头，多区间返回 `multipart/byteranges` Content-Type，不可满足 416 `bytes */size`；不消耗访问计数，但仍校验链接过期/额度用尽（无效 ⇒ 404/409）。

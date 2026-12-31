@@ -624,9 +624,9 @@ func (s *Service) streamFile(w http.ResponseWriter, r *http.Request, token strin
 	if s == nil {
 		return
 	}
-	w.Header().Set(httpx.HeaderContentType, "application/octet-stream")
+	w.Header().Set(httpx.HeaderContentType, httpx.ContentTypeForName(link.Rel))
 	s.setHeaders(w, link)
-	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
+	w.Header().Set("Content-Disposition", httpx.ContentDispositionInline(filepath.Base(link.Rel)))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -654,9 +654,9 @@ func (s *Service) streamRangeFile(w http.ResponseWriter, r *http.Request, token 
 	if s == nil {
 		return
 	}
-	w.Header().Set(httpx.HeaderContentType, "application/octet-stream")
+	w.Header().Set(httpx.HeaderContentType, httpx.ContentTypeForName(link.Rel))
 	s.setHeaders(w, link)
-	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
+	w.Header().Set("Content-Disposition", httpx.ContentDispositionInline(filepath.Base(link.Rel)))
 	w.Header().Set("Content-Length", strconv.FormatInt(rng.Length, 10))
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rng.Start, rng.End, size))
 	w.Header().Set("Accept-Ranges", "bytes")
