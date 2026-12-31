@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
@@ -2265,5 +2267,41 @@ func TestBuildRestorePlan_WarnsExistingPreRestoreBackups(t *testing.T) {
 	joined := strings.Join(plan.Warnings, "\n")
 	if !strings.Contains(joined, "2 份历史 .pre-restore-* 备份") {
 		t.Fatalf("应提示历史 pre-restore 备份: %v", plan.Warnings)
+	}
+}
+
+func TestRewriteYAMLExternalValues_NestedMapAndSequence(t *testing.T) {
+	t.Parallel()
+	oldPath := filepath.Join(t.TempDir(), "cert.pem")
+	if err := os.WriteFile(oldPath, []byte("CERT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	targetRoot := t.TempDir()
+	target := filepath.Join(targetRoot, "files", "0001")
+	var doc yaml.Node
+	raw := strings.Join([]string{"top: " + oldPath, "nested:", "  inner: " + oldPath, "list:", "  - " + oldPath, "  - name: other", ""}, "\n")
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	plan := &RestorePlan{
+		Roots: []RestoreRoot{{RootID: ExternalFilesRootID, Target: targetRoot}},
+	}
+	rewriteYAMLExternalValues(doc.Content[0], plan, map[string]string{
+		canonicalRootPath(oldPath): target,
+	})
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	if err := enc.Encode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.Count(got, target) != 3 {
+		t.Fatalf("嵌套 map/sequence 中 3 处路径应全部改写: %s", got)
+	}
+	if strings.Contains(got, oldPath) {
+		t.Fatalf("仍残留旧路径: %s", got)
 	}
 }

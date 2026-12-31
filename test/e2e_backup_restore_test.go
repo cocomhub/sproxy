@@ -7,6 +7,7 @@ package sproxy_test
 
 import (
 	"bytes"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
@@ -35,6 +37,16 @@ func runBackupCLI(t *testing.T, bin string, args ...string) string {
 
 func startRestoredServer(t *testing.T, bin, configPath string) (string, func()) {
 	t.Helper()
+	return startRestoredServerMode(t, bin, configPath, false)
+}
+
+func startRestoredServerTLS(t *testing.T, bin, configPath string) (string, func()) {
+	t.Helper()
+	return startRestoredServerMode(t, bin, configPath, true)
+}
+
+func startRestoredServerMode(t *testing.T, bin, configPath string, useTLS bool) (string, func()) {
+	t.Helper()
 	addr := testutil.FreeLoopbackAddr(t)
 	cmd := exec.Command(bin, "--config", configPath, "--addr", addr)
 	cmd.Env = e2eServerEnv()
@@ -45,8 +57,16 @@ func startRestoredServer(t *testing.T, bin, configPath string) (string, func()) 
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("启动恢复后的 sproxy 失败: %v", err)
 	}
-	baseURL := "http://" + addr
-	client := &http.Client{Timeout: time.Second, Transport: netutil.IsolatedTransport()}
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	baseURL := scheme + "://" + addr
+	tr := netutil.IsolatedTransport()
+	if useTLS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // 测试自签证书探测
+	}
+	client := &http.Client{Timeout: time.Second, Transport: tr}
 	testutil.WaitFor(t, 30*time.Second, func() bool {
 		resp, err := client.Get(baseURL + "/healthz")
 		if err != nil {
@@ -107,8 +127,8 @@ func TestE2E_BackupCreateRestoreAndRestart(t *testing.T) {
 	}
 	// 真实部署配置通常显式包含 storage_root；E2E 启动参数此前通过 CLI flag 注入，这里落回配置文件。
 	cfgWithRoot := append(append([]byte(nil), rawCfg...), []byte("\nstorage_root: "+storageRoot+"\n")...)
-	if err := os.WriteFile(configPath, cfgWithRoot, 0o600); err != nil {
-		t.Fatal(err)
+	if werr := os.WriteFile(configPath, cfgWithRoot, 0o600); werr != nil {
+		t.Fatal(werr)
 	}
 
 	archive := filepath.Join(filepath.Dir(storageRoot), "backup.tar.gz")
@@ -131,5 +151,83 @@ func TestE2E_BackupCreateRestoreAndRestart(t *testing.T) {
 	dlStatus, _, dlBody := downloadFile(t, newBaseURL, "backup-e2e.txt")
 	if dlStatus != http.StatusOK || !bytes.Equal(dlBody, content) {
 		t.Fatalf("恢复后下载内容不符: status=%d body=%q", dlStatus, dlBody)
+	}
+}
+
+func sameRestoredFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+func TestE2E_BackupExternalFilesTLSRestart(t *testing.T) {
+	t.Parallel()
+	_, storageRoot, certFile, stop := startSPROXYServe(t, sproxyServeOpts{tls: true})
+	stop()
+	baseDir := filepath.Dir(storageRoot)
+	keyFile := filepath.Join(filepath.Dir(certFile), "key.pem")
+	configPath := filepath.Join(baseDir, "sproxy.yaml")
+	origCert, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origKey, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawCfg, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgWithRoot := append(append([]byte(nil), rawCfg...), []byte("\nstorage_root: "+storageRoot+"\n")...)
+	if werr := os.WriteFile(configPath, cfgWithRoot, 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+
+	bin := e2eBinPath(t, "cmd/sproxy")
+	archive := filepath.Join(baseDir, "external-tls-backup.tar.gz")
+	runBackupCLI(t, bin, "backup", "create", "--config", configPath, "--output", archive, "--offline", "--allow-plaintext", "--include-external-files")
+	runBackupCLI(t, bin, "backup", "verify", "--archive", archive)
+
+	newStorage := filepath.Join(baseDir, "restored-ext-storage")
+	newExt := filepath.Join(baseDir, "restored-ext-files")
+	newConfig := filepath.Join(baseDir, "restored-ext-tls.yaml")
+	journal := filepath.Join(baseDir, "restored-ext-journal.json")
+	runBackupCLI(t, bin, "restore", "apply",
+		"--archive", archive,
+		"--target-map", "storage="+newStorage,
+		"--target-map", "external_files="+newExt,
+		"--config-out", newConfig,
+		"--journal", journal,
+		"--offline",
+	)
+	restoredCert := filepath.Join(newExt, "files", "0001")
+	restoredKey := filepath.Join(newExt, "files", "0002")
+	if data, cerr := os.ReadFile(restoredCert); cerr != nil || !bytes.Equal(data, origCert) {
+		t.Fatalf("恢复证书内容不符: %v", cerr)
+	}
+	if data, kerr := os.ReadFile(restoredKey); kerr != nil || !bytes.Equal(data, origKey) {
+		t.Fatalf("恢复私钥内容不符: %v", kerr)
+	}
+	restoredCfg, err := config.LoadConfig(newConfig)
+	if err != nil {
+		t.Fatalf("恢复配置应可加载: %v", err)
+	}
+	if !sameRestoredFile(restoredCfg.TLS.CertFile, restoredCert) || !sameRestoredFile(restoredCfg.TLS.KeyFile, restoredKey) {
+		t.Fatalf("恢复配置未指向恢复后的外部文件: cert=%q key=%q", restoredCfg.TLS.CertFile, restoredCfg.TLS.KeyFile)
+	}
+	restoredBaseURL, stopRestored := startRestoredServerTLS(t, bin, newConfig)
+	defer stopRestored()
+	resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: func() *http.Transport {
+		tr := netutil.IsolatedTransport()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // 测试自签证书探测
+		return tr
+	}()}).Get(restoredBaseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("恢复 TLS 服务健康检查失败: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("恢复 TLS 服务 /healthz 状态异常: %d", resp.StatusCode)
 	}
 }
