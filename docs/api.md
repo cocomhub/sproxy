@@ -1545,6 +1545,9 @@ Hub 统计。
 流中继：升级为到目标叶子的双向字节流（`{target, type: "tcp", addr}`），
 叶子按 dial 帧出站拨号（出口拨号策略把关）。跨 hub 联邦未命中时链式转发。
 
+- 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 ⇒ `400`；超限 ⇒ `413`；
+  读至 EOF 触发 SproxySig bodyValidator 哈希校验失败仍为 `400`。解析失败不会进入路由/拨号。
+
 ## 凭据管理（credentials）
 
 凭据 Ring 由服务端持有（首启自动登记 anonymous 凭据；登记/轮换走 `sclient trust` / 本组端点）。
