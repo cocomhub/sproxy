@@ -19,6 +19,7 @@ import (
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
+	"github.com/cocomhub/sproxy/pkg/server/auditview"
 )
 
 // failingListFS 让列举恒失败（模拟归档卷不可达 / 权限拒绝）。
@@ -44,8 +45,8 @@ func TestReadAuditColdFrom_ReportsDegradedWhenFSFails(t *testing.T) {
 	t.Parallel()
 	warn := func(string, error) {}
 	for _, newestFirst := range []bool{true, false} {
-		entries, degraded := readAuditColdFrom(context.Background(), newFailingListFS(t),
-			audit.EntryFilter{}, auditColdRead{limit: 10, newestFirst: newestFirst}, warn)
+		entries, degraded := auditview.ReadColdFrom(context.Background(), newFailingListFS(t),
+			audit.EntryFilter{}, auditview.ColdRead{Limit: 10, NewestFirst: newestFirst}, warn)
 		if len(entries) != 0 {
 			t.Fatalf("读取失败不应返回条目（newestFirst=%v）: %+v", newestFirst, entries)
 		}
@@ -61,18 +62,18 @@ func TestReadAuditColdFrom_ReportsDegradedWhenFSFails(t *testing.T) {
 // TestAuditHandler_CallSiteExposesPartial 调用点断言：列表响应必须把 degraded 变成响应字段。
 func TestAuditHandler_CallSiteExposesPartial(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("audit_handler.go")
+	raw, err := os.ReadFile("auditview/handlers.go")
 	if err != nil {
-		t.Fatalf("读 audit_handler.go: %v", err)
+		t.Fatalf("读 auditview/handlers.go: %v", err)
 	}
 	src := string(raw)
 	for _, needle := range []string{
-		"events, degraded := h.readAuditEvents(",
+		"events, degraded := s.ReadEvents(",
 		"Partial: len(degraded) > 0, PartialReasons: degraded,",
 		`w.Header().Set("X-Audit-Partial", "1")`, // 导出是流式数组 ⇒ 用响应头标注
 	} {
 		if !strings.Contains(src, needle) {
-			t.Fatalf("audit_handler.go 缺少：%s（读面契约要求显式标注不完整）", needle)
+			t.Fatalf("auditview/handlers.go 缺少：%s（读面契约要求显式标注不完整）", needle)
 		}
 	}
 }

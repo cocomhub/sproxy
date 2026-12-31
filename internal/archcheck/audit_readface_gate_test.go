@@ -26,11 +26,16 @@ import (
 )
 
 // auditReadHandlerNames 是审计读面 handler（新增读端点必须加入本表，否则门禁覆盖不到）。
-var auditReadHandlerNames = []string{"auditHandler", "auditExportHandler", "auditColdSegHandler"}
+//
+// 2026-12-14（Phase 6）：读面 HTTP 层归域 `pkg/server/auditview`（此前在装配根
+// audit_handler.go）⇒ 方法名从 `auditHandler`/`auditExportHandler`/`auditColdSegHandler`
+// 变为 `HandleList`/`HandleExport`/`HandleColdSegment`；裁决调用从 `auditReadAllowed`
+// 收窄为域内注入回调 `readAllowed`（装配层注入的仍是同一个 `h.auditReadAllowed`）。
+var auditReadHandlerNames = []string{"HandleList", "HandleExport", "HandleColdSegment"}
 
 // auditReadPipelineHandlers 是**返回条目**的读 handler（必须走统一读管线 readAuditEvents）；
 // 冷段区间读返回原始字节流，不经过条目管线，故不在本表（但仍必须过管理员门）。
-var auditReadPipelineHandlers = []string{"auditHandler", "auditExportHandler"}
+var auditReadPipelineHandlers = []string{"HandleList", "HandleExport"}
 
 // auditReadPatterns 是必须同时存在于两个 mux 的读面 pattern。
 var auditReadPatterns = []string{"GET /api/audit", "GET /api/audit/export"}
@@ -40,17 +45,19 @@ func parseHandlersFuncs(t *testing.T, root string) map[string]*ast.FuncDecl {
 	t.Helper()
 	fset := token.NewFileSet()
 	out := map[string]*ast.FuncDecl{}
-	for _, p := range goSourceFiles(t, filepath.Join(root, "pkg", "server"), false) {
-		af, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("解析 %s: %v", p, err)
-		}
-		for _, decl := range af.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Recv == nil || fd.Name == nil {
-				continue
+	for _, dir := range []string{filepath.Join(root, "pkg", "server"), filepath.Join(root, "pkg", "server", "auditview")} {
+		for _, p := range goSourceFiles(t, dir, false) {
+			af, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("解析 %s: %v", p, err)
 			}
-			out[fd.Name.Name] = fd
+			for _, decl := range af.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Recv == nil || fd.Name == nil {
+					continue
+				}
+				out[fd.Name.Name] = fd
+			}
 		}
 	}
 	if len(out) == 0 {
@@ -132,7 +139,7 @@ func TestR35e_AuditReadFaceIsGated(t *testing.T) {
 			t.Fatalf("R35-e：未找到读面 handler %s（更名为 %s？请同步本门禁）", name, name)
 		}
 		calls := calledNames(fd)
-		if !calls["auditReadAllowed"] {
+		if !calls["readAllowed"] {
 			noGate = append(noGate, name)
 		}
 	}
@@ -140,7 +147,7 @@ func TestR35e_AuditReadFaceIsGated(t *testing.T) {
 		t.Fatalf("R35-e：读面 handler 未经 auditReadAllowed 裁决（读面必须管理员门）: %v", noGate)
 	}
 	for _, name := range auditReadPipelineHandlers {
-		if !calledNames(funcs[name])["readAuditEvents"] {
+		if !calledNames(funcs[name])["ReadEvents"] {
 			noPipeline = append(noPipeline, name)
 		}
 	}

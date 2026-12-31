@@ -38,9 +38,6 @@ const opsRoutePrefix = ""
 func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Request)] {
 	return []router.Route[func(*Handlers, http.ResponseWriter, *http.Request)]{
 		// 审计查看面（/api/audit 与导出/冷段区间读）。
-		{Method: "GET", Path: "/api/audit", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).auditHandler},
-		{Method: "GET", Path: "/api/audit/export", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).auditExportHandler},
-		{Method: "GET", Path: "/api/audit/cold/seg", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).auditColdSegHandler},
 		// 跨节点只读视图：主 mux 公开（跨节点互访），隧道内层裸注册。
 		{Method: "GET", Path: "/api/cluster/nodes", Server: router.ClassPublic, Local: router.ClassTunnel, H: clusterRoute((*clustercoord.Service).HandleClusterNodes)},
 		{Method: "GET", Path: "/api/cluster/self", Server: router.ClassPublic, Local: router.ClassTunnel, H: clusterRoute((*clustercoord.Service).HandleClusterSelf)},

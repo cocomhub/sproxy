@@ -167,6 +167,8 @@ var routeTableFiles = []string{
 	"pkg/server/ops/routes.go",
 	// 2026-12-14 Phase 6 P6-3f：/api/dedup/report 单一声明点归域 dedupview。
 	"pkg/server/dedupview/routes.go",
+	// 2026-12-14 Phase 6 P6-3g：审计读面 3 条路由的声明点归域 auditview。
+	"pkg/server/auditview/routes.go",
 	"pkg/server/verify/routes.go",
 }
 

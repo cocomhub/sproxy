@@ -29,6 +29,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/meshview"
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
+	"github.com/cocomhub/sproxy/pkg/server/auditview"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 	"github.com/cocomhub/sproxy/pkg/server/dedupview"
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
@@ -75,6 +76,9 @@ func buildFileDomainClassIndex() map[string]router.Class {
 	}
 	for _, rt := range (&dedupview.Service{}).Routes() {
 		idx[rt.Method+" "+dedupview.RoutePrefix+rt.Path] = rt.Server
+	}
+	for _, rt := range (&auditview.Service{}).Routes() {
+		idx[rt.Method+" "+auditview.RoutePrefix+rt.Path] = rt.Server
 	}
 	return idx
 }
@@ -128,6 +132,7 @@ func buildMutatingIndex() map[string]bool {
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.Du{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.UsageReport{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, dedupview.RoutePrefix, (&dedupview.Service{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, auditview.RoutePrefix, (&auditview.Service{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, cloudtasks.RoutePrefix, cloudtasks.Routes(), declaredMutatingField)
 	addDeclaredRoutes(idx, notify.RoutePrefix, notify.Routes(notify.Endpoints{}), declaredMutatingField)
 	addDeclaredRoutes(idx, ai.RoutePrefix, ai.Routes(ai.Endpoints{}), declaredMutatingField)

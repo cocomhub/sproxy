@@ -31,6 +31,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/audit"
 
+	"github.com/cocomhub/sproxy/pkg/server/auditview"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 )
@@ -190,11 +191,11 @@ func requestAudit(t *testing.T, url, query string) *http.Response {
 	return resp
 }
 
-// decodeAuditResponse 解析审计响应体（复用生产 auditResponse 类型）。
-func decodeAuditResponse(t *testing.T, resp *http.Response) auditResponse {
+// decodeAuditResponse 解析审计响应体（复用生产 auditview.Response 类型）。
+func decodeAuditResponse(t *testing.T, resp *http.Response) auditview.Response {
 	t.Helper()
 	defer resp.Body.Close()
-	var got auditResponse
+	var got auditview.Response
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 		t.Fatalf("decode /api/audit body: %v", err)
 	}

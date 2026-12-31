@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
+	"github.com/cocomhub/sproxy/pkg/server/auditview"
 )
 
 // auditJournalWith 构造带 n 条事件的 journal（升序时间）。
@@ -49,17 +50,17 @@ func TestAuditHandler_TruncatedWhenLimitHit(t *testing.T) {
 	cfgp.Store(Default())
 	h := &Handlers{auditJournal: j, cfgPtr: &cfgp}
 
-	get := func(limit string) auditResponse {
+	get := func(limit string) auditview.Response {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/audit?limit="+limit, nil)
 		// 审计读面仅管理员（M1-11 P0）：用管理员主体放行，本用例只验截断语义。
 		req = req.WithContext(permCtxPrincipal(&Principal{AK: "", Role: "admin"}))
-		h.auditHandler(rec, req)
+		h.auditView().HandleList(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("limit=%s 状态=%d body=%s", limit, rec.Code, rec.Body.String())
 		}
-		var resp auditResponse
+		var resp auditview.Response
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("解析响应: %v", err)
 		}

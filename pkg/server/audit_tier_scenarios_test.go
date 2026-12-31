@@ -46,7 +46,7 @@ func TestAuditScenario_TierDowngradeAndPromote(t *testing.T) {
 	m := newTierManager(h, time.Minute)
 	m.ScanOnce()
 
-	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_tier_downgrade"}, 0, false)
+	entries, _ := h.auditView().ReadEvents(context.Background(), audit.EntryFilter{Action: "volume_tier_downgrade"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("缺少 volume_tier_downgrade 审计行（跨卷迁移必须可追溯 ✗）")
 	}
@@ -65,7 +65,7 @@ func TestAuditScenario_TierDowngradeAndPromote(t *testing.T) {
 	if dp.VolumeName != "hot" {
 		t.Errorf("回迁目标卷 = %q, want hot", dp.VolumeName)
 	}
-	promoted, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_tier_promote"}, 0, false)
+	promoted, _ := h.auditView().ReadEvents(context.Background(), audit.EntryFilter{Action: "volume_tier_promote"}, 0, false)
 	if len(promoted) == 0 {
 		t.Fatal("缺少 volume_tier_promote 审计行（读时回迁改变对象所在卷，必须可追溯 ✗）")
 	}
