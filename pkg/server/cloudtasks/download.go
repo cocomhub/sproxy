@@ -248,8 +248,14 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 		// FallbackURLs 备选源（同内容多条 URL）；主源源类失败/内容不一致时自动切换。
 		FallbackURLs []string `json:"fallback_urls,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
@@ -331,8 +337,14 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 		// FallbackURLs 批量备选源（同单条语义）。
 		FallbackURLs []string `json:"fallback_urls,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。

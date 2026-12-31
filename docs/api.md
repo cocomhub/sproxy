@@ -1122,7 +1122,7 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 
 ### POST /api/cloud/download
 
-创建云端下载任务。请求体：`{url, filename?}`。
+创建云端下载任务。请求体：`{url, filename?}`（严格 JSON：未知字段 / 尾部多余内容 ⇒ 400，并读完 body 触发 SproxySig 哈希校验；批量 `/download/batch` 同）。
 
 - `url`：外部 HTTP/HTTPS URL（SSRF 防护默认开启：解析到私网/内网/回环地址拒绝，
   `cloud_download_allow_private: true` 关闭）；`filename` 可选保存文件名（默认从 URL 提取）。
@@ -1421,7 +1421,7 @@ JSON 解析——未知字段 / 尾部多余内容 ⇒ 400，且读完 body 触�
 
 ### POST /api/cloud/groups
 
-创建任务组。请求体：`{name, urls: [...]}`（组内每项独立任务）。
+创建任务组。请求体：`{name, urls: [...]}`（组内每项独立任务；严格 JSON：未知字段 / 尾部多余内容 ⇒ 400，并读完 body 触发 SproxySig 哈希校验）。
 
 ### GET /api/cloud/groups
 
