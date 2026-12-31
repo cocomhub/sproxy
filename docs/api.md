@@ -2089,6 +2089,8 @@ Hub 中转 WebRTC 的信令投递面。仅 `hub.enabled` 且路由表装配时�
 投递一条 `kind=offer` 信令到 `to` 节点收件箱。
 
 - 请求体（≤ 8 KiB）：`{"to": "peer-b", "sdp": "…"}`（`from` 由服务端填充）
+- 请求体严格解析：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator
+  哈希校验失败 ⇒ `400`（不入队/不持久化）
 - 响应：`202 Accepted`（空体）
 - 错误：`400` 解析失败 / 缺少 `to` / 给自己发 / `to` 节点未注册 / `from` 与 `to` 跨 mesh；
   `413` 消息体超 8 KiB；`429` 队列满

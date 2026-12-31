@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -184,30 +185,47 @@ type signalError struct {
 
 func (e *signalError) Error() string { return e.msg }
 
+// decodeSignalMsg 严格解析信令请求体并读至 EOF 校验（未知字段/尾随内容 ⇒ 400）。
+func decodeSignalMsg(w http.ResponseWriter, r *http.Request) (hub.SignalMsg, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxSignalBodyBytes)
+	var msg hub.SignalMsg
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&msg); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, "信令消息体过大", http.StatusRequestEntityTooLarge)
+			return msg, false
+		}
+		http.Error(w, "解析信令消息失败", http.StatusBadRequest)
+		return msg, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, "信令消息体过大", http.StatusRequestEntityTooLarge)
+			return msg, false
+		}
+		http.Error(w, "请求体含多余内容", http.StatusBadRequest)
+		return msg, false
+	}
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		sendJSONResponse(w, response{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+		return msg, false
+	}
+	return msg, true
+}
+
 // handleSignalPost 处理 POST /api/signal/{kind}：把一条信令消息投递到目标 peer 收件箱。
 // kind ∈ offer|answer|candidate（candidate 为 trickle ICE 预留注入点，当前 ICE 全
 // 内联 SDP，未见生产 candidate 消息——保留端点兼容旧对端与未来增量）。
 // 身份绑定：msg.From 必须等于调用方声明的 node-id（X-Node-ID 头），且已注册。
 func (b *SignalBroker) HandleSignalPost(w http.ResponseWriter, r *http.Request, kind hub.SignalKind) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxSignalBodyBytes)
 	from, cerr := b.callerNode(r)
 	if cerr != nil {
 		http.Error(w, cerr.Error(), signalErrorCode(cerr))
 		return
 	}
-	var msg hub.SignalMsg
-	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			// S41：body 超过 maxSignalBodyBytes → 413（与普通解析错误区分）
-			http.Error(w, "信令消息体过大", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "解析信令消息失败", http.StatusBadRequest)
-		return
-	}
-	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, response{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+	msg, ok := decodeSignalMsg(w, r)
+	if !ok {
 		return
 	}
 	// 身份绑定：From 完全由服务端从 X-Node-ID 派生，忽略 body 里的 From。
