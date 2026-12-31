@@ -431,7 +431,9 @@ func (d *davMetaFS) DirectURL(ctx context.Context, relPath string) (string, bool
 // RegisterMeta 转发 presign 直传 meta 登记（DAV 包装层不改变内容坐标）。
 
 func (d *davMetaFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
-	return syncpkg.RegisterMetaVia(ctx, d.FS, d.bucketRel(rel), size, sha256, mtime, extra)
+	// 内层通常是 PrefixFS("user/")：rel 是用户相对键，PrefixFS 会映射到桶键
+	// user/<rel>。此前先 bucketRel 再委托 ⇒ user/user/<rel> 双前缀。
+	return syncpkg.RegisterMetaVia(ctx, d.FS, rel, size, sha256, mtime, extra)
 }
 
 func (d *davMetaFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
