@@ -357,12 +357,6 @@ func (h *Handlers) applyMaxStorageUpdate(r *http.Request, req *updateConfigReque
 		return false, fmt.Errorf("max_storage_bytes must be non-negative")
 	}
 	cfg.MaxStorageBytes = *req.MaxStorageBytes
-	if h.storageMgr != nil {
-		h.storageMgr.SetMaxBytes(*req.MaxStorageBytes)
-	}
-	if h.globalPool != nil {
-		h.globalPool.SetMaxBytes(*req.MaxStorageBytes)
-	}
 	return true, nil
 }
 
@@ -379,6 +373,12 @@ func (h *Handlers) commitConfigUpdate(cfg *Config, req *updateConfigRequest) err
 	}
 	h.cfgPtr.Store(cfg)
 
+	if h.storageMgr != nil {
+		h.storageMgr.SetMaxBytes(cfg.MaxStorageBytes)
+	}
+	if h.globalPool != nil {
+		h.globalPool.SetMaxBytes(cfg.MaxStorageBytes)
+	}
 	// RateLimiter 热更新：同一实例复用 mu 更新参数（enabled/limit/window），
 	// 不重建 handler 链（xfer LocalHandler 已持有构造期引用），不清空时间戳。
 	// 启动未启用限流（cfg.RateLimit.Enabled=false）时字段为 nil：PUT 不能开启
