@@ -453,3 +453,29 @@ func TestBackupCLI_IncludeExternalFilesRejectsMissing(t *testing.T) {
 		t.Fatalf("失败不得产出归档: %v", serr)
 	}
 }
+
+func TestBackupCLI_PlanIncludeExternalFiles(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	certPath := filepath.Join(base, "plan-cert.pem")
+	keyPath := filepath.Join(base, "plan-key.pem")
+	if err := os.WriteFile(certPath, []byte("CERT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgData := "storage_root: " + root + "\ntls:\n  cert_file: " + certPath + "\n  key_file: " + keyPath + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runBackupPlan(cfgPath, backupPlanOptions{Profile: "full", IncludeExternalFiles: true, JSON: true}, &out); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	txt := out.String()
+	if !strings.Contains(txt, `"external_files"`) || !strings.Contains(txt, "files/0001") || !strings.Contains(txt, "plan-cert.pem") {
+		t.Fatalf("plan 应包含将纳入的外部文件清单: %s", txt)
+	}
+}

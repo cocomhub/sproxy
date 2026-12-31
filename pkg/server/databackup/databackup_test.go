@@ -884,3 +884,24 @@ func TestBuildPlan_ExternalFileDependenciesComplete(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateManifestLimitsAndLongEntryName(t *testing.T) {
+	t.Parallel()
+	if err := validateManifestLimits(Manifest{Roots: make([]RootSpec, maxArchiveRoots+1)}); err == nil ||
+		!strings.Contains(err.Error(), "roots 数量过多") {
+		t.Fatalf("超多 roots 应拒绝, got %v", err)
+	}
+	if err := validateManifestLimits(Manifest{Entries: []Entry{{Root: "storage", Path: strings.Repeat("a", maxArchiveEntryNameBytes+1), Type: "file"}}}); err == nil ||
+		!strings.Contains(err.Error(), "路径过长") {
+		t.Fatalf("超长条目路径应拒绝, got %v", err)
+	}
+	if _, err := cleanArchiveEntryName(strings.Repeat("a", maxArchiveEntryNameBytes+1)); err == nil ||
+		!strings.Contains(err.Error(), "归档路径过长") {
+		t.Fatalf("超长 archive 条目名应拒绝, got %v", err)
+	}
+	plan := &Plan{Profile: ProfileFull, Roots: make([]RootSpec, maxArchiveRoots+1)}
+	if err := validateCreateInput(plan, CreateOptions{}); err == nil ||
+		!strings.Contains(err.Error(), "备份 root 数量过多") {
+		t.Fatalf("Create 应拒绝超多 roots, got %v", err)
+	}
+}

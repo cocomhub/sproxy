@@ -24,6 +24,7 @@ import (
 type backupPlanOptions struct {
 	Profile               string
 	ExternalStateSnapshot string
+	IncludeExternalFiles  bool
 	JSON                  bool
 }
 
@@ -71,6 +72,7 @@ func newCmdBackupPlan() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|meta|config")
 	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（如 mongodump 输出目录；纳入归档并豁免 state_store 阻断项）")
+	cmd.Flags().BoolVar(&opts.IncludeExternalFiles, "include-external-files", false, "在计划中列出将纳入的外部文件（与 backup create 对齐）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -127,6 +129,14 @@ func runBackupPlan(configPath string, opts backupPlanOptions, out io.Writer) err
 	})
 	if err != nil {
 		return err
+	}
+	if opts.IncludeExternalFiles {
+		specs, warnings, cerr := databackup.CollectExternalFiles(cfg, plan)
+		if cerr != nil {
+			return cerr
+		}
+		plan.ExternalFiles = specs
+		plan.Warnings = append(plan.Warnings, warnings...)
 	}
 	if opts.JSON {
 		return json.NewEncoder(out).Encode(plan)

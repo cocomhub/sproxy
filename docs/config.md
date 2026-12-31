@@ -836,7 +836,7 @@ sproxy config migrate --config sproxy.yaml
 
 ```bash
 # 1) 只读计划：root 图（含嵌套覆盖）、外部依赖、排除项与警告
-sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--external-state-snapshot /path/to/dump] [--json]
+sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--external-state-snapshot /path/to/dump] [--include-external-files] [--json]
 
 # 2) 离线创建（要求服务已停止 + 存储根进程锁；含配置需 --encrypt-key-file 或显式 --allow-plaintext）
 sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config]    [--external-state-snapshot /path/to/dump] [--accept-external-state] [--include-external-files]
@@ -845,6 +845,7 @@ sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --off
 sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure/archive.key] [--json]
 ```
 
+- 归档资源上限：roots ≤ `1024`、manifest entries ≤ `1,000,000`、单条归档路径 ≤ `8192` 字节（`Create` 与 `VerifyArchive` 双侧强制）。
 - 归档格式 `sproxy-backup/v1`：流式 tar.gz，内含 `header.json`、各 root 相对条目、`config/sproxy.yaml`、
   末尾 `manifest.json`；条目记录 size/sha256/mode/mtime 与 symlink/hardlink 关系（Unix mode 记录 12 位
   `07777`，恢复时保留 setuid/setgid/sticky；Windows 仅恢复 `os.Chmod` 支持的属性；兼容旧归档仅含 `0777` 的 manifest）；
