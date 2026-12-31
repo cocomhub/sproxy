@@ -21,7 +21,7 @@ import (
 // 返回 false 表示未处理（未指定 transform / 打开失败）——调用方应回退原始流式响应。
 // 为什么需要它：分享链接此前直接 `io.Copy` 原文件 ⇒ 文档声称的 `?transform=thumb&watermark=`
 // 在分享面**从未生效**（同一能力在 /download 上却是真的）。派生逻辑只此一份，分享面复用。
-func (s *Service) ServeTransform(w http.ResponseWriter, r *http.Request, dp DownloadPath) bool {
+func (s *Service) ServeTransform(w http.ResponseWriter, r *http.Request, dp DownloadPath, beforeWrite ...func() bool) bool {
 	name := r.URL.Query().Get("transform")
 	if name == "" {
 		return false
@@ -31,6 +31,11 @@ func (s *Service) ServeTransform(w http.ResponseWriter, r *http.Request, dp Down
 		return false
 	}
 	defer func() { _ = of.File.Close() }()
+	// 调用方可在源已成功打开后、实际写出前执行访问控制/额度消费回调（返回 false 表示
+	// 已写回拒绝响应）——保证「打开失败（404/500）不产生副作用/不烧额度」。
+	if len(beforeWrite) > 0 && beforeWrite[0] != nil && !beforeWrite[0]() {
+		return true
+	}
 	s.serveTransform(w, r, dp, of, name)
 	return true
 }

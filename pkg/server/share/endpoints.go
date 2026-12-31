@@ -370,17 +370,18 @@ func (s *Service) serveShareTransform(w http.ResponseWriter, r *http.Request, to
 		sendJSON(w, resp{Success: false, Message: "分享派生内容功能未装配"}, http.StatusNotImplemented)
 		return
 	}
-	if !s.consumeAccess(w, token, &link) {
-		return
-	}
 	// 分享级响应头（只读/水印/来源策略）在派生响应上同样必须可见，否则客户端无法
-	// 得知该分享带水印（旧实现只在原始流式分支设置）。
+	// 得知该分享带水印（旧实现只在原始流式分支设置）——必须在 ServeTransform 写响应前设置。
 	s.setHeaders(w, link)
-	if fs.ServeTransform(w, r, dp) {
+	// 打开源成功后才消费额度（回调由 ServeTransform 在 OpenPath 成功后调用）：
+	// 旧实现先 consume 再 OpenPath ⇒ 打开失败仍烧掉 max_downloads/one_time。
+	if fs.ServeTransform(w, r, dp, func() bool {
+		return s.consumeAccess(w, token, &link)
+	}) {
 		return
 	}
-	// 派生管线未写出响应时明确 501（不得静默回原文件）。
-	sendJSON(w, resp{Success: false, Message: "分享派生内容仅支持本地卷文件"}, http.StatusNotImplemented)
+	// OpenPath 失败（源消失/不可读）：500 文件读取失败，与全量/单区间分支同口径。
+	sendJSON(w, resp{Success: false, Message: "文件读取失败"}, http.StatusInternalServerError)
 }
 
 // consumeAccess 消费一次分享访问（递增计数 / one_time 删除）；失败已回包。
