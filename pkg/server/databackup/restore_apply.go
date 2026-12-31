@@ -24,12 +24,15 @@ import (
 
 // restoreHooks 仅包内测试注入的确定性崩溃点回调（生产始终为 nil；不导出、无全局可变状态）。
 type restoreHooks struct {
-	beforeRename func(oldPath, newPath string)
-	afterRename  func(oldPath, newPath string)
-	beforeRemove func(path string)
-	failWrite    func(path string) error
-	failRename   func(oldPath, newPath string) error
-	failRemove   func(path string) error
+	beforeRename     func(oldPath, newPath string)
+	afterRename      func(oldPath, newPath string)
+	beforeRemove     func(path string)
+	failWrite        func(path string) error
+	failRename       func(oldPath, newPath string) error
+	failRemove       func(path string) error
+	failExtractWrite func(rel string) error
+	failFileSync     func(rel string) error
+	failSync         func(path string) error
 }
 
 // ApplyRestore 校验归档并执行多 root 事务恢复（staging → journal → switch；失败自动回滚）。
@@ -70,7 +73,7 @@ func applyRestoreWithHooks(ctx context.Context, archivePath string, opts Restore
 	}
 	report, err := runRestoreStages(ctx, archivePath, plan, journal, opts, hooks)
 	if err != nil {
-		return nil, failRestoreWithRollback(plan.JournalPath, journal, err)
+		return nil, failRestoreWithRollback(plan.JournalPath, journal, err, hooks)
 	}
 	return report, nil
 }
@@ -176,7 +179,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		JournalPath: plan.JournalPath, ArchivePath: archivePath, Profile: plan.Profile,
 		Roots: plan.Roots, ConfigOut: plan.ConfigOut, Warnings: plan.Warnings,
 	}
-	configRaw, err := extractRestoreArchive(ctx, archivePath, plan, journal, opts.EncryptKey)
+	configRaw, err := extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, opts.EncryptKey, hooks)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +197,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		return nil, serr
 	}
 	report.Warnings = append(report.Warnings, cfgWarnings...)
-	if synErr := syncRestoreStaging(journal); synErr != nil {
+	if synErr := syncRestoreStaging(journal, hooks); synErr != nil {
 		return nil, synErr
 	}
 	if derr := restoreStagingDirMetadata(journal, &plan.Manifest); derr != nil {
@@ -273,7 +276,7 @@ func applyStagingDirMtimes(staging string, entries []Entry) error {
 	return nil
 }
 
-func syncRestoreStaging(journal *RestoreJournal) error {
+func syncRestoreStaging(journal *RestoreJournal, hooks restoreHooks) error {
 	if journal == nil {
 		return nil
 	}
@@ -281,19 +284,19 @@ func syncRestoreStaging(journal *RestoreJournal) error {
 		if t.Staging == "" {
 			continue
 		}
-		if err := syncTreeDirs(t.Staging); err != nil {
+		if err := syncTreeDirs(t.Staging, hooks); err != nil {
 			return fmt.Errorf("databackup: 同步 staging 目录 %q 失败: %w", t.Staging, err)
 		}
 	}
 	if journal.Config != nil && journal.Config.Staging != "" {
-		if err := syncDir(filepath.Dir(journal.Config.Staging)); err != nil {
+		if err := syncDir(filepath.Dir(journal.Config.Staging), hooks); err != nil {
 			return fmt.Errorf("databackup: 同步配置 staging 目录失败: %w", err)
 		}
 	}
 	return nil
 }
 
-func syncTreeDirs(root string) error {
+func syncTreeDirs(root string, hooks restoreHooks) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -310,16 +313,21 @@ func syncTreeDirs(root string) error {
 		return err
 	}
 	for _, dir := range slices.Backward(dirs) {
-		if err := syncDir(dir); err != nil {
+		if err := syncDir(dir, hooks); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func syncDir(path string) error {
+func syncDir(path string, hooks restoreHooks) error {
 	if runtime.GOOS == "windows" {
 		return nil
+	}
+	if hooks.failSync != nil {
+		if err := hooks.failSync(path); err != nil {
+			return err
+		}
 	}
 	d, err := os.Open(path)
 	if err != nil {
@@ -332,8 +340,8 @@ func syncDir(path string) error {
 	return d.Close()
 }
 
-func failRestoreWithRollback(journalPath string, j *RestoreJournal, cause error) error {
-	if rerr := rollbackRestoreJournal(j); rerr != nil {
+func failRestoreWithRollback(journalPath string, j *RestoreJournal, cause error, hooks restoreHooks) error {
+	if rerr := rollbackRestoreJournalWithHooks(j, hooks); rerr != nil {
 		_ = writeRestoreJournal(journalPath, j)
 		return fmt.Errorf("%w（自动回滚失败，已保留 journal %s 供 recover: %v）", cause, journalPath, rerr)
 	}
@@ -342,6 +350,10 @@ func failRestoreWithRollback(journalPath string, j *RestoreJournal, cause error)
 }
 
 func extractRestoreArchive(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte) ([]byte, error) {
+	return extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, key, restoreHooks{})
+}
+
+func extractRestoreArchiveWithHooks(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte, hooks restoreHooks) ([]byte, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
@@ -361,7 +373,7 @@ func extractRestoreArchive(ctx context.Context, archivePath string, plan *Restor
 		return nil, err
 	}
 	defer closeRootMap(roots)
-	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots, &plan.Manifest)
+	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots, &plan.Manifest, hooks)
 	if rerr != nil {
 		return nil, rerr
 	}

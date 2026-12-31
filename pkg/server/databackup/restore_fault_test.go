@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -175,5 +176,118 @@ func TestApplyRestore_JournalRemoveEIOReportsWarning(t *testing.T) {
 	}
 	if _, serr := os.Stat(f.journal); serr != nil {
 		t.Fatalf("journal 删除被注入失败后应仍存在: %v", serr)
+	}
+}
+
+func TestApplyRestore_InjectedExtractAndSyncFailures(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		skipWin bool
+		want    error
+		hook    func(f faultRestoreFixture) restoreHooks
+	}{
+		{
+			name: "extract_write_enospc",
+			want: syscall.ENOSPC,
+			hook: func(f faultRestoreFixture) restoreHooks {
+				return restoreHooks{failExtractWrite: func(rel string) error {
+					if rel == "alice/user/a.txt" {
+						return syscall.ENOSPC
+					}
+					return nil
+				}}
+			},
+		},
+		{
+			name: "file_sync_eio",
+			want: syscall.EIO,
+			hook: func(f faultRestoreFixture) restoreHooks {
+				return restoreHooks{failFileSync: func(rel string) error {
+					if rel == "alice/user/a.txt" {
+						return syscall.EIO
+					}
+					return nil
+				}}
+			},
+		},
+		{
+			name:    "dir_sync_eio",
+			skipWin: true,
+			want:    syscall.EIO,
+			hook: func(f faultRestoreFixture) restoreHooks {
+				return restoreHooks{failSync: func(path string) error {
+					if strings.Contains(path, ".sproxy-restore-") {
+						return syscall.EIO
+					}
+					return nil
+				}}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.skipWin && runtime.GOOS == "windows" {
+				t.Skip("Windows 目录 fsync 不支持")
+			}
+			f := prepareFaultRestoreFixture(t)
+			archive := filepath.Join(f.base, "src.tar.gz")
+			_, err := applyRestoreWithHooks(context.Background(), archive, RestoreOptions{
+				TargetMap:   map[string]string{"storage": f.target},
+				ConfigOut:   f.cfgOut,
+				JournalPath: f.journal,
+				Force:       true,
+			}, tc.hook(f))
+			if err == nil || !errors.Is(err, tc.want) {
+				t.Fatalf("错误应匹配 %v，got %v", tc.want, err)
+			}
+			assertFaultRestoreRolledBack(t, f)
+		})
+	}
+}
+
+func TestApplyRestore_RollbackFailureKeepsJournalForRecover(t *testing.T) {
+	t.Parallel()
+	f := prepareFaultRestoreFixture(t)
+	archive := filepath.Join(f.base, "src.tar.gz")
+	hooks := restoreHooks{failRename: func(oldPath, newPath string) error {
+		if oldPath == f.cfgOut && strings.Contains(filepath.Base(newPath), ".pre-restore-") {
+			return syscall.ENOSPC
+		}
+		if strings.Contains(filepath.Base(oldPath), ".pre-restore-") && newPath == f.target {
+			return syscall.EIO
+		}
+		return nil
+	}}
+	_, err := applyRestoreWithHooks(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": f.target},
+		ConfigOut:   f.cfgOut,
+		JournalPath: f.journal,
+		Force:       true,
+	}, hooks)
+	if err == nil || !errors.Is(err, syscall.ENOSPC) || !strings.Contains(err.Error(), "自动回滚失败，已保留 journal") {
+		t.Fatalf("回滚失败应返回保留 journal 错误，got %v", err)
+	}
+	if _, serr := os.Stat(f.journal); serr != nil {
+		t.Fatalf("回滚失败后必须保留 journal: %v", serr)
+	}
+	if err := RecoverRestoreJournal(f.journal); err != nil {
+		t.Fatalf("故障解除后 recover 应成功: %v", err)
+	}
+	if got, rerr := os.ReadFile(filepath.Join(f.target, "alice", "user", "a.txt")); rerr != nil || string(got) != "old-target-content" {
+		t.Fatalf("recover 后旧数据应恢复: err=%v body=%q", rerr, got)
+	}
+	if got, rerr := os.ReadFile(f.cfgOut); rerr != nil || !bytes.Equal(got, f.oldCfg) {
+		t.Fatalf("recover 后旧配置应恢复: err=%v body=%q", rerr, got)
+	}
+	if _, serr := os.Stat(f.journal); !os.IsNotExist(serr) {
+		t.Fatalf("recover 后 journal 应删除: %v", serr)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(f.base, ".sproxy-restore-*")); len(leftovers) != 0 {
+		t.Fatalf("recover 后不应残留 staging: %v", leftovers)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(f.base, "*.pre-restore-*")); len(leftovers) != 0 {
+		t.Fatalf("recover 后不应残留 pre-restore: %v", leftovers)
 	}
 }

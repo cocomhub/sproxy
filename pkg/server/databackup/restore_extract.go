@@ -23,6 +23,7 @@ type restoreExtractVerifier struct {
 	headerSeen   bool
 	manifestSeen bool
 	configSeen   bool
+	hooks        restoreHooks
 }
 
 func newRestoreExtractVerifier(manifest *Manifest) *restoreExtractVerifier {
@@ -33,8 +34,9 @@ func newRestoreExtractVerifier(manifest *Manifest) *restoreExtractVerifier {
 	return &restoreExtractVerifier{expected: expected, seen: map[string]bool{}, manifest: manifest}
 }
 
-func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Root, manifest *Manifest) ([]byte, error) {
+func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Root, manifest *Manifest, hooks restoreHooks) ([]byte, error) {
 	v := newRestoreExtractVerifier(manifest)
+	v.hooks = hooks
 	var configRaw []byte
 	for {
 		hdr, terr := tr.Next()
@@ -185,7 +187,7 @@ func (v *restoreExtractVerifier) handleRootEntry(tr io.Reader, roots map[string]
 	if !ok {
 		return fmt.Errorf("databackup: 归档条目 %s/%s 无对应 staging root", rootID, rel)
 	}
-	return extractOneRootEntry(root, rootID, filepath.FromSlash(rel), hdr, tr, exp)
+	return extractOneRootEntry(root, rootID, filepath.FromSlash(rel), hdr, tr, exp, v.hooks)
 }
 
 func closeRootMap(roots map[string]*os.Root) {
@@ -194,7 +196,7 @@ func closeRootMap(roots map[string]*os.Root) {
 	}
 }
 
-func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, tr io.Reader, exp Entry) error {
+func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, tr io.Reader, exp Entry, hooks restoreHooks) error {
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		if exp.Type != "dir" || hdr.Size != 0 || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
@@ -205,7 +207,7 @@ func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, t
 		if exp.Type != "file" || hdr.Size != exp.Size || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
 			return fmt.Errorf("databackup: 文件条目 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
-		return extractFile(root, relOS, hdr, tr, exp)
+		return extractFile(root, relOS, hdr, tr, exp, hooks)
 	case tar.TypeSymlink:
 		target := filepath.ToSlash(hdr.Linkname)
 		if exp.Type != "symlink" || target != exp.Target {
@@ -234,7 +236,7 @@ func extractDir(root *os.Root, rel string, hdr *tar.Header) error {
 	return nil
 }
 
-func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader, exp Entry) error {
+func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader, exp Entry, hooks restoreHooks) error {
 	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return fmt.Errorf("databackup: 创建文件父目录 %s 失败: %w", rel, err)
 	}
@@ -242,17 +244,7 @@ func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader, exp E
 	if err != nil {
 		return fmt.Errorf("databackup: 创建文件 %s 失败: %w", rel, err)
 	}
-	h := sha256.New()
-	n, cerr := io.Copy(io.MultiWriter(f, h), tr)
-	if cerr == nil && n != hdr.Size {
-		cerr = fmt.Errorf("写入字节数 %d != 头大小 %d", n, hdr.Size)
-	}
-	if cerr == nil && hex.EncodeToString(h.Sum(nil)) != exp.SHA256 {
-		cerr = errors.New("内容 sha256 与 manifest 不一致")
-	}
-	if cerr == nil {
-		cerr = f.Sync()
-	}
+	cerr := writeExtractedFile(f, rel, hdr, tr, exp, hooks)
 	if cbErr := f.Close(); cerr == nil {
 		cerr = cbErr
 	}
@@ -262,6 +254,32 @@ func extractFile(root *os.Root, rel string, hdr *tar.Header, tr io.Reader, exp E
 	_ = root.Chmod(rel, fileModeFromTarMode(hdr.Mode))
 	_ = root.Chtimes(rel, hdr.ModTime, hdr.ModTime)
 	return nil
+}
+
+func writeExtractedFile(f *os.File, rel string, hdr *tar.Header, tr io.Reader, exp Entry, hooks restoreHooks) error {
+	relSlash := filepath.ToSlash(rel)
+	if hooks.failExtractWrite != nil {
+		if err := hooks.failExtractWrite(relSlash); err != nil {
+			return err
+		}
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), tr)
+	if err != nil {
+		return err
+	}
+	if n != hdr.Size {
+		return fmt.Errorf("写入字节数 %d != 头大小 %d", n, hdr.Size)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != exp.SHA256 {
+		return errors.New("内容 sha256 与 manifest 不一致")
+	}
+	if hooks.failFileSync != nil {
+		if serr := hooks.failFileSync(relSlash); serr != nil {
+			return serr
+		}
+	}
+	return f.Sync()
 }
 
 func extractSymlink(root *os.Root, rel string, hdr *tar.Header) error {

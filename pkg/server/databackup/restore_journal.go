@@ -307,17 +307,21 @@ func isFilesystemRoot(p string) bool {
 
 // rollbackRestoreJournal 逆序撤销已发生的切换，清理 staging 并恢复 pre-restore 备份。
 func rollbackRestoreJournal(j *RestoreJournal) error {
+	return rollbackRestoreJournalWithHooks(j, restoreHooks{})
+}
+
+func rollbackRestoreJournalWithHooks(j *RestoreJournal, hooks restoreHooks) error {
 	if j == nil {
 		return nil
 	}
 	var errs []error
 	if j.Config != nil {
-		if err := rollbackJournalFile(j.Config); err != nil {
+		if err := rollbackJournalFileWithHooks(j.Config, hooks); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	for i := len(j.Targets) - 1; i >= 0; i-- {
-		if err := rollbackJournalTarget(&j.Targets[i]); err != nil {
+		if err := rollbackJournalTargetWithHooks(&j.Targets[i], hooks); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -328,6 +332,10 @@ func rollbackRestoreJournal(j *RestoreJournal) error {
 }
 
 func rollbackJournalTarget(t *JournalTarget) error {
+	return rollbackJournalTargetWithHooks(t, restoreHooks{})
+}
+
+func rollbackJournalTargetWithHooks(t *JournalTarget, hooks restoreHooks) error {
 	if t == nil {
 		return nil
 	}
@@ -337,7 +345,7 @@ func rollbackJournalTarget(t *JournalTarget) error {
 			return err
 		}
 	case JournalStateOldMoved:
-		if err := restorePreRestore(t.Target, t.PreRestore); err != nil {
+		if err := restorePreRestoreWithHooks(t.Target, t.PreRestore, hooks); err != nil {
 			return err
 		}
 		if err := removeDirIfSet(t.Staging, "staging"); err != nil {
@@ -350,7 +358,7 @@ func rollbackJournalTarget(t *JournalTarget) error {
 		if err := removeDirIfSet(t.Staging, "staging"); err != nil {
 			return err
 		}
-		if err := restorePreRestore(t.Target, t.PreRestore); err != nil {
+		if err := restorePreRestoreWithHooks(t.Target, t.PreRestore, hooks); err != nil {
 			return err
 		}
 	case "", JournalStateRolledBack:
@@ -362,14 +370,14 @@ func rollbackJournalTarget(t *JournalTarget) error {
 	return nil
 }
 
-func rollbackJournalFile(f *JournalFile) error {
+func rollbackJournalFileWithHooks(f *JournalFile, hooks restoreHooks) error {
 	if f == nil {
 		return nil
 	}
 	switch f.State {
 	case JournalStateStaged, JournalStateOldMoved:
 		if f.State == JournalStateOldMoved {
-			if err := restorePreRestore(f.Target, f.PreRestore); err != nil {
+			if err := restorePreRestoreWithHooks(f.Target, f.PreRestore, hooks); err != nil {
 				return err
 			}
 		}
@@ -383,7 +391,7 @@ func rollbackJournalFile(f *JournalFile) error {
 		if err := removeFileIfSet(f.Staging, "config staging"); err != nil {
 			return err
 		}
-		if err := restorePreRestore(f.Target, f.PreRestore); err != nil {
+		if err := restorePreRestoreWithHooks(f.Target, f.PreRestore, hooks); err != nil {
 			return err
 		}
 	case "", JournalStateRolledBack:
@@ -469,7 +477,7 @@ func removeFileIfSet(path, label string) error {
 	return nil
 }
 
-func restorePreRestore(target, preRestore string) error {
+func restorePreRestoreWithHooks(target, preRestore string, hooks restoreHooks) error {
 	if preRestore == "" {
 		return nil
 	}
@@ -479,7 +487,7 @@ func restorePreRestore(target, preRestore string) error {
 		}
 		return fmt.Errorf("databackup: 检查 pre-restore 备份 %q 失败: %w", preRestore, err)
 	}
-	if err := os.Rename(preRestore, target); err != nil {
+	if err := renameRestorePath(preRestore, target, hooks); err != nil {
 		return fmt.Errorf("databackup: 恢复 pre-restore 备份 %q -> %q 失败: %w", preRestore, target, err)
 	}
 	return nil
