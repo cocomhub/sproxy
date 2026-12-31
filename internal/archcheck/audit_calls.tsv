@@ -26,7 +26,7 @@ pkg/server/cloudtasks/group.go	3	# 组创建/删除审计（S2b；经注入的 c
 pkg/server/cloudtasks/retry.go	2	重试端点按结果记 cloud_task_retry（成功/失败各一处，R35-b 场景证据）
 pkg/server/cloudtasks/transfer.go	1	# 归档转存审计 cloud_archive（P1-c S3c 自 cloud_download_handler.go 迁入；经注入的 cloudtasks.Audit）
 pkg/server/cloudtasks_wiring.go	1	
-pkg/server/config_api.go	2	
+pkg/server/config_wiring.go	1	运行时配置 HTTP 面已归域 configview；本文件是其提交与审计出口的唯一映射
 pkg/server/credentials_handler.go	17	
 pkg/server/download_handler.go	1	
 pkg/server/filesmeta/policy.go	1	
