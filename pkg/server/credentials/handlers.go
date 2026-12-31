@@ -451,14 +451,7 @@ func (s *Service) HandleSkExpire(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req skExpireRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			sendJSONResponse(w, map[string]any{"error": msgInvalidRequestBody}, http.StatusBadRequest)
-			return
-		}
-	}
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
+	if !decodeCredentialBody(w, r, &req, true) {
 		return
 	}
 
@@ -646,14 +639,8 @@ func (s *Service) ReadAKAddRequest(w http.ResponseWriter, r *http.Request) (*AkA
 		return nil, false
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, MaxCredentialsBodyBytes)
 	var req AkAddRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSONResponse(w, map[string]any{"error": CredentialBodyDecodeError(err)}, http.StatusBadRequest)
-		return nil, false
-	}
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
+	if !decodeCredentialBody(w, r, &req, false) {
 		return nil, false
 	}
 	if req.AK == "" {
@@ -751,14 +738,8 @@ func (s *Service) HandleAkDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, MaxCredentialsBodyBytes)
 	var req akDeleteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSONResponse(w, map[string]any{"error": CredentialBodyDecodeError(err)}, http.StatusBadRequest)
-		return
-	}
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
+	if !decodeCredentialBody(w, r, &req, false) {
 		return
 	}
 
@@ -816,6 +797,36 @@ func (s *Service) HandleAkDelete(w http.ResponseWriter, r *http.Request) {
 // MaxCredentialsBodyBytes 是 ak add/delete 请求体的上限（1 KiB——ak/owner/secret/
 // confirm/force 字段都很小；超限直接拒绝，避免恶意大 body）。
 const MaxCredentialsBodyBytes = 1 << 10
+
+// decodeCredentialBody 解析凭据变更请求体（严格校验，allowEmpty=true 允许空体）。
+func decodeCredentialBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) bool {
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, MaxCredentialsBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（凭据变更入口）
+	if err := dec.Decode(dst); err != nil {
+		if allowEmpty && errors.Is(err, io.EOF) {
+			if verr := httpx.DrainAndVerifyBody(r); verr != nil {
+				sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
+				return false
+			}
+			return true
+		}
+		sendJSONResponse(w, map[string]any{"error": CredentialBodyDecodeError(err)}, http.StatusBadRequest)
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSONResponse(w, map[string]any{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		return false
+	}
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
+		return false
+	}
+	return true
+}
 
 // CredentialBodyDecodeError 区分两类 JSON 解析错误信息：
 //   - 请求体超过 MaxBytesReader 上限 → 明确提示"请求体过大"（而非泛化 invalid body）；

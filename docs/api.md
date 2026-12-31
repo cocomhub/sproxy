@@ -1590,6 +1590,10 @@ Hub 统计。
 
 使 SK 条目过期。
 
+> 凭据变更请求体（`POST /api/credentials`、`DELETE /api/credentials/{ak}`、
+> `POST /api/credentials/{ak}/sk/{skID}/expire`）严格解析：未知字段 / 尾部多余 JSON 或垃圾 /
+> 读至 EOF 触发 SproxySig bodyValidator 哈希校验失败 ⇒ `400`（不执行变更）。
+
 ### 账号角色（role）
 
 账号级角色持久化在凭据条目（`credentials.json` 的 `role` 字段；缺字段的旧条目载入时归一为
