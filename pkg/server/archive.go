@@ -130,16 +130,20 @@ func (h *Handlers) archiveHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// archiveDecodeBody 解析归档请求体：JSON 解码（1MB 上限）+ drainAndVerifyBody EOF
-// 校验 + files 非空校验。失败已回包，返回 false，调用方应 return。
+// archiveDecodeBody 解析归档请求体（严格 JSON + EOF 校验 + files 非空）。
 func archiveDecodeBody(w http.ResponseWriter, r *http.Request) (ArchiveRequest, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	var req ArchiveRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略
+	if err := dec.Decode(&req); err != nil {
 		sendJSONResponse(w, UploadResponse{Success: false, Message: "无法解析请求体"}, http.StatusBadRequest)
 		return req, false
 	}
-	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSONResponse(w, UploadResponse{Success: false, Message: "请求体含多余内容"}, http.StatusBadRequest)
+		return req, false
+	}
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return req, false
@@ -278,14 +282,10 @@ func (h *Handlers) archiveWriteFiles(tw *tar.Writer, r *http.Request, owner stri
 		default:
 		}
 
-		// 跨卷定位（T6b）：归档源文件按 owner 卷视图定位（addFileToTar 经 os.Root 相对
-		// 打开——中间目录符号链接不逃逸，TOCTOU 交叉校验保留）。非默认卷文件可打包；
-		// 默认卷被 ACL 排除时默认卷遗留不可见 → 跳过（不读取无权卷内容，fail-closed）。
+		// 跨卷定位（T6b）：按 owner 卷视图定位；无权/被 ACL 排除 → 跳过（不读取无权卷内容）。
 		root, userRel, externalOnly := h.archiveFileRootFor(owner, relPath)
 		if root == nil {
-			// **不得静默缺项**（缺陷修复，2026-10-21）：此前只记 Error 后 continue ⇒ 归档
-			// 「成功」返回却少了这些文件（用户实测「归档缺文件」且不知原因）。现在按失败聚合
-			// 上抛；外部卷（加密卷/网盘卷/S3）文件单独给出明确原因。
+			// 不得静默缺项：按失败聚合上抛；外部卷单独给出明确原因。
 			if externalOnly {
 				logger.Error("归档失败：文件位于外部卷（服务端归档暂不支持）", "path", relPath)
 				fileErr = errors.Join(fileErr, fmt.Errorf(
