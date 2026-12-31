@@ -1159,7 +1159,7 @@ func TestRollbackRestoreJournal_AfterPartialPromotion(t *testing.T) {
 	if err := writeRestoreJournal(journalPath, j); err != nil {
 		t.Fatal(err)
 	}
-	if err := promoteJournalTarget(journalPath, j, 0, &j.Targets[0]); err != nil {
+	if err := promoteJournalTarget(journalPath, j, 0, &j.Targets[0], restoreHooks{}); err != nil {
 		t.Fatalf("promote first: %v", err)
 	}
 	// 让第二个 target 的 pre-restore 路径被非空目录占用，模拟切换失败
@@ -1170,7 +1170,7 @@ func TestRollbackRestoreJournal_AfterPartialPromotion(t *testing.T) {
 	if err := os.WriteFile(obstacle, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := promoteJournalTarget(journalPath, j, 1, &j.Targets[1]); err == nil {
+	if err := promoteJournalTarget(journalPath, j, 1, &j.Targets[1], restoreHooks{}); err == nil {
 		t.Fatal("second promote should fail on occupied pre-restore path")
 	}
 	if err := rollbackRestoreJournal(j); err != nil {

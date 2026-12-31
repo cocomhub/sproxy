@@ -22,8 +22,19 @@ import (
 	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
+// restoreHooks 仅包内测试注入的确定性崩溃点回调（生产始终为 nil；不导出、无全局可变状态）。
+type restoreHooks struct {
+	beforeRename func(oldPath, newPath string)
+	afterRename  func(oldPath, newPath string)
+	beforeRemove func(path string)
+}
+
 // ApplyRestore 校验归档并执行多 root 事务恢复（staging → journal → switch；失败自动回滚）。
 func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) (*RestoreReport, error) {
+	return applyRestoreWithHooks(ctx, archivePath, opts, restoreHooks{})
+}
+
+func applyRestoreWithHooks(ctx context.Context, archivePath string, opts RestoreOptions, hooks restoreHooks) (*RestoreReport, error) {
 	manifest, _, err := VerifyArchiveFile(archivePath, opts.EncryptKey, opts.ArchiveSHA256)
 	if err != nil {
 		return nil, err
@@ -54,7 +65,7 @@ func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) 
 		_ = rollbackRestoreJournal(journal)
 		return nil, werr
 	}
-	report, err := runRestoreStages(ctx, archivePath, plan, journal, opts)
+	report, err := runRestoreStages(ctx, archivePath, plan, journal, opts, hooks)
 	if err != nil {
 		return nil, failRestoreWithRollback(plan.JournalPath, journal, err)
 	}
@@ -157,7 +168,7 @@ func safeRootID(id string) string {
 	return base + "-" + hex.EncodeToString(sum[:4])
 }
 
-func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, opts RestoreOptions) (*RestoreReport, error) {
+func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, opts RestoreOptions, hooks restoreHooks) (*RestoreReport, error) {
 	report := &RestoreReport{
 		JournalPath: plan.JournalPath, ArchivePath: archivePath, Profile: plan.Profile,
 		Roots: plan.Roots, ConfigOut: plan.ConfigOut, Warnings: plan.Warnings,
@@ -189,10 +200,13 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	if werr := writeRestoreJournal(plan.JournalPath, journal); werr != nil {
 		return nil, werr
 	}
-	preBackups, err := promoteRestore(plan.JournalPath, journal)
+	preBackups, err := promoteRestore(plan.JournalPath, journal, hooks)
 	report.PreRestoreBackups = preBackups
 	if err != nil {
 		return nil, err
+	}
+	if hooks.beforeRemove != nil {
+		hooks.beforeRemove(plan.JournalPath)
 	}
 	if err := os.Remove(plan.JournalPath); err != nil && !os.IsNotExist(err) {
 		report.Warnings = append(report.Warnings, "清理 restore journal 失败: "+err.Error())
@@ -390,11 +404,11 @@ func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, 
 	return warnings, nil
 }
 
-func promoteRestore(journalPath string, j *RestoreJournal) ([]string, error) {
+func promoteRestore(journalPath string, j *RestoreJournal, hooks restoreHooks) ([]string, error) {
 	var backups []string
 	for i := range j.Targets {
 		t := &j.Targets[i]
-		if err := promoteJournalTarget(journalPath, j, i, t); err != nil {
+		if err := promoteJournalTarget(journalPath, j, i, t, hooks); err != nil {
 			return backups, err
 		}
 		if t.PreRestore != "" {
@@ -402,7 +416,7 @@ func promoteRestore(journalPath string, j *RestoreJournal) ([]string, error) {
 		}
 	}
 	if j.Config != nil {
-		if err := promoteJournalFile(journalPath, j); err != nil {
+		if err := promoteJournalFile(journalPath, j, hooks); err != nil {
 			return backups, err
 		}
 		if j.Config.PreRestore != "" {
@@ -412,13 +426,13 @@ func promoteRestore(journalPath string, j *RestoreJournal) ([]string, error) {
 	return backups, nil
 }
 
-func promoteJournalTarget(journalPath string, j *RestoreJournal, idx int, t *JournalTarget) error {
+func promoteJournalTarget(journalPath string, j *RestoreJournal, idx int, t *JournalTarget, hooks restoreHooks) error {
 	prev := t.State
 	if t.TargetExisted {
 		if err := transitionJournalState(journalPath, j, func() { t.State = JournalStateOldMoved }); err != nil {
 			return err
 		}
-		if err := os.Rename(t.Target, t.PreRestore); err != nil {
+		if err := renameRestorePath(t.Target, t.PreRestore, hooks); err != nil {
 			t.State = prev
 			return fmt.Errorf("databackup: 备份旧目标 %q -> %q 失败: %w", t.Target, t.PreRestore, err)
 		}
@@ -426,20 +440,20 @@ func promoteJournalTarget(journalPath string, j *RestoreJournal, idx int, t *Jou
 	if err := transitionJournalState(journalPath, j, func() { t.State = JournalStatePromoted }); err != nil {
 		return err
 	}
-	if err := os.Rename(t.Staging, t.Target); err != nil {
+	if err := renameRestorePath(t.Staging, t.Target, hooks); err != nil {
 		return fmt.Errorf("databackup: 切换 staging %q -> 目标 %q 失败: %w", t.Staging, t.Target, err)
 	}
 	return nil
 }
 
-func promoteJournalFile(journalPath string, j *RestoreJournal) error {
+func promoteJournalFile(journalPath string, j *RestoreJournal, hooks restoreHooks) error {
 	f := j.Config
 	prev := f.State
 	if f.Existed {
 		if err := transitionJournalState(journalPath, j, func() { f.State = JournalStateOldMoved }); err != nil {
 			return err
 		}
-		if err := os.Rename(f.Target, f.PreRestore); err != nil {
+		if err := renameRestorePath(f.Target, f.PreRestore, hooks); err != nil {
 			f.State = prev
 			return fmt.Errorf("databackup: 备份旧配置 %q 失败: %w", f.Target, err)
 		}
@@ -447,8 +461,21 @@ func promoteJournalFile(journalPath string, j *RestoreJournal) error {
 	if err := transitionJournalState(journalPath, j, func() { f.State = JournalStatePromoted }); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Staging, f.Target); err != nil {
+	if err := renameRestorePath(f.Staging, f.Target, hooks); err != nil {
 		return fmt.Errorf("databackup: 切换配置 staging -> %q 失败: %w", f.Target, err)
+	}
+	return nil
+}
+
+func renameRestorePath(oldPath, newPath string, hooks restoreHooks) error {
+	if hooks.beforeRename != nil {
+		hooks.beforeRename(oldPath, newPath)
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		return err
+	}
+	if hooks.afterRename != nil {
+		hooks.afterRename(oldPath, newPath)
 	}
 	return nil
 }
