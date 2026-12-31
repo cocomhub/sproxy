@@ -10,6 +10,6 @@
 # 不含子目录），与设计文档 §1 口径一致。
 #
 # 列：指标 <TAB> 上限 <TAB> 理由/备注
-files	115	顶层非测试文件数（2026-12-14 Phase 6 P6-3e：计量报告 HTTP 面归域 ops，装配留 usage_wiring.go）
-lines	19447	非测试代码行数（2026-12-14 P6-3e：-156 行；上限随之下调，只减不增）
-handler_methods	427	`func (h *Handlers)` 方法数（2026-12-14 P6-3e：429→427）
+files	114	顶层非测试文件数（2026-12-14 Phase 6 P6-3f：重复文件报告 HTTP 面归域 pkg/server/dedupview）
+lines	19239	非测试代码行数（2026-12-14 P6-3f：-208 行；上限随之下调，只减不增）
+handler_methods	422	`func (h *Handlers)` 方法数（2026-12-14 P6-3f：427→422）

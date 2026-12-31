@@ -32,6 +32,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/server/dedupview"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -77,7 +78,7 @@ func dupReportGet(t *testing.T, h *Handlers, actor, role, query string) (*httpte
 	}
 	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
-	h.dedupReportHandler(rec, req)
+	h.dedupView().HandleReport(rec, req)
 	var out map[string]any
 	if rec.Body.Len() > 0 {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
@@ -324,7 +325,7 @@ func mustDupBackend(t *testing.T) registry.ExternalBackend {
 func TestDupScanRootFor_UsesVolumeResolveKeyspace(t *testing.T) {
 	t.Parallel()
 	h := newDupScanRootEnv(t)
-	root, relPrefix, err := h.dupScanRootFor("extvol", "alice", "testdata")
+	root, relPrefix, err := h.dedupView().ResolveScanRoot("extvol", "alice", "testdata")
 	if err != nil {
 		t.Fatalf("dupScanRootFor: %v", err)
 	}
@@ -339,11 +340,11 @@ func TestDupScanRootFor_UsesVolumeResolveKeyspace(t *testing.T) {
 	}
 }
 
-// TestDupScanRootFor_UnknownVolume 未知卷 ⇒ errDupVolumeNotFound（不静默回落）。
+// TestDupScanRootFor_UnknownVolume 未知卷 ⇒ dedupview.ErrVolumeNotFound（不静默回落）。
 func TestDupScanRootFor_UnknownVolume(t *testing.T) {
 	t.Parallel()
 	h := newDupScanRootEnv(t)
-	if _, _, err := h.dupScanRootFor("nope", "alice", ""); !errors.Is(err, errDupVolumeNotFound) {
-		t.Fatalf("未知卷应返回 errDupVolumeNotFound，got %v", err)
+	if _, _, err := h.dedupView().ResolveScanRoot("nope", "alice", ""); !errors.Is(err, dedupview.ErrVolumeNotFound) {
+		t.Fatalf("未知卷应返回 dedupview.ErrVolumeNotFound，got %v", err)
 	}
 }

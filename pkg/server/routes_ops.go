@@ -57,7 +57,6 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		// 重复文件发现（11.5-⑦）：台账快照（瞬时）或全量扫描（重 IO，有超时 + 指标）。
 		// **GET**（纯只读：只遍历读数 + SHA-256，不改文件/台账）；ClassAuth = 已认证运维面
 		// （同 /api/verify），跨租户仅 admin（handler 内裁决）。
-		{Method: "GET", Path: "/api/dedup/report", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).dedupReportHandler},
 		{Method: "GET", Path: "/api/events", Server: router.ClassAuth, Local: router.ClassTunnel, H: eventsRoute((*eventbus.Service).HandleEvents)},
 	}
 }

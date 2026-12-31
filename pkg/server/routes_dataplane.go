@@ -33,6 +33,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
+	"github.com/cocomhub/sproxy/pkg/server/dedupview"
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
 	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
@@ -92,6 +93,9 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	router.Register(srvMux, localMux, ops.RoutePrefix, h.duView().Routes(),
 		bindHandler, h.routeWrapper)
 	router.Register(srvMux, localMux, ops.RoutePrefix, h.usageReport().Routes(),
+		bindHandler, h.routeWrapper)
+	// 重复文件报告（/api/dedup/report）：单一声明点是 `pkg/server/dedupview`。
+	router.Register(srvMux, localMux, dedupview.RoutePrefix, h.dedupView().Routes(),
 		bindHandler, h.routeWrapper)
 
 	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(h.notifySvc.Endpoints()),

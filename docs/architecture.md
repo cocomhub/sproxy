@@ -1916,6 +1916,7 @@ handler 文件 + 该域测试在域包内。
 | **P6-3（配额视图）** `GET /api/quota` | ✅ 已落地 | 配额联邦化整体迁入 `ops`（`QuotaViewDeps{Volumes,QuotaLayer}` + `FederatedUserQuota` + `HandleQuota` + `Routes()`）；用例随实现迁入 `ops/quota_view_test.go`（自带最小 `bareBE` 夹具）；`buildMutatingIndex` 抽泛型 `addDeclaredRoutes`（gocognit 16→≤15）；R78 **117→116 文件 / 19,832→19,696 行 / 431→430 handler** |
 | **P6-3（目录用量）** `GET /api/du` | ✅ 已落地 | `ops.Du{HandleDu}` + `DuDeps{TenantFor,LocateForRead,DefaultVolumeAllows,ExternalVolumeByName,HasLocalRoot,ExternalFS,Logger}`；`ops/routes.go` 增 `Du.Routes()`；R46 登记改 `ops/du.go`；R78 **116→115 文件 / 19,696→19,603 行 / 430→429 handler** |
 | **P6-3（计量报告）** `GET /api/usage/report` | ✅ 已落地 | `ops.UsageReport{HandleReport, Reports, RenderUsageCSV}` + `UsageReportDeps{Store,IsAdmin,ListTenantIDs,Now}`；装配留 `usage_wiring.go`（`setupUsageReport` + `isUsageAdmin`）；R78 行数 19,603→19,447、handler 429→427 |
+| **P6-3（重复文件报告）** `GET /api/dedup/report` | ✅ 已落地 | 新建 `pkg/server/dedupview`（`Deps{Store,Metrics,Logger,TenantFor,ExternalFS,VolumeByName}` + `Service.HandleReport` + `Routes()`）；根删 `dup_report_api.go`，构造点 `h.dedupView()` 并入 `handlers.go`；R6/R38 登记；R78 **115→114 文件 / 19,447→19,239 行 / 427→422 handler** |
 | P6-3（其余）..P6-6 | 待实施 | 见上表；注：`meta_remote.go`/`source_volume.go`/`sync_handler.go` 经核实是**装配 adapter**（无 HTTP handler），不在归域范围 |
 
 详见 `docs/designs/2026-12-14-assembly-slimming-phase6.md`。
