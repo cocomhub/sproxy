@@ -178,7 +178,9 @@ func checkRestoreCopy(ctx context.Context, api restoreIdempotentAPI, target *dow
 // "no download URL available"。此前 hybrid 有此分支、旧下载器没有（两份实现漂移），
 // 导致 fallback 到旧下载器必失败。
 //
-// 判据：fid 是文件夹 → 列其内容，优先视频文件（wantName 精确优先），否则第一个文件。
+// 判据：fid 是文件夹 → 列其内容；wantName 非空时**只认同名/去重重命名目标**，
+// 目标还没出现 ⇒ 返回 ErrFileNotFound（调用方轮询重试，绝不回退选旧文件）；
+// wantName 为空（hybrid 旧语义）时才按「视频优先 → 第一个文件」回退。
 func LocateRestoredFileIn(ctx context.Context, api restoreIdempotentAPI, fid, wantName string) (*FileMeta, error) {
 	df, err := api.FindByID(ctx, fid)
 	if err != nil {
@@ -193,7 +195,7 @@ func LocateRestoredFileIn(ctx context.Context, api restoreIdempotentAPI, fid, wa
 	}
 	f, ok := pickFileFromFolder(files, wantName)
 	if !ok {
-		return nil, fmt.Errorf("no file in restored folder %s", fid)
+		return nil, fmt.Errorf("%w: no file %q in restored folder %s", ErrFileNotFound, wantName, fid)
 	}
 	return f, nil
 }
@@ -225,12 +227,17 @@ func sameRestoredName(got, want string) bool {
 	return true
 }
 
-// pickFileFromFolder 在转存文件夹内挑文件：目标名精确（含去重重命名）→ 视频优先 → 第一个。
+// pickFileFromFolder 在转存文件夹内挑文件：
+//   - wantName 非空：只接受目标名精确/去重重命名匹配；未命中返回 false（绝不误选旧文件）
+//   - wantName 为空：保留 hybrid 旧语义（视频优先 → 第一个文件）
 func pickFileFromFolder(files []FileMeta, wantName string) (*FileMeta, bool) {
-	for i := range files {
-		if files[i].Kind == driveKindFile && sameRestoredName(files[i].Name, wantName) {
-			return &files[i], true
+	if wantName != "" {
+		for i := range files {
+			if files[i].Kind == driveKindFile && sameRestoredName(files[i].Name, wantName) {
+				return &files[i], true
+			}
 		}
+		return nil, false
 	}
 	for i := range files {
 		if files[i].Kind == driveKindFile && hasVideoExt(files[i].Name) {

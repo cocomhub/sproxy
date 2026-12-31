@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -73,7 +74,13 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 		if perr != nil {
 			return secretdata.AccountLink{}, perr
 		}
-		return restoreAndLink(ctx, api, meta.ShareID, file.ID, name, size)
+		// 转存产物名以**分享内实际选中文件名**为准（调用方传入的 name 可能是截断/展示名，
+		// 与之不同；LocateRestoredFileIn 现要求精确目标名，不能再用错名轮询）。
+		wantName := path.Base(strings.TrimSpace(file.Name))
+		if wantName == "" || wantName == "." || wantName == "/" {
+			wantName = name
+		}
+		return restoreAndLink(ctx, api, meta.ShareID, file.ID, wantName, size)
 	}
 }
 
