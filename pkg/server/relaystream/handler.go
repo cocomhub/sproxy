@@ -223,8 +223,18 @@ func (h *RelayStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// signaling_handlers.go 的 S41 语义）。
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req RelayStreamRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		h.respondDecodeError(w, err)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err != nil {
+			h.respondDecodeError(w, err)
+			return
+		}
+		http.Error(w, "请求体含多余内容", http.StatusBadRequest)
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
