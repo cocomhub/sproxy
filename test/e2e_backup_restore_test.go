@@ -154,6 +154,12 @@ func TestE2E_BackupCreateRestoreAndRestart(t *testing.T) {
 	}
 }
 
+func sameRestoredFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
 func TestE2E_BackupExternalFilesTLSRestart(t *testing.T) {
 	t.Parallel()
 	_, storageRoot, certFile, stop := startSPROXYServe(t, sproxyServeOpts{tls: true})
@@ -207,7 +213,7 @@ func TestE2E_BackupExternalFilesTLSRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("恢复配置应可加载: %v", err)
 	}
-	if restoredCfg.TLS.CertFile != restoredCert || restoredCfg.TLS.KeyFile != restoredKey {
+	if !sameRestoredFile(restoredCfg.TLS.CertFile, restoredCert) || !sameRestoredFile(restoredCfg.TLS.KeyFile, restoredKey) {
 		t.Fatalf("恢复配置未指向恢复后的外部文件: cert=%q key=%q", restoredCfg.TLS.CertFile, restoredCfg.TLS.KeyFile)
 	}
 	restoredBaseURL, stopRestored := startRestoredServerTLS(t, bin, newConfig)
