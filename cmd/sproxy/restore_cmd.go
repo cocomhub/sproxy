@@ -125,7 +125,8 @@ func newCmdRestoreRecover() *cobra.Command {
 	return cmd
 }
 
-func runRestorePlan(opts restorePlanOptions, out io.Writer) error {
+func runRestorePlan(opts restorePlanOptions, out io.Writer) (retErr error) {
+	defer func() { emitCLIJSONErrorIf(opts.JSON, out, retErr) }()
 	plan, err := buildCLIRestorePlan(opts)
 	if err != nil {
 		return err
@@ -172,7 +173,8 @@ func buildCLIRestorePlanWithDigest(opts restorePlanOptions) (*databackup.Restore
 	return plan, expectedSHA, nil
 }
 
-func runRestoreApply(ctx context.Context, opts restoreApplyOptions, out io.Writer) error {
+func runRestoreApply(ctx context.Context, opts restoreApplyOptions, out io.Writer) (retErr error) {
+	defer func() { emitCLIJSONErrorIf(opts.JSON, out, retErr) }()
 	plan, expectedSHA, err := prepareRestoreApply(opts)
 	if err != nil {
 		return err
@@ -247,7 +249,8 @@ func emitRestoreReport(out io.Writer, jsonOut bool, report *databackup.RestoreRe
 	return nil
 }
 
-func runRestoreRecover(opts restoreRecoverOptions, out io.Writer) error {
+func runRestoreRecover(opts restoreRecoverOptions, out io.Writer) (retErr error) {
+	defer func() { emitCLIJSONErrorIf(opts.JSON, out, retErr) }()
 	if strings.TrimSpace(opts.Journal) == "" {
 		return errors.New("--journal 必填")
 	}

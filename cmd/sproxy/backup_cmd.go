@@ -119,7 +119,8 @@ func newCmdBackupVerify() *cobra.Command {
 	return cmd
 }
 
-func runBackupPlan(configPath string, opts backupPlanOptions, out io.Writer) error {
+func runBackupPlan(configPath string, opts backupPlanOptions, out io.Writer) (retErr error) {
+	defer func() { emitCLIJSONErrorIf(opts.JSON, out, retErr) }()
 	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
 		return err
@@ -207,7 +208,8 @@ func ensureBackupOutputPairAbsent(output string) error {
 	return nil
 }
 
-func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOptions, out io.Writer) error {
+func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOptions, out io.Writer) (retErr error) {
+	defer func() { emitCLIJSONErrorIf(opts.JSON, out, retErr) }()
 	if err := validateBackupCreateOptions(opts); err != nil {
 		return err
 	}
@@ -430,7 +432,8 @@ func commitBackupSidecar(archivePath, digest string) error {
 	return nil
 }
 
-func runBackupVerify(opts backupVerifyOptions, out io.Writer) error {
+func runBackupVerify(opts backupVerifyOptions, out io.Writer) (retErr error) {
+	defer func() { emitCLIJSONErrorIf(opts.JSON, out, retErr) }()
 	if strings.TrimSpace(opts.Archive) == "" {
 		return errors.New("--archive 必填")
 	}
