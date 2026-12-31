@@ -212,9 +212,11 @@
     });
   }
 
+  // open 返回是否真的打开（false = 文件不在当前列表 / 视图未就绪）。
+  // 调用方（深链自动打开）据此决定是否记「已自动打开」——失败不得消费掉深链。
   function open(name) {
     var file = view() ? view().file(name) : null;
-    if (!file) { return; }
+    if (!file) { return false; }
     state.name = name;
     var sub = view().subdir();
     var rel = f.resolveRel(sub, name, !!(view().search && view().search()));
@@ -250,7 +252,7 @@
         video.setAttribute('aria-label', name || '');
         video.play().catch(function () { /* 自动播放被拒 */ });
       }).catch(function (e) { msg.hidden = false; msg.textContent = '无法生成预览链接：' + (e.message || e); });
-      return;
+      return true;
     }
     if (textType) {
       text.textContent = '加载中…';
@@ -260,12 +262,13 @@
           text.textContent = body.length > TEXT_LIMIT ? body.slice(0, TEXT_LIMIT) + String.fromCharCode(10) + '…（已截断）' : body;
         })
         .catch(function (e) { text.textContent = errText(e, '读取'); text.title = errTech(e); });
-      return;
+      return true;
     }
     msg.hidden = false;
     msg.textContent = (window.isBrowserPlayable && !window.isBrowserPlayable(name) && /\.(mp4|mkv|avi|mov|webm|wmv|flv|rmvb)$/i.test(name))
       ? '该视频格式浏览器不支持播放，请下载后用本地播放器打开。'
       : '该类型暂不支持在线预览，请下载查看。';
+    return true;
   }
 
   /**
