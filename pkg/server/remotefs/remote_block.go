@@ -6,6 +6,7 @@ package remotefs
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -22,38 +23,89 @@ func (wh *remoteWriteHandler) serveBlock(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	svc := wh.d.Files()
+	q := r.URL.Query()
 	switch op {
 	case "block_open":
-		size, _ := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64)
-		mtime, _ := strconv.ParseInt(r.URL.Query().Get("mtime"), 10, 64)
-		id, err := svc.OpenBlockWrite(r.Context(), tgt.owner, tgt.path, tgt.vol.Name, size, mtime)
-		if err != nil {
-			writeRemoteFilesError(w, err)
-			return
-		}
-		httpjson.Send(w, http.StatusOK, map[string]string{"block_id": id})
+		wh.serveBlockOpen(w, r, tgt, q)
 	case "block_write":
-		id := strings.TrimSpace(r.URL.Query().Get("id"))
-		offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBlockWriteBytes))
-		if err != nil {
-			writeRemoteFilesError(w, err)
-			return
-		}
-		if err := svc.WriteBlock(r.Context(), id, offset, body); err != nil {
-			writeRemoteFilesError(w, err)
-			return
-		}
-		httpjson.Send(w, http.StatusOK, map[string]string{"ok": "written"})
+		wh.serveBlockWrite(w, r, q)
 	case "block_close":
-		id := strings.TrimSpace(r.URL.Query().Get("id"))
-		if err := svc.CloseBlockWrite(r.Context(), id); err != nil {
-			writeRemoteFilesError(w, err)
-			return
-		}
-		httpjson.Send(w, http.StatusOK, map[string]string{"ok": "closed"})
+		wh.serveBlockClose(w, r, q)
 	}
+}
+
+// serveBlockOpen 处理 block_open（size 必填、mtime 可选，均严格解析）。
+//
+// size 解析失败**不得**当 0 继续：size=0 的会话在 close 时把目标文件截成 0 字节（数据丢失）。
+func (wh *remoteWriteHandler) serveBlockOpen(w http.ResponseWriter, r *http.Request, tgt *remoteTarget, q url.Values) {
+	size, ok := parseBlockIntParam(w, q, "size", true)
+	if !ok {
+		return
+	}
+	mtime, ok := parseBlockIntParam(w, q, "mtime", false)
+	if !ok {
+		return
+	}
+	id, err := wh.d.Files().OpenBlockWrite(r.Context(), tgt.owner, tgt.path, tgt.vol.Name, size, mtime)
+	if err != nil {
+		writeRemoteFilesError(w, err)
+		return
+	}
+	httpjson.Send(w, http.StatusOK, map[string]string{"block_id": id})
+}
+
+// serveBlockWrite 处理 block_write（offset 必填，严格解析：解析失败当 0 会覆盖块首）。
+func (wh *remoteWriteHandler) serveBlockWrite(w http.ResponseWriter, r *http.Request, q url.Values) {
+	id := strings.TrimSpace(q.Get("id"))
+	offset, ok := parseBlockIntParam(w, q, "offset", true)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBlockWriteBytes))
+	if err != nil {
+		writeRemoteFilesError(w, err)
+		return
+	}
+	if err := wh.d.Files().WriteBlock(r.Context(), id, offset, body); err != nil {
+		writeRemoteFilesError(w, err)
+		return
+	}
+	httpjson.Send(w, http.StatusOK, map[string]string{"ok": "written"})
+}
+
+// serveBlockClose 处理 block_close。
+func (wh *remoteWriteHandler) serveBlockClose(w http.ResponseWriter, r *http.Request, q url.Values) {
+	id := strings.TrimSpace(q.Get("id"))
+	if err := wh.d.Files().CloseBlockWrite(r.Context(), id); err != nil {
+		writeRemoteFilesError(w, err)
+		return
+	}
+	httpjson.Send(w, http.StatusOK, map[string]string{"ok": "closed"})
+}
+
+// msgBadBlockParam 是块面参数错误的文案（与写面错误回包一致，不泄露内部细节）。
+const msgBadBlockParam = "bad request"
+
+// parseBlockIntParam 严格解析块级写面的整型查询参数（非负）。
+//
+// required=false 时缺失视为 0（如可选的 mtime）；required=true 时缺失即 400。
+// 任何解析失败 / 负数一律 400（fail-closed）：块面参数错不能「默认 0 继续」——
+// size=0 会让 close 把目标截成 0 字节，offset=0 会把块覆盖到块首。
+func parseBlockIntParam(w http.ResponseWriter, q url.Values, name string, required bool) (int64, bool) {
+	raw := strings.TrimSpace(q.Get(name))
+	if raw == "" {
+		if required {
+			writeRemoteError(w, http.StatusBadRequest, msgBadBlockParam)
+			return 0, false
+		}
+		return 0, true
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		writeRemoteError(w, http.StatusBadRequest, msgBadBlockParam)
+		return 0, false
+	}
+	return v, true
 }
 
 // maxBlockWriteBytes 是单块写 body 上限（默认块 1 MiB；留余量）。
