@@ -1556,6 +1556,10 @@ Hub 统计。
 
 凭据注册（公开端点，限频；供 `sclient trust register` TOTP 注册）。
 
+- 请求体严格解析（≤ 凭据 body 上限）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发
+  SproxySig bodyValidator 哈希校验失败 ⇒ `400`，且不注册凭据；空 body 仍允许。
+  （nonce/login 保持既有宽松语义：login 未知字段如 `ttl` 仍被忽略、由服务端控制 TTL。）
+
 ### POST /api/credentials/nonce
 
 一次性 nonce（限频）。
