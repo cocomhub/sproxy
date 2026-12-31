@@ -255,11 +255,11 @@ srvMux	POST /api/credentials/{ak}/renew	auth	pkg/server/routes.go:577
 srvMux	GET /api/credentials/{ak}/sk	auth	pkg/server/routes.go:578
 srvMux	DELETE /api/credentials/{ak}/sk/{skID}	auth	pkg/server/routes.go:579
 srvMux	POST /api/credentials/{ak}/sk/{skID}/expire	auth	pkg/server/routes.go:580
-srvMux	GET /livez	public	pkg/server/routes.go:582
-srvMux	GET /readyz	public	pkg/server/routes.go:583
-srvMux	GET /healthz	public	pkg/server/routes.go:584
-srvMux	GET /version	public	pkg/server/routes.go:585
-srvMux	GET /{$}	public	pkg/server/routes.go:627
+srvMux	GET /livez	public	pkg/server/health/health.go
+srvMux	GET /readyz	public	pkg/server/health/health.go
+srvMux	GET /healthz	public	pkg/server/health/health.go
+srvMux	GET /version	public	pkg/server/health/health.go
+srvMux	GET /{$}	public	pkg/server/health/health.go
 srvMux	POST /api/relay/stream	auth	pkg/server/routes_setup.go:710
 srvMux	POST /api/signal/offer	auth	pkg/server/routes_setup.go:733
 srvMux	POST /api/signal/answer	auth	pkg/server/routes_setup.go:734

@@ -171,6 +171,8 @@ var routeTableFiles = []string{
 	"pkg/server/auditview/routes.go",
 	// 2026-12-14 Phase 6 P6-3i：归档打包两条路由的声明点归域 archive。
 	"pkg/server/archive/routes.go",
+	// 2026-12-14 Phase 6 P6-3k：公开探针与基础端点（5 条）的声明点归域 health。
+	"pkg/server/health/health.go",
 	"pkg/server/verify/routes.go",
 }
 

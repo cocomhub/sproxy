@@ -36,6 +36,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 
 	"github.com/cocomhub/sproxy/pkg/server/dedupview"
+	"github.com/cocomhub/sproxy/pkg/server/health"
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
@@ -708,6 +709,17 @@ func (h *Handlers) statsView() *ops.StatsView {
 		QuotaFor:          h.quotaFor,
 		DefaultVolumeRoot: resolveDefaultVolumeRoot,
 		Logger:            h.logger,
+	})
+}
+
+// healthSvc 返回公开探针与基础端点的载体（Phase 6 归域 pkg/server/health）。
+//
+// 注入窄能力：就绪检查回调（探活 per-tenant UploadStore）+ 构建元数据。
+func (h *Handlers) healthSvc() *health.Service {
+	return health.New(health.Deps{
+		Ready:   h.readinessCheck,
+		Version: h.version,
+		BuildAt: h.buildAt,
 	})
 }
 

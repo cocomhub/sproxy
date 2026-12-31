@@ -41,7 +41,7 @@ func TestLivez_AlwaysOK(t *testing.T) {
 	t.Parallel()
 	h := healthProbesTestHandlers(t)
 	rr := httptest.NewRecorder()
-	h.livez(rr, httptest.NewRequest("GET", "/livez", nil))
+	h.healthSvc().HandleLivez(rr, httptest.NewRequest("GET", "/livez", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("livez 应 200, got %d", rr.Code)
 	}
@@ -55,7 +55,7 @@ func TestReadyz_Healthy_200(t *testing.T) {
 	t.Parallel()
 	h := healthProbesTestHandlers(t)
 	rr := httptest.NewRecorder()
-	h.readyz(rr, httptest.NewRequest("GET", "/readyz", nil))
+	h.healthSvc().HandleReadyz(rr, httptest.NewRequest("GET", "/readyz", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("readyz 应 200, got %d", rr.Code)
 	}
@@ -74,7 +74,7 @@ func TestReadyz_StoreStopped_503(t *testing.T) {
 	_ = h.Close()
 
 	rr := httptest.NewRecorder()
-	h.readyz(rr, httptest.NewRequest("GET", "/readyz", nil))
+	h.healthSvc().HandleReadyz(rr, httptest.NewRequest("GET", "/readyz", nil))
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("readyz 应 503, got %d", rr.Code)
 	}
@@ -90,7 +90,7 @@ func TestHealthz_StoreStopped_503(t *testing.T) {
 	_ = h.Close()
 
 	rr := httptest.NewRecorder()
-	h.healthz(rr, httptest.NewRequest("GET", "/healthz", nil))
+	h.healthSvc().HandleHealthz(rr, httptest.NewRequest("GET", "/healthz", nil))
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("healthz 应 503, got %d", rr.Code)
 	}
