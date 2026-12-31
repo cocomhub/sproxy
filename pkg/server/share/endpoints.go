@@ -700,7 +700,20 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
 		return
 	}
-	links := OrderLinks(s.shares().List(authn.ActorFrom(r.Context())))
+	actor := authn.ActorFrom(r.Context())
+	links := s.shares().List(actor)
+	if actor == "" {
+		// 未认证（本地无认证兜底）不是 Store 的 admin 语义（owner="" 表示不过滤）：
+		// 只允许看 anonymous 租户（Owner 为空或 anonymous）的分享，防枚举其它 owner token。
+		filtered := make([]*Link, 0, len(links))
+		for _, l := range links {
+			if l != nil && storage.NormalizeOwner(l.Owner) == "anonymous" {
+				filtered = append(filtered, l)
+			}
+		}
+		links = filtered
+	}
+	links = OrderLinks(links)
 	items := BuildItems(links, time.Now())
 	// **分页与截断**（读面契约，与 /api/versions 同一口径）：分享数量没有服务端上限，
 	// 一次全量返回既不设限、也让 UI 无法区分「只有这些」与「只给了这些」。
@@ -722,7 +735,15 @@ func (s *Service) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.shares().Revoke(token, authn.ActorFrom(r.Context())); err != nil {
+	actor := authn.ActorFrom(r.Context())
+	if actor == "" {
+		// 匿名请求不得借 Store.Revoke(token,"") 的 admin 语义撤销其他 owner 的分享。
+		if link := s.shares().Peek(token); link != nil && storage.NormalizeOwner(link.Owner) != "anonymous" {
+			sendJSON(w, CreateResponse{Success: false, Message: fmt.Sprintf("分享链接不存在: %s", token)}, http.StatusNotFound)
+			return
+		}
+	}
+	if err := s.shares().Revoke(token, actor); err != nil {
 		sendJSON(w, CreateResponse{Success: false, Message: err.Error()}, http.StatusNotFound)
 		return
 	}

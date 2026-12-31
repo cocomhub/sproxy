@@ -1066,6 +1066,9 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 
 - **确定性排序**：创建时间倒序 + token 升序（`share.Store.List` 遍历内存 map，不排序的话每次
   刷新顺序都不同，UI 行会跳）。
+- **owner 隔离**：只返回当前 actor 的分享；未认证（actor 为空 → anonymous 租户）只返回
+  `Owner` 为空 / `anonymous` 的历史匿名分享，不得借 Store 的「空 owner = 管理全量」语义枚举或撤销
+  其他 owner 的分享 token（撤销同理 404）。
 - 分页：`limit`（默认 200，上限 1000）+ `offset`；`truncated=true` 表示还有更早的未返回。
   注意：UI 顶部的状态筛选是**客户端过滤**，只作用于已加载的条目。每项含 `token`/`filename`/`volume`/`created_at`/
 `expires_at`/`max_downloads`/`downloads`/`one_time`/`readonly`/`watermark`/`expired` 与
