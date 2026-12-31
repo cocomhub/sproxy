@@ -20,7 +20,12 @@ import (
 	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
-const maxMetaEntryBytes = 32 << 20 // header/config/manifest 单条元数据上限（防畸形归档 OOM）
+const (
+	maxMetaEntryBytes        = 32 << 20 // header/config/manifest 单条元数据上限（防畸形归档 OOM）
+	maxArchiveRoots          = 1024
+	maxArchiveEntries        = 1_000_000
+	maxArchiveEntryNameBytes = 8192
+)
 
 // verifyGzipTail 在 tar EOF 后读取至多 1 字节：正常归档应只有 gzip 尾部并校验通过返回 EOF；
 // 若还有任何解压后数据（0 字节以外的尾随内容）直接拒绝，避免无界复制解压炸弹。
@@ -65,6 +70,9 @@ func VerifyArchive(r io.Reader) (Manifest, VerifyReport, error) {
 		return Manifest{}, report, errors.New("databackup: 归档缺少 header.json")
 	}
 	if err := v.checkHeaderAndManifest(); err != nil {
+		return Manifest{}, report, err
+	}
+	if err := validateManifestLimits(*v.manifest); err != nil {
 		return Manifest{}, report, err
 	}
 	report = VerifyReport{
@@ -358,6 +366,21 @@ func (v *archiveVerifier) checkConfigRecord() error {
 	return nil
 }
 
+func validateManifestLimits(m Manifest) error {
+	if len(m.Roots) > maxArchiveRoots {
+		return fmt.Errorf("databackup: manifest roots 数量过多（%d > %d）", len(m.Roots), maxArchiveRoots)
+	}
+	if len(m.Entries) > maxArchiveEntries {
+		return fmt.Errorf("databackup: manifest entries 数量过多（%d > %d）", len(m.Entries), maxArchiveEntries)
+	}
+	for _, e := range m.Entries {
+		if len(e.Path) > maxArchiveEntryNameBytes {
+			return fmt.Errorf("databackup: manifest 条目路径过长（%d 字节）", len(e.Path))
+		}
+	}
+	return nil
+}
+
 func validateExternalFileRecords(m Manifest, entries map[string]Entry) error {
 	if len(m.ExternalFiles) == 0 {
 		return nil
@@ -425,6 +448,9 @@ func readLimitedPayload(r io.Reader, size int64, label string) ([]byte, error) {
 func cleanArchiveEntryName(name string) (string, error) {
 	if name == "" || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") {
 		return "", fmt.Errorf("databackup: 非法归档路径 %q", name)
+	}
+	if len(name) > maxArchiveEntryNameBytes {
+		return "", fmt.Errorf("databackup: 归档路径过长（%d 字节 > %d）", len(name), maxArchiveEntryNameBytes)
 	}
 	raw := strings.TrimSuffix(name, "/")
 	for seg := range strings.SplitSeq(raw, "/") {

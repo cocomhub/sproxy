@@ -68,6 +68,9 @@ func validateCreateInput(plan *Plan, opts CreateOptions) error {
 	if len(plan.Blockers) > 0 && !opts.AcceptExternalState {
 		return fmt.Errorf("databackup: 备份存在外部状态阻断项，请先处理并在确认后显式接受: %s", strings.Join(plan.Blockers, "; "))
 	}
+	if len(plan.Roots) > maxArchiveRoots {
+		return fmt.Errorf("databackup: 备份 root 数量过多（%d > %d）", len(plan.Roots), maxArchiveRoots)
+	}
 	return nil
 }
 
@@ -288,6 +291,9 @@ func (aw *archiveWriter) walkRoot(ctx context.Context, root RootSpec) error {
 }
 
 func (aw *archiveWriter) addEntry(root RootSpec, fullPath, rel string) error {
+	if len(aw.manifest.Entries) >= maxArchiveEntries {
+		return fmt.Errorf("databackup: 归档条目数超过上限 %d", maxArchiveEntries)
+	}
 	info, err := os.Lstat(fullPath)
 	if err != nil {
 		return fmt.Errorf("databackup: lstat %s: %w", fullPath, err)
