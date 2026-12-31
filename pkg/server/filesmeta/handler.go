@@ -18,11 +18,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -98,7 +100,18 @@ func (p Service) readMetaUpdate(w http.ResponseWriter, r *http.Request) (files.M
 		Extra map[string]any       `json:"extra"`
 		Mode  files.MetaUpdateMode `json:"mode,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（元数据写入口）
+	if err := dec.Decode(&req); err != nil {
+		httpjson.Send(w, http.StatusBadRequest, map[string]string{"error": msgInvalidRequestBody})
+		return "", nil, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		httpjson.Send(w, http.StatusBadRequest, map[string]string{"error": msgInvalidRequestBody})
+		return "", nil, false
+	}
+	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		httpjson.Send(w, http.StatusBadRequest, map[string]string{"error": msgInvalidRequestBody})
 		return "", nil, false
 	}

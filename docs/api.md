@@ -601,6 +601,8 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
     `delete` 至少一个键
   - `x_` 自定义扩展允许任意可 JSON 序列化的**嵌套 map/array**（不再限制深度/键数），只受完整序列化
     大小上限约束；白名单字段类型/长度不变
+  - 请求体严格解析：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator
+    哈希校验失败 ⇒ `400`，不调用元数据更新
 - 响应：`{"success": true, "message": "meta extra 已更新"}`
 - 错误：`400` filename 为空 / 请求体非法 / `mode` 非法 / `extra` 为空或校验失败；
   `503` 元数据能力不可用（`ErrMetaUnavailable`）；`409` 其余域层失败（无 sidecar / 并发覆盖 / 卷不支持 /
