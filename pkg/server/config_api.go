@@ -6,6 +6,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,9 +18,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/ratelimit"
 )
 
-// configMu 保护日志重建和 updateConfigHandler 的并发访问。
-// rebuildLogger 调用 slog.SetDefault 有全局副作用；
-// updateConfigHandler 对同一 Config 对象做字段读写。
+// configMu 保护日志重建与 updateConfigHandler 的并发访问（slog.SetDefault 有全局副作用）。
 var configMu sync.Mutex
 
 // 日志级别字符串映射，用于运行时切换日志级别。
@@ -30,12 +29,8 @@ var levelStrings = map[string]slog.Level{
 	"error": slog.LevelError,
 }
 
-// rebuildLogger 根据配置重建日志。
-//
-// 装配层注入了 LogManager（`logging` 段落地后的常规形态）时**委托给它**：落盘/轮转
-// 参数由装配层持有，领域层不重开文件（否则会静默把日志打回 stdout，丢掉落盘）。
-// 未注入（nil）时回退旧行为：只重建 stdout handler（测试与轻量嵌入场景）。
-// 返回错误表示管线未接受新参数（配置已由调用方回滚）。
+// rebuildLogger 根据配置重建日志：注入 LogManager 时委托它（落盘/轮转由装配层持有，
+// 领域层不重开文件）；未注入时回退只重建 stdout handler。失败返回错误由调用方回滚。
 func (h *Handlers) rebuildLogger(cfg *Config) error {
 	// 注意：调用方必须持有 configMu（updateConfigHandler 已在入口处加锁）。
 	if h.logManager.set() {
@@ -67,11 +62,8 @@ func (h *Handlers) rebuildLogger(cfg *Config) error {
 	return nil
 }
 
-// ReloadLogging 把新的 `logging` 段应用到日志管线并刷新全局/响应/Handlers logger。
-//
-// 供 SIGHUP 热重载等**非 HTTP** 路径调用（HTTP 的 PUT /api/config 在持 configMu 的
-// 事务内直接走 rebuildLogger，二者复用同一实现）。未注入 LogManager 时退化为
-// 「只重建 stdout handler」。失败时保持原状态并返回错误。
+// ReloadLogging 把新的 `logging` 段应用到日志管线并刷新全局/响应/Handlers logger，
+// 供 SIGHUP 等非 HTTP 路径调用；失败保持原状态。
 func (h *Handlers) ReloadLogging(cfg *Config) error {
 	configMu.Lock()
 	defer configMu.Unlock()
@@ -186,9 +178,16 @@ func (h *Handlers) updateConfigHandler(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<10) // 1 KiB
 
 	var req updateConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		h.auditConfigDenied(r, msgInvalidRequestBody)
 		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody}, http.StatusBadRequest)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		h.auditConfigDenied(r, "请求体含多余内容")
+		sendJSONResponse(w, map[string]any{"success": false, "message": "请求体含多余内容"}, http.StatusBadRequest)
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。

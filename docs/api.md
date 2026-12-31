@@ -3462,6 +3462,7 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
   `rate_limit_requests`
   > 0；`rate_limit_window` 为合法 duration 且 > 0；`max_storage_bytes`/`max_upload_bytes`/`max_file_meta_bytes` ≥ 0
 - 空请求体 `{}`（无任何字段）→ `400`；任一字段非法 → `400`（`{"success": false, "message": "..."}`）；
+  请求体严格解析（未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator 哈希校验失败 → `400`）；
   日志管线拒绝导致失败时整次更新不提交，所有副作用（含 `max_storage_bytes` 到 `storageMgr`/`globalPool`）均不应用
 - 响应：`{"success": true, "changed": true}`
 - 生效范围：日志级别/格式/落盘路径立即生效（级别对新旧 logger 都生效；格式或落点变更会重建
