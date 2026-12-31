@@ -47,6 +47,10 @@ import (
 // 来源是**所有声明了文件域分类的表**：装配层 `fileDomainRoutes()` + 子包
 // `share.Routes()`（分享是文件组：创建/撤销 ClassUser、列表 ClassReader）。
 // 子包表的分类同样是声明式单一事实源，这里只是把它们编入同一个索引。
+//
+// **只收文件域**（`ClassUser` / `ClassReader`）：`/api/audit`、`/api/stats`、
+// `/api/usage/report`、`/api/dedup/report`、`/api/resolve` 等属**非文件域**（原 `routes_ops.go`
+// 表）——把它们放进本索引会让 `localMuxGate` / RBAC 测试把它们当成文件组（`TestRBAC_*` 会红）。
 var fileDomainClassIndex = buildFileDomainClassIndex()
 
 func buildFileDomainClassIndex() map[string]router.Class {
@@ -62,23 +66,11 @@ func buildFileDomainClassIndex() map[string]router.Class {
 	for _, rt := range (filesmeta.Service{}).Routes() {
 		idx[rt.Method+" "+filesmeta.RoutePrefix+rt.Path] = rt.Server
 	}
-	for _, rt := range (&externalsource.Service{}).Routes() {
-		idx[rt.Method+" "+externalsource.RoutePrefix+rt.Path] = rt.Server
-	}
 	for _, rt := range (&ops.QuotaView{}).Routes() {
 		idx[rt.Method+" "+ops.RoutePrefix+rt.Path] = rt.Server
 	}
 	for _, rt := range (&ops.Du{}).Routes() {
 		idx[rt.Method+" "+ops.RoutePrefix+rt.Path] = rt.Server
-	}
-	for _, rt := range (&ops.UsageReport{}).Routes() {
-		idx[rt.Method+" "+ops.RoutePrefix+rt.Path] = rt.Server
-	}
-	for _, rt := range (&dedupview.Service{}).Routes() {
-		idx[rt.Method+" "+dedupview.RoutePrefix+rt.Path] = rt.Server
-	}
-	for _, rt := range (&auditview.Service{}).Routes() {
-		idx[rt.Method+" "+auditview.RoutePrefix+rt.Path] = rt.Server
 	}
 	return idx
 }
@@ -131,6 +123,7 @@ func buildMutatingIndex() map[string]bool {
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.QuotaView{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.Du{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.UsageReport{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.StatsView{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, dedupview.RoutePrefix, (&dedupview.Service{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, auditview.RoutePrefix, (&auditview.Service{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, cloudtasks.RoutePrefix, cloudtasks.Routes(), declaredMutatingField)

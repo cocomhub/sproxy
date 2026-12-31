@@ -95,6 +95,8 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 		bindHandler, h.routeWrapper)
 	router.Register(srvMux, localMux, ops.RoutePrefix, h.usageReport().Routes(),
 		bindHandler, h.routeWrapper)
+	router.Register(srvMux, localMux, ops.RoutePrefix, h.statsView().Routes(),
+		bindHandler, h.routeWrapper)
 	// 审计读面（/api/audit /export /cold/seg）：单一声明点是 `pkg/server/auditview`。
 	router.Register(srvMux, localMux, auditview.RoutePrefix, h.auditView().Routes(),
 		bindHandler, h.routeWrapper)

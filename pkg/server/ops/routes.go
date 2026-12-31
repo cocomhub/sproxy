@@ -29,6 +29,13 @@ func (d *Du) Routes() []router.Route[http.HandlerFunc] {
 	}
 }
 
+// Routes 返回存储/运行时统计端点（`GET /api/stats`）。
+func (sv *StatsView) Routes() []router.Route[http.HandlerFunc] {
+	return []router.Route[http.HandlerFunc]{
+		{Method: "GET", Path: "/stats", Server: router.ClassAuth, Local: router.ClassTunnel, H: sv.HandleStats},
+	}
+}
+
 // Routes 返回计量报告导出端点（`GET /api/usage/report`）。
 func (u *UsageReport) Routes() []router.Route[http.HandlerFunc] {
 	return []router.Route[http.HandlerFunc]{
