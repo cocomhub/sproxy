@@ -579,6 +579,27 @@ type TaskActioner interface {
 	ApplyTaskActionRequest(id string, req cloud.TaskActionRequest, owner string) (*cloud.CloudTask, error)
 }
 
+// decodeTaskActionBody 严格解析任务动作请求体（单条/批量共用）：未知字段/尾部多余内容 400，
+// http.MaxBytesReader 限长，并读至 EOF 触发 SproxySig bodyValidator 的请求体哈希校验。
+func (s *Service) decodeTaskActionBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		s.writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		s.writeError(w, http.StatusBadRequest, "invalid json: 请求体含多余内容")
+		return false
+	}
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		s.writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return false
+	}
+	return true
+}
+
 // ApplyTaskAction 处理 POST /api/cloud/tasks/{id}/actions（body: {"action": "..."}）。
 //
 // 动作（用户 2026-11-26）：retry_download（退回下载阶段续传）/ retry_transfer（仅重做转存）/
@@ -589,8 +610,7 @@ func (s *Service) ApplyTaskAction(w http.ResponseWriter, r *http.Request, owner 
 		Action string `json:"action"`
 		URL    string `json:"url"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
-		s.writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+	if !s.decodeTaskActionBody(w, r, 1<<16, &body) {
 		return
 	}
 	action, rawURL, aerr := s.parseTaskAction(body.Action, body.URL)
@@ -647,8 +667,7 @@ func (s *Service) ApplyTaskActionsBatch(w http.ResponseWriter, r *http.Request, 
 		URL    string   `json:"url"`
 		IDs    []string `json:"ids"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		s.writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+	if !s.decodeTaskActionBody(w, r, 1<<20, &body) {
 		return
 	}
 	if len(body.IDs) == 0 {
