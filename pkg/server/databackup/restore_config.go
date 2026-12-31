@@ -65,8 +65,94 @@ func rewriteConfigRootPaths(root *yaml.Node, plan *RestorePlan) []string {
 		}
 	}
 	rewriteRestoreLoggingFile(root, plan, &warnings)
+	rewriteOwnedConfigPaths(root, plan, &warnings)
+	rewriteRootContainedScalars(root, plan)
 	rewriteExternalFileConfigPaths(root, plan)
 	return warnings
+}
+
+// rewriteOwnedConfigPaths 处理独立于 root 映射、但仍有本地路径语义的配置字段：
+// 在旧 root 内则跟随 root 映射；不在映射内的绝对路径重定位到恢复配置目录或明确告警，
+// 避免恢复后的配置继续指向原部署路径（例如 18084 的 index_snapshot_path/meta_cache_dir）。
+func rewriteOwnedConfigPaths(root *yaml.Node, plan *RestorePlan, warnings *[]string) {
+	cfgDir := ""
+	if plan != nil && strings.TrimSpace(plan.ConfigOut) != "" {
+		cfgDir = filepath.Dir(filepath.Clean(plan.ConfigOut))
+	}
+	if pk, ok := findYamlMapValue(root, "pikpak"); ok && pk.Kind == yaml.MappingNode {
+		rewriteOwnedPathValue(pk, "download_dir", plan, cfgDir, "pikpak-dl", "pikpak.download_dir", warnings)
+		rewriteOwnedPathValue(pk, "secrets_dir", plan, cfgDir, "pikpak-secrets", "pikpak.secrets_dir", warnings)
+		warnUnmappedExternalPath(pk, "binary_path", "pikpak.binary_path", plan, warnings)
+		warnUnmappedExternalPath(pk, "install_dir", "pikpak.install_dir", plan, warnings)
+	}
+	rewriteOwnedPathValue(root, "repair_auto_backup_dir", plan, cfgDir, "repair-backup", "repair_auto_backup_dir", warnings)
+	warnUnmappedExternalPath(root, "resolve_ffprobe_path", "resolve_ffprobe_path", plan, warnings)
+}
+
+func rewriteOwnedPathValue(m *yaml.Node, key string, plan *RestorePlan, cfgDir, fallbackDir, label string, warnings *[]string) {
+	n, ok := findYamlMapValue(m, key)
+	if !ok || n.Kind != yaml.ScalarNode {
+		return
+	}
+	v := strings.TrimSpace(n.Value)
+	if v == "" {
+		return
+	}
+	if mapped, mappedOK := mapConfigPath(v, plan); mappedOK {
+		n.Value = mapped
+		return
+	}
+	if !filepath.IsAbs(v) {
+		return
+	}
+	if cfgDir == "" {
+		*warnings = append(*warnings, fmt.Sprintf("%s %q 不在恢复映射内且未指定配置输出目录，保留原路径", label, v))
+		return
+	}
+	relocated := filepath.Join(cfgDir, fallbackDir)
+	n.Value = relocated
+	*warnings = append(*warnings, fmt.Sprintf("%s %q 不在恢复映射内，已重定位为 %q", label, v, relocated))
+}
+
+func warnUnmappedExternalPath(m *yaml.Node, key, label string, plan *RestorePlan, warnings *[]string) {
+	n, ok := findYamlMapValue(m, key)
+	if !ok || n.Kind != yaml.ScalarNode {
+		return
+	}
+	v := strings.TrimSpace(n.Value)
+	if v == "" || !filepath.IsAbs(v) {
+		return
+	}
+	if _, mappedOK := mapConfigPath(v, plan); mappedOK {
+		return
+	}
+	*warnings = append(*warnings, fmt.Sprintf("外部路径 %s（%s）未包含在归档中；恢复后请确认该路径在新环境存在或调整", label, v))
+}
+
+// rewriteRootContainedScalars 将配置中任意落在旧备份 root 内的路径值映射到新目标，
+// 覆盖 volumes[].extra.index_snapshot_path/meta_cache_dir 等新增字段，避免恢复后继续读写旧部署目录。
+func rewriteRootContainedScalars(node *yaml.Node, plan *RestorePlan) {
+	if node == nil {
+		return
+	}
+	switch node.Kind {
+	case yaml.MappingNode:
+		for i := 1; i < len(node.Content); i += 2 {
+			rewriteRootContainedScalars(node.Content[i], plan)
+		}
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			rewriteRootContainedScalars(item, plan)
+		}
+	case yaml.ScalarNode:
+		val := strings.TrimSpace(node.Value)
+		if val == "" {
+			return
+		}
+		if mapped, ok := mapConfigPath(val, plan); ok {
+			node.Value = mapped
+		}
+	}
 }
 
 func rewriteExternalFileConfigPaths(root *yaml.Node, plan *RestorePlan) {
