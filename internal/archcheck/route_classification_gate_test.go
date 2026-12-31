@@ -165,6 +165,8 @@ var routeTableFiles = []string{
 	"pkg/server/externalsource/routes.go",
 	// 2026-12-14 Phase 6 P6-3c：/api/quota 单一声明点归域 ops。
 	"pkg/server/ops/routes.go",
+	// 2026-12-14 Phase 6 P6-3f：/api/dedup/report 单一声明点归域 dedupview。
+	"pkg/server/dedupview/routes.go",
 	"pkg/server/verify/routes.go",
 }
 

@@ -30,10 +30,12 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
 	"github.com/cocomhub/sproxy/pkg/server/filesphys"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 
+	"github.com/cocomhub/sproxy/pkg/server/dedupview"
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
@@ -499,6 +501,29 @@ func (h *Handlers) uploadStoreFor(owner string) *files.UploadStore {
 // 缓存复用同一实例：台账内存态增量保存回磁盘，避免高频上传每次磁盘 Load（#424 残余优化）。
 // stateStore 非 nil（集群模式装配）时返回 StateStore 后端（读旧 meta 回退 + 首写迁新路径，
 // 双读单写零回归，见 state_ledger.go）。
+// dedupView 返回重复文件报告的 HTTP 面载体（Phase 6 归域 pkg/server/dedupview）。
+//
+// 注入窄能力：台账（nil = 去重未启用）、指标（nil 安全：不把 typed-nil 传进接口）、
+// 租户解析、外部卷 FS、按名查卷。
+func (h *Handlers) dedupView() *dedupview.Service {
+	d := dedupview.Deps{
+		Store:      h.dedupStoreFor,
+		Logger:     h.logger,
+		TenantFor:  h.tenantFor,
+		ExternalFS: h.externalFSFor,
+		VolumeByName: func(owner, name string) (volume.Volume, bool) {
+			if h.volSet == nil {
+				return volume.Volume{}, false
+			}
+			return h.volSet.ByNameFor(owner, name)
+		},
+	}
+	if h.metrics != nil { // typed-nil 陷阱：nil 的 *Metrics 装进接口不是 nil
+		d.Metrics = h.metrics
+	}
+	return dedupview.New(d)
+}
+
 func (h *Handlers) dedupStoreFor(owner string) *files.DedupStore {
 	if !h.cfgPtr.Load().Dedup.Enabled {
 		return nil
