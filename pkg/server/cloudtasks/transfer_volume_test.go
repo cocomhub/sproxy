@@ -906,3 +906,22 @@ func TestArchiveTotalSizeSumsVisibleBytes(t *testing.T) {
 		t.Fatalf("archiveTotalSize = %d，want 8", got)
 	}
 }
+
+// TestArchiveTargetCharge_EncryptedLocalUsesPhysical 本地加密卷的实测足迹能力未命中
+// （普通 at-rest 加密卷）时，fallback 的 fs.Stat 返回逻辑明文长度 P（rootfs 语义）；
+// 记账口径必须是物理密文字节 C（storage.EncryptedPhysicalSize(P)，与 Save/Upload 同源），
+// 否则归档转存的 owner Scope/卷池按 P 少记 C−P（幽灵泄漏/可超配额）。
+func TestArchiveTargetCharge_EncryptedLocalUsesPhysical(t *testing.T) {
+	t.Parallel()
+	env := newTransferEnv(t, func(e *transferEnv) {
+		e.vols.local = true
+		e.vols.vol.Extra = map[string]any{"encrypt": true}
+		e.mem.files["alice/user/archive/a.tar.gz"] = []byte("hello") // logical P=5
+	})
+	const fsKey = "alice/user/archive/a.tar.gz"
+	got := env.svc.archiveTargetCharge("vault", "alice", fsKey, "archive/a.tar.gz")
+	want := storage.EncryptedPhysicalSize(5)
+	if got != want {
+		t.Fatalf("加密本地卷归档记账=%d want %d（物理口径 C，而非逻辑 P=5）", got, want)
+	}
+}
