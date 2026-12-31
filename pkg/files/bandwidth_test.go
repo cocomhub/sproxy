@@ -157,3 +157,30 @@ func TestLimitReader_PreservesRandomReadAndStaysLimited(t *testing.T) {
 		}
 	}
 }
+
+// TestTokenBucket_IdleCreditCappedAtBurst 锁定：**空闲信用封顶在 burst**。
+//
+// 背景（2026-12-31 flake 根因）：refill 曾**不封顶**（为支持 n>burst 的一次性累积），
+// 副作用是空闲期间无界累积 ⇒ 4KB/s + burst=1 下空闲 0.8s 后 4KB 请求只等 ~178ms
+// （实测），限速被"空闲时间"免费补回来。CI 上表现是 `TestBandwidthThrottlesDownload`
+// 偶发「got 157ms ⇒ 请求没走限速路径」的假缺陷报告。
+//
+// 判据（确定性，不用 time.Sleep —— R14）：把桶的 lastTime 拨回 800ms 前模拟空闲，
+// WaitN(4096) 仍必须等 ~1s（缺口 / rate），而不是瞬时放行。
+func TestTokenBucket_IdleCreditCappedAtBurst(t *testing.T) {
+	t.Parallel()
+	b := NewTokenBucket(4096, 1) // 4KB/s，burst 1 字节
+	b.mu.Lock()
+	b.tokens = 0
+	b.lastTime = time.Now().Add(-800 * time.Millisecond) // 模拟空闲 800ms
+	b.mu.Unlock()
+
+	start := time.Now()
+	if err := b.WaitN(context.Background(), 4096); err != nil {
+		t.Fatalf("WaitN(4096): %v", err)
+	}
+	// 理想：缺口 4095B @4096B/s ≈ 1s；空闲信用若封顶 burst，则不会因那 800ms 而缩短。
+	if d := time.Since(start); d < 800*time.Millisecond {
+		t.Fatalf("空闲信用必须封顶 burst：空闲 800ms 后 WaitN(4096) 仍需 ~1s，got %v", d)
+	}
+}

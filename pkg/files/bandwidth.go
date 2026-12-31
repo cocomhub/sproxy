@@ -92,22 +92,19 @@ func (b *TokenBucket) WaitN(ctx context.Context, n int64) error {
 		return nil
 	}
 	need := float64(n)
-	for {
-		wait, err := b.waitFor(need)
-		if err != nil {
-			return err
-		}
-		if wait <= 0 {
-			return nil
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+	wait := b.consumeOrDebt(need)
+	if wait <= 0 {
+		return nil
 	}
+	timer := time.NewTimer(wait)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		b.refund(need) // 取消：回滚预支，避免白扣额度
+		return ctx.Err()
+	case <-timer.C:
+	}
+	return nil
 }
 
 // maxCoordWait 是协调配额等待的最大时长（协调后端故障/配额长期不足时兜底，防传输挂起）。
@@ -137,37 +134,49 @@ func (b *TokenBucket) waitCoord(ctx context.Context, n int64) bool {
 	}
 }
 
-// waitFor 返回「本次 wait 后可用 n 字节所需等待时长」；<=0 表示立即可用并已扣减。
-// 用循环调用实现：单次 refill 可能不足 n 时（burst < n），下一次 timer 到期继续补。
-func (b *TokenBucket) waitFor(need float64) (time.Duration, error) {
+// consumeOrDebt 扣减 need 字节：够 ⇒ 立即扣并返回 0（无需等待）；不足 ⇒ **预支**
+// （tokens 可为负）并返回需等待的时长（缺口 / rate，一次睡够）。
+//
+// **空闲信用封顶 burst**（2026-12-31 修）：refill 此前不封顶（为支持 n>burst 的一次性
+// 累积），副作用是空闲期间无界累积 —— 4KB/s + burst=1 下空闲 0.8s 后 4KB 请求只等
+// ~178ms（实测），限速被"空闲时间"免费补回来；CI 上表现为
+// `TestBandwidthThrottlesDownload` 偶发「请求没走限速路径」的假缺陷。现在：
+//   - 空闲累积的令牌**封顶在 burst**（burst 只决定"初始/空闲后最多可立即突发多少"）；
+//   - need > burst 的大额申请仍可一次完成：不足时**预支**并睡够缺口，不依赖空闲累积
+//     （也避免了旧实现「refill 封顶后 waitFor 死循环」的顾虑）。
+func (b *TokenBucket) consumeOrDebt(need float64) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := time.Now()
-	if b.rate <= 0 {
-		return 0, nil
-	}
-	// refill：按 elapsed 时间补令牌。**不封顶到 burst**——burst 是「桶初始容量/单次突发上限」，
-	// 而 WaitN(n) 在 n > burst 时（如 copy 用 32KB buffer 限速 1KB/s）需要累积超过 burst 的
-	// 令牌才能满足一次大额申请；若 refill 封顶到 burst，tokens 永远到不了 need，waitFor 无限
-	// 循环（缺口恒在）。速率限制由 rate refill 保证（elapsed*rate 持续入桶），burst 只决定
-	// 初始可立即突发量——消费侧一次性扣 need，不做 burst 拆分（拆分会让 WaitN 对 n>burst 的
-	// 申请每次只放 burst 又返回正 wait，WaitN 外层 for 循环随之死循环）。
-	elapsed := now.Sub(b.lastTime).Seconds()
-	if elapsed > 0 {
-		b.tokens += elapsed * b.rate
-		b.lastTime = now
+	b.refillLocked()
+	if b.tokens > b.burst {
+		b.tokens = b.burst
 	}
 	if b.tokens >= need {
 		b.tokens -= need
-		return 0, nil
+		return 0
 	}
-	// 不足：计算还需等待多久（缺口 / rate）。
-	short := need - b.tokens
-	wait := time.Duration(short / b.rate * float64(time.Second))
+	b.tokens -= need // 预支（负值），等待期间由 refill 补回
+	wait := time.Duration(-b.tokens / b.rate * float64(time.Second))
 	if wait <= 0 {
 		wait = time.Millisecond // 防 busy-loop
 	}
-	return wait, nil
+	return wait
+}
+
+// refillLocked 按 elapsed 时间补令牌（调用方持锁；不封顶，由 consumeOrDebt 归一）。
+func (b *TokenBucket) refillLocked() {
+	now := time.Now()
+	if elapsed := now.Sub(b.lastTime).Seconds(); elapsed > 0 {
+		b.tokens += elapsed * b.rate
+		b.lastTime = now
+	}
+}
+
+// refund 回滚一次预支（WaitN 在 ctx 取消时调用），避免取消也白扣额度。
+func (b *TokenBucket) refund(need float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tokens += need
 }
 
 // BandwidthLimiter 是按 owner 提供带宽令牌桶的能力接口。
