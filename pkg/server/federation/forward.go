@@ -413,10 +413,15 @@ func relayForwardReadResponse(br *bufio.Reader, raw net.Conn) (*StatusError, err
 }
 
 // relayForwardReadErrorStatus 解析非 200 状态行构造 *StatusError（非法状态行归一 502）。
+//
+// 原因取自**响应体**（body 空才回落到状态行 reason）——但标准 HTTP 响应在状态行后还有
+// 头部块（到空行为止），必须先跳过它：否则对端写 `Content-Length: 0` 时这段**头文本**
+// 会被当成原因透传给客户端（实测：`上游 hub hubA: Content-Length: 0`），原始状态原因
+// 反而丢失。
 func relayForwardReadErrorStatus(br *bufio.Reader, raw net.Conn, statusLine string, parts []string, status int) *StatusError {
-	rest, _ := io.ReadAll(io.LimitReader(br, 4<<10))
+	body := readForwardErrorBody(br)
 	_ = raw.Close()
-	reason := strings.TrimSpace(string(rest))
+	reason := strings.TrimSpace(string(body))
 	if reason == "" && len(parts) >= 3 {
 		reason = strings.TrimSpace(parts[2])
 	}
@@ -425,6 +430,30 @@ func relayForwardReadErrorStatus(br *bufio.Reader, raw net.Conn, statusLine stri
 		reason = fmt.Sprintf("对端返回非法状态行 %q", strings.TrimSpace(statusLine))
 	}
 	return &StatusError{status, reason}
+}
+
+// readForwardErrorBody 跳过非 200 响应的头部块（读到空行），返回其后的响应体（最多 4 KiB）。
+//
+// 兼容两类对端：① 标准 HTTP（状态行 + `k: v` 头 + 空行 + body）；② 无头块直接写 body
+// 的旧式对端（首行不含 `:` ⇒ 整段就是 body）。头没结束就 EOF ⇒ 已读内容原样作为 body
+// （不吞掉诊断信息）。
+func readForwardErrorBody(br *bufio.Reader) []byte {
+	var first string
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return []byte(first + line)
+		}
+		if line == "\r\n" || line == "\n" {
+			break // 空行 ⇒ 头块结束，其后才是 body
+		}
+		if !strings.Contains(line, ":") {
+			first = line // 首行不是头 ⇒ 旧式对端直接给 body
+			break
+		}
+	}
+	rest, _ := io.ReadAll(io.LimitReader(br, 4<<10))
+	return append([]byte(first), rest...)
 }
 
 // relayForwardConn 包装 bufio.Reader（握手时可能已预读数据面字节）为 net.Conn。

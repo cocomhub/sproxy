@@ -219,6 +219,33 @@ func TestRelayForwardReadErrorStatus_ReasonFallbacks(t *testing.T) {
 	}
 }
 
+// TestRelayForwardReadErrorStatus_SkipsHeaderBlock：非 200 响应带头部块时，原因必须取
+// **响应体**或**状态行 reason**，绝不能把 `Content-Length: 0` 这类头文本当消息透传。
+func TestRelayForwardReadErrorStatus_SkipsHeaderBlock(t *testing.T) {
+	t.Parallel()
+	// 标准头 + 空 body ⇒ 回落到状态行 reason（旧实现会把 `Content-Length: 0` 当原因）。
+	raw := &bufConn{}
+	br := bufio.NewReader(strings.NewReader("Content-Length: 0\r\n\r\n"))
+	se := relayForwardReadErrorStatus(br, raw, "HTTP/1.1 508 Loop Detected", []string{"HTTP/1.1", "508", "Loop Detected"}, 508)
+	if se.Status != 508 || !strings.Contains(se.Message, "Loop Detected") || strings.Contains(se.Message, "Content-Length") {
+		t.Fatalf("应回落到状态行 reason 且不含头文本，got %+v", se)
+	}
+	// 标准头 + 有 body ⇒ 原因取 body。
+	raw2 := &bufConn{}
+	br2 := bufio.NewReader(strings.NewReader("Content-Type: text/plain\r\nContent-Length: 9\r\n\r\nbody-9-by"))
+	se2 := relayForwardReadErrorStatus(br2, raw2, "HTTP/1.1 502 Bad Gateway", []string{"HTTP/1.1", "502", "Bad Gateway"}, 502)
+	if se2.Message != "body-9-by" {
+		t.Fatalf("应取响应体为原因，got %q", se2.Message)
+	}
+	// 无头块的旧式对端（首行即 body）⇒ 整段作原因。
+	raw3 := &bufConn{}
+	br3 := bufio.NewReader(strings.NewReader("plain-body-line"))
+	se3 := relayForwardReadErrorStatus(br3, raw3, "HTTP/1.1 502 Bad Gateway", []string{"HTTP/1.1", "502", "Bad Gateway"}, 502)
+	if se3.Message != "plain-body-line" {
+		t.Fatalf("无头块应整段作 body，got %q", se3.Message)
+	}
+}
+
 // TestRelayForwardConn_ReadAndCloseWrite 包装连接：读走 bufio；CloseWrite 透传或不 panic 回落。
 func TestRelayForwardConn_ReadAndCloseWrite(t *testing.T) {
 	t.Parallel()
