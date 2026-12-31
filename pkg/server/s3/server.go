@@ -554,7 +554,7 @@ func notModified(r *http.Request, etag string, modtime time.Time) bool {
 			if tok == "*" {
 				return true // 通配符匹配任意存在的表示（不依赖 ETag 已知，与 ServeContent 的 GET 一致）
 			}
-			if etag != "" && NormalizeETag(tok) == NormalizeETag(etag) {
+			if etag != "" && normalizeETagWeak(tok) == normalizeETagWeak(etag) {
 				return true
 			}
 		}
