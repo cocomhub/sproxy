@@ -2875,6 +2875,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `type` 须服务端已注册 backend（未注册 → 400）；`extra` 为类型特有配置（baidupcs 支持
   `bduss`/`baidu_root`/`binary_path`/`local_root`；webdav 支持 `url`（必填 http(s) 根）、
   `username`+`password`（Basic）或 `token`（Bearer，优先））
+- 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator
+  哈希校验失败 ⇒ `400`（不创建卷、不落容量状态）
 - `capacity` 独立卷容量（不计 owner 配额）。**语义（F6）**：
   - `capacity > 0`：显式声明上限（可改大/改小；改小会把已用钳到新上限）；
   - `capacity == 0` 且 `unlimited != true`：**继承同名卷已持久化的上限**。删除用户卷时刻意保留

@@ -19,12 +19,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
@@ -246,8 +248,20 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 // 误用 / 卷名合法性）。返回 ok=false 表示已写回错误响应。
 func decodeCreateUserVolumeRequest(w http.ResponseWriter, r *http.Request) (createUserVolumeRequest, bool) {
 	var req createUserVolumeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // 未知字段不得静默忽略（建卷含 extra 凭据/配置）
+	if err := dec.Decode(&req); err != nil {
 		sendJSON(w, map[string]string{"error": "请求体非法: " + err.Error()}, http.StatusBadRequest)
+		return req, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		sendJSON(w, map[string]string{"error": "请求体含多余内容"}, http.StatusBadRequest)
+		return req, false
+	}
+	// 读至 EOF 触发 SproxySig bodyValidator 哈希比对（Decode 不保证读到 EOF）。
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		sendJSON(w, map[string]string{"error": "请求体校验失败"}, http.StatusBadRequest)
 		return req, false
 	}
 	if req.Name == "" || req.Type == "" {
