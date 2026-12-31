@@ -28,3 +28,10 @@ func (d *Du) Routes() []router.Route[http.HandlerFunc] {
 		{Method: "GET", Path: "/du", Server: router.ClassReader, Local: router.ClassTunnel, H: d.HandleDu},
 	}
 }
+
+// Routes 返回计量报告导出端点（`GET /api/usage/report`）。
+func (u *UsageReport) Routes() []router.Route[http.HandlerFunc] {
+	return []router.Route[http.HandlerFunc]{
+		{Method: "GET", Path: "/usage/report", Server: router.ClassAuth, Local: router.ClassTunnel, H: u.HandleReport},
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -225,7 +226,7 @@ func TestVolumeSettings_DetailShape(t *testing.T) {
 	if len(got.Settings) != 1 || got.Settings[0].Key != "block_policy" {
 		t.Fatalf("settings=%+v", got.Settings)
 	}
-	if !slicesContains(got.Capabilities, "settings") {
+	if !slices.Contains(got.Capabilities, "settings") {
 		t.Fatalf("capabilities=%v 应含 settings", got.Capabilities)
 	}
 }

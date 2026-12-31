@@ -69,6 +69,9 @@ func buildFileDomainClassIndex() map[string]router.Class {
 	for _, rt := range (&ops.Du{}).Routes() {
 		idx[rt.Method+" "+ops.RoutePrefix+rt.Path] = rt.Server
 	}
+	for _, rt := range (&ops.UsageReport{}).Routes() {
+		idx[rt.Method+" "+ops.RoutePrefix+rt.Path] = rt.Server
+	}
 	return idx
 }
 
@@ -119,6 +122,7 @@ func buildMutatingIndex() map[string]bool {
 	addDeclaredRoutes(idx, externalsource.RoutePrefix, (&externalsource.Service{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.QuotaView{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.Du{}).Routes(), userClassIsMutating)
+	addDeclaredRoutes(idx, ops.RoutePrefix, (&ops.UsageReport{}).Routes(), userClassIsMutating)
 	addDeclaredRoutes(idx, cloudtasks.RoutePrefix, cloudtasks.Routes(), declaredMutatingField)
 	addDeclaredRoutes(idx, notify.RoutePrefix, notify.Routes(notify.Endpoints{}), declaredMutatingField)
 	addDeclaredRoutes(idx, ai.RoutePrefix, ai.Routes(ai.Endpoints{}), declaredMutatingField)

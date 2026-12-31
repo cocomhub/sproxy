@@ -91,6 +91,8 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 		bindHandler, h.routeWrapper)
 	router.Register(srvMux, localMux, ops.RoutePrefix, h.duView().Routes(),
 		bindHandler, h.routeWrapper)
+	router.Register(srvMux, localMux, ops.RoutePrefix, h.usageReport().Routes(),
+		bindHandler, h.routeWrapper)
 
 	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(h.notifySvc.Endpoints()),
 		bindHandler, h.routeWrapper)
