@@ -281,8 +281,12 @@
       toastTemplate('warn', '找不到要预览的文件：{{name}}', { name: want });
       return;
     }
-    state.previewOpenedKey = key;
-    if (window.v2preview) { window.v2preview.open(want); }
+    // **只在真的打开成功后才记「已自动打开」**：`open()` 在文件不在列表 / 预览模块未就绪时
+    // 会静默返回；若先记 key 就等于把深链永久消费掉 —— 一次瞬时错配（列表还在换/旧响应）
+    // 会让 `?preview=` 再也不打开（CI 上表现为预览深链偶发 30s 超时，2026-12-31）。
+    if (window.v2preview && window.v2preview.open(want)) {
+      state.previewOpenedKey = key;
+    }
   }
 
   // lastStateKind：最近一次 setState 的 kind。空态（'empty'）的文案与「上传 / 新建目录」出路按钮

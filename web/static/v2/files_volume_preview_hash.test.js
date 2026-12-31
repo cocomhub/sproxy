@@ -91,3 +91,23 @@ test('新增 toast 文案已登记 i18n 词典', () => {
   assert.ok(dict.includes('"指定的卷不存在：{{name}}": "Specified volume does not exist: {{name}}"'));
   assert.ok(dict.includes('"找不到要预览的文件：{{name}}": "Preview file not found: {{name}}"'));
 });
+
+test('preview 深链：**只在真的打开成功后才记「已自动打开」**（失败不得消费深链）', () => {
+  // 2026-12-31：`open()` 在文件不在列表/预览模块未就绪时静默返回；旧实现先记
+  // `previewOpenedKey` 再 open ⇒ 一次瞬时错配就把 `?preview=` 永久消费掉（CI 上表现为
+  // 预览深链偶发 30s 超时）。判据：赋值必须在 `open(want)` 为真的分支内。
+  const seg = src.slice(src.indexOf('function maybeOpenPreviewFromHash()'), src.indexOf('function setState('));
+  assert.match(seg, /if \(window\.v2preview && window\.v2preview\.open\(want\)\) \{\s*state\.previewOpenedKey = key;\s*\}/,
+    'previewOpenedKey 只能在 open(want) 返回 true 时赋值');
+  // 反向：不得再出现「先记 key 再 open」的旧写法。
+  assert.ok(!/state\.previewOpenedKey = key;\s*\n\s*if \(window\.v2preview\) \{ window\.v2preview\.open\(want\); \}/.test(seg),
+    '不得先消费深链再打开预览');
+  // 文件缺失分支仍要消费（提示一次后不反复弹）。
+  assert.match(seg, /if \(state\.hasMore\) \{ return; \}\s*\n\s*state\.previewOpenedKey = key;/);
+});
+
+test('preview.open 返回是否真的打开（false = 文件不在当前列表）', () => {
+  const psrc = fs.readFileSync(path.join(__dirname, 'preview.js'), 'utf8');
+  assert.match(psrc, /function open\(name\) \{\s*\n\s*var file = view\(\) \? view\(\)\.file\(name\) : null;\s*\n\s*if \(!file\) \{ return false; \}/,
+    'open 找不到文件必须返回 false');
+});
