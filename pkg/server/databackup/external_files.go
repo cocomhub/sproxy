@@ -79,7 +79,24 @@ func CollectExternalFiles(cfg *config.Config, plan *Plan) ([]ExternalFileSpec, [
 	for i := range specs {
 		specs[i].ArchivePath = fmt.Sprintf("files/%04d", i+1)
 	}
+	warnings = append(warnings, excludedExternalFileWarnings(cfg)...)
 	return specs, warnings, nil
+}
+
+func excludedExternalFileWarnings(cfg *config.Config) []string {
+	var warnings []string
+	if cfg == nil {
+		return nil
+	}
+	if p := strings.TrimSpace(cfg.Logging.File); p != "" {
+		warnings = append(warnings, fmt.Sprintf("外部文件 logging.file（%s）不纳入 --include-external-files（日志文件按运行环境适配，恢复后请确认路径可写/调整）", p))
+	}
+	for _, vc := range cfg.Volumes {
+		if p := extraString(vc, "binary_path"); p != "" {
+			warnings = append(warnings, fmt.Sprintf("外部文件 volume:%s.binary_path（%s）不纳入 --include-external-files（外部后端二进制/插件需在新机准备）", vc.Name, p))
+		}
+	}
+	return warnings
 }
 
 func planPathInsideAnyRoot(plan *Plan, canonical string) bool {
