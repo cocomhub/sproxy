@@ -569,11 +569,18 @@ func (s *Service) downloadPath(src *sourceview.Source, link *Link, r *http.Reque
 	if src == nil || src.Local == nil || link == nil {
 		return files.DownloadPath{}, false
 	}
+	// nil 安全（判据：调用函数字段前判 nil）：tenantFor 未注入/返回 nil 时不得把 nil Tenant
+	// 交给 files.Service.OpenPath（会在 dp.Tenant.Root() 解引用 panic），且在消费额度之前
+	// fail-closed（调用方回 501，不烧 max_downloads/one_time）。
+	tnt := s.tenant(link.TenantID)
+	if tnt == nil || tnt.Root() == nil {
+		return files.DownloadPath{}, false
+	}
 	// 用量/限速所需的 actor 由请求上下文提供；这里显式带 owner，保证派生缓存与配额记账归属正确。
 	return files.DownloadPath{
 		Filename:   filepath.Base(link.Rel),
 		VolumeName: link.Volume,
-		Tenant:     s.tenantFor(link.TenantID),
+		Tenant:     tnt,
 		Rel:        link.Rel,
 	}, true
 }
