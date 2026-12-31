@@ -166,3 +166,33 @@ func TestGetObjectAttributes_Checksum(t *testing.T) {
 		t.Fatalf("ChecksumSHA256=%q want %q body=%q", out.Checksum.SHA256, want, rec.Body.String())
 	}
 }
+
+// TestGetObjectAttributes_ConditionalHeaders GetObjectAttributes 是 GET 对象的变体，必须与
+// HEAD/GET 同口径处理 If-None-Match（弱比较 304）与 If-Unmodified-Since（已修改 412）：
+// 旧实现只经由 dispatch 处理 If-Match，对 INM/IUS 忽略 ⇒ 条件探测总返回 200 + XML。
+func TestGetObjectAttributes_ConditionalHeaders(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	put := f.do(http.MethodPut, "/s3/attr-cond.bin", []byte("v1"), true)
+	if put.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d body=%q", put.Code, put.Body.String())
+	}
+	etag := put.Header().Get("ETag")
+	base := map[string]string{"x-amz-object-attributes": "ETag"}
+	inm := map[string]string{"x-amz-object-attributes": "ETag", "If-None-Match": etag}
+	if got := f.doHeaders(http.MethodGet, "/s3/attr-cond.bin?attributes", nil, inm); got.Code != http.StatusNotModified {
+		t.Fatalf("GetObjectAttributes If-None-Match 命中应 304, got %d body=%q", got.Code, got.Body.String())
+	}
+	weak := map[string]string{"x-amz-object-attributes": "ETag", "If-None-Match": "W/" + etag}
+	if got := f.doHeaders(http.MethodGet, "/s3/attr-cond.bin?attributes", nil, weak); got.Code != http.StatusNotModified {
+		t.Fatalf("GetObjectAttributes 弱 If-None-Match 应 304, got %d", got.Code)
+	}
+	past := time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+	ius := map[string]string{"x-amz-object-attributes": "ETag", "If-Unmodified-Since": past}
+	if got := f.doHeaders(http.MethodGet, "/s3/attr-cond.bin?attributes", nil, ius); got.Code != http.StatusPreconditionFailed {
+		t.Fatalf("GetObjectAttributes 已修改 + If-Unmodified-Since 应 412, got %d", got.Code)
+	}
+	if got := f.doHeaders(http.MethodGet, "/s3/attr-cond.bin?attributes", nil, base); got.Code != http.StatusOK {
+		t.Fatalf("无条件 attributes 应 200, got %d body=%q", got.Code, got.Body.String())
+	}
+}
