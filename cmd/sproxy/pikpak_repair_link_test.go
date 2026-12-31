@@ -25,6 +25,8 @@ type fakeRepairAPI struct {
 	restoreErr error
 	// fileSize 是替身返回的转存副本大小（0 ⇒ 默认 1073741824）。
 	fileSize int64
+	// listName 是替身转存文件夹内返回的文件名（空 ⇒ 默认 a.avi，与各用例目标一致）。
+	listName string
 }
 
 func (f *fakeRepairAPI) RestoreShare(_ context.Context, _ string, fileIDs []string, _ string) (string, bool, error) {
@@ -43,7 +45,11 @@ func (f *fakeRepairAPI) size() int64 {
 }
 
 func (f *fakeRepairAPI) List(context.Context, string) ([]pikpak.FileMeta, error) {
-	return []pikpak.FileMeta{{ID: "OWN1", Name: "EXAMPLE-035.avi", Kind: "drive#file", Size: f.size()}}, nil
+	name := f.listName
+	if name == "" {
+		name = "a.avi"
+	}
+	return []pikpak.FileMeta{{ID: "OWN1", Name: name, Kind: "drive#file", Size: f.size()}}, nil
 }
 
 func (f *fakeRepairAPI) ListRecursive(context.Context, string) ([]pikpak.FileMeta, error) {
@@ -82,7 +88,7 @@ func shareMeta(files ...pikpak.ShareFile) *pikpak.ShareMeta {
 
 func TestPikpakAccountLinker_RestoreLinkAndCleanup(t *testing.T) {
 	t.Parallel()
-	api := &fakeRepairAPI{linkRet: "https://dl.example/own"}
+	api := &fakeRepairAPI{linkRet: "https://dl.example/own", listName: "EXAMPLE-035.avi"}
 	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
 		return shareMeta(
 			pikpak.ShareFile{ID: "F_other", Name: "dir/other.avi", Size: 111},

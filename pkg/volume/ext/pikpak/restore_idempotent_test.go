@@ -196,6 +196,33 @@ func TestLocateRestoredFileIn_Folder(t *testing.T) {
 	}
 }
 
+// TestLocateRestoredFileIn_Folder_TargetMissingDoesNotPickOtherVideo 目标文件不在文件夹时，
+// 不得回退到同文件夹里的其它视频（真机 2027-01-01：Pack From Shared 已有旧 mp4，
+// 新转存目标尚未出现 ⇒ 误选旧文件下载）。
+func TestLocateRestoredFileIn_Folder_TargetMissingDoesNotPickOtherVideo(t *testing.T) {
+	t.Parallel()
+	api := newIdemAPI()
+	// fixture 的 pack（id="pack"）已有 EXAMPLE-183.mp4（f1）；请求另一个目标名。
+	got, err := LocateRestoredFileIn(context.Background(), api, "pack", "NHDTA_326_1.iso")
+	if err == nil {
+		t.Fatalf("目标不在文件夹时必须报错，不得回退选中其它文件: %+v", got)
+	}
+	if !errors.Is(err, ErrFileNotFound) {
+		t.Fatalf("应包装 ErrFileNotFound（调用方据此轮询重试），got %v", err)
+	}
+}
+
+// TestLocateRestoredFileIn_Folder_EmptyWantNameKeepsVideoFallback 空 wantName 保留
+// hybrid 既有语义（视频优先 → 第一个文件）。
+func TestLocateRestoredFileIn_Folder_EmptyWantNameKeepsVideoFallback(t *testing.T) {
+	t.Parallel()
+	api := newIdemAPI()
+	got, err := LocateRestoredFileIn(context.Background(), api, "pack", "")
+	if err != nil || got == nil || got.ID != "f1" {
+		t.Fatalf("空 wantName 应回退到视频 f1，got %+v, %v", got, err)
+	}
+}
+
 // TestLocateRestoredFileIn_File 非文件夹 id → 直接返回。
 func TestLocateRestoredFileIn_File(t *testing.T) {
 	t.Parallel()
