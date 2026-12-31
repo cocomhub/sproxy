@@ -1918,6 +1918,7 @@ handler 文件 + 该域测试在域包内。
 | **P6-3（计量报告）** `GET /api/usage/report` | ✅ 已落地 | `ops.UsageReport{HandleReport, Reports, RenderUsageCSV}` + `UsageReportDeps{Store,IsAdmin,ListTenantIDs,Now}`；装配留 `usage_wiring.go`（`setupUsageReport` + `isUsageAdmin`）；R78 行数 19,603→19,447、handler 429→427 |
 | **P6-3（重复文件报告）** `GET /api/dedup/report` | ✅ 已落地 | 新建 `pkg/server/dedupview`（`Deps{Store,Metrics,Logger,TenantFor,ExternalFS,VolumeByName}` + `Service.HandleReport` + `Routes()`）；根删 `dup_report_api.go`，构造点 `h.dedupView()` 并入 `handlers.go`；R6/R38 登记；R78 **115→114 文件 / 19,447→19,239 行 / 427→422 handler** |
 | **P6-3（审计读面）** `/api/audit` + `/export` + `/cold/seg` | ✅ 已落地 | 新建 `pkg/server/auditview`（`Deps{Journal,Service,ColdFS,ReadAllowed,Warn,Logger}` + `ReadEvents` + `HandleList/HandleExport/HandleColdSegment` + `Routes()`）；根删 `audit_handler.go`（`auditColdFS`/`auditWarn` 迁入 `audit.go`）；R35-e 门禁同步（读面 handler 名 + 目录）；R78 **114→113 文件 / 19,239→18,902 行 / 422→416 handler** |
+| **P6-3（存储统计）** `GET /api/stats` | ✅ 已落地 | `ops.StatsView{HandleStats}` + `StatsDeps{Config,Metrics,TenantFor,GlobalRoot,GlobalPool,StorageMgr,QuotaFor,DefaultVolumeRoot,Logger}` + `ApplyStatsPartial`（导出）；根删 `stats.go`，`h.statsView()` 并入 `handlers.go`；**修一处历史漂移**：`fileDomainClassIndex` 只收文件域表（auditview/stats/usage-report/dedupview/externalsource 都非文件域）；R78 **113→112 文件 / 18,902→18,697 行 / 416→411 handler** |
 | P6-3（其余）..P6-6 | 待实施 | 见上表；注：`meta_remote.go`/`source_volume.go`/`sync_handler.go` 经核实是**装配 adapter**（无 HTTP handler），不在归域范围 |
 
 详见 `docs/designs/2026-12-14-assembly-slimming-phase6.md`。

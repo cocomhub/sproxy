@@ -42,7 +42,7 @@ func TestStats_Empty(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 
-	var stats StatsResponse
+	var stats ops.StatsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestStats_AfterUpload(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	var stats StatsResponse
+	var stats ops.StatsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
 		t.Fatal(err)
 	}
@@ -286,14 +286,14 @@ func TestStatsHandler_OwnerScoped(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/stats", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "ak-A"))
-		h.statsHandler(w, r)
+		h.statsView().HandleStats(w, r)
 	})
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, httptest.NewRequest("GET", "/api/stats", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("stats 应 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var resp StatsResponse
+	var resp ops.StatsResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("解析 stats 失败: %v", err)
 	}
@@ -362,7 +362,7 @@ func actorStatsMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/stats", wrap(h.statsHandler))
+	mux.HandleFunc("GET /api/stats", wrap(h.statsView().HandleStats))
 	return mux
 }
 
@@ -428,7 +428,7 @@ func TestStats_OwnerScopedUsage(t *testing.T) {
 }
 
 // decodeStatsAs 以指定 actor 调用 statsHandler 并解码响应。
-func decodeStatsAs(t *testing.T, h *Handlers, actor string) StatsResponse {
+func decodeStatsAs(t *testing.T, h *Handlers, actor string) ops.StatsResponse {
 	t.Helper()
 	mux := actorStatsMux(h, actor)
 	rr := httptest.NewRecorder()
@@ -436,7 +436,7 @@ func decodeStatsAs(t *testing.T, h *Handlers, actor string) StatsResponse {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("stats 应 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var resp StatsResponse
+	var resp ops.StatsResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("解析 stats 失败: %v", err)
 	}
@@ -562,29 +562,29 @@ func TestStats_UsageByBucket_SubdirNoDoubleCount(t *testing.T) {
 func TestApplyStatsPartial_SkippedPathsAndDiskError(t *testing.T) {
 	t.Parallel()
 	// ① 完全干净 ⇒ 不标 partial（不得误报）。
-	clean := &StatsResponse{}
-	applyStatsPartial(clean, 0, nil)
+	clean := &ops.StatsResponse{}
+	ops.ApplyStatsPartial(clean, 0, nil)
 	if clean.Partial || len(clean.PartialReasons) != 0 {
 		t.Fatalf("没有跳过/错误时不得标 partial: %+v", clean)
 	}
 
 	// ② 遍历跳过 ⇒ partial + 点名个数。
-	skipped := &StatsResponse{}
-	applyStatsPartial(skipped, 3, nil)
+	skipped := &ops.StatsResponse{}
+	ops.ApplyStatsPartial(skipped, 3, nil)
 	if !skipped.Partial || len(skipped.PartialReasons) != 1 || !strings.Contains(skipped.PartialReasons[0], "3") {
 		t.Fatalf("跳过路径必须标 partial 并点名个数: %+v", skipped)
 	}
 
 	// ③ 磁盘统计失败 ⇒ partial + 说明 disk_* 是零值（不是真实容量）。
-	disk := &StatsResponse{}
-	applyStatsPartial(disk, 0, errors.New("disk probe failed"))
+	disk := &ops.StatsResponse{}
+	ops.ApplyStatsPartial(disk, 0, errors.New("disk probe failed"))
 	if !disk.Partial || len(disk.PartialReasons) != 1 || !strings.Contains(disk.PartialReasons[0], "磁盘") {
 		t.Fatalf("磁盘统计失败必须标 partial: %+v", disk)
 	}
 
 	// ④ 两者同时 ⇒ 两条原因都在（不互相覆盖）。
-	both := &StatsResponse{}
-	applyStatsPartial(both, 1, errors.New("boom"))
+	both := &ops.StatsResponse{}
+	ops.ApplyStatsPartial(both, 1, errors.New("boom"))
 	if len(both.PartialReasons) != 2 {
 		t.Fatalf("两个原因都要保留，got %+v", both.PartialReasons)
 	}
@@ -595,15 +595,15 @@ func TestApplyStatsPartial_SkippedPathsAndDiskError(t *testing.T) {
 // 纯函数用例保护不了调用点（本会话已踩两次）：这里直接读源码断言两处调用形态。
 func TestStatsHandler_CallSiteMarksPartial(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile("stats.go")
+	src, err := os.ReadFile("ops/stats_handler.go")
 	if err != nil {
-		t.Fatalf("读 stats.go: %v", err)
+		t.Fatalf("读 ops/stats_handler.go: %v", err)
 	}
 	text := string(src)
-	if !strings.Contains(text, "applyStatsPartial(&resp, skipped, nil)") {
+	if !strings.Contains(text, "ApplyStatsPartial(&resp, skipped, nil)") {
 		t.Fatal("statsHandler 必须用遍历跳过的真实计数调用 applyStatsPartial")
 	}
-	if !strings.Contains(text, "applyStatsPartial(&resp, 0, err)") {
+	if !strings.Contains(text, "ApplyStatsPartial(&resp, 0, err)") {
 		t.Fatal("磁盘统计失败分支必须调用 applyStatsPartial（否则 disk_* 零值被当真）")
 	}
 }

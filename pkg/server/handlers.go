@@ -48,6 +48,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/share"
 	"github.com/cocomhub/sproxy/pkg/state"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
@@ -687,6 +688,29 @@ func mountBucketLimitScopes(buckets map[string]*quota.Scope, bucketLimits map[st
 // quotaFor 返回 owner 的 per-tenant 配额 Scope（懒创建，缓存到 map）。路径为
 // /tenant/<owner>，上限 = cfg.OwnerQuotaFor(owner)（显式 owner > "*" 默认 > 0；
 // anonymous 用 OwnerQuotaFor("anonymous")）。globalPool 未装配时返回 nil。
+// statsView 返回 /api/stats 的载体（Phase 6 归域 pkg/server/ops）。
+//
+// 注入窄能力：配置快照 / 指标 / 租户解析 / 全局根与池 / 存储管理器 / per-owner 配额作用域 /
+// 默认卷根裁决。装配层不再持有 stats 的 handler。
+func (h *Handlers) statsView() *ops.StatsView {
+	return ops.NewStatsView(ops.StatsDeps{
+		Config: func() *Config {
+			if h.cfgPtr == nil {
+				return nil
+			}
+			return h.cfgPtr.Load()
+		},
+		Metrics:           h.metrics,
+		TenantFor:         h.tenantFor,
+		GlobalRoot:        func() *storage.Root { return h.globalRoot },
+		GlobalPool:        func() *quota.Pool { return h.globalPool },
+		StorageMgr:        func() *capacity.StorageManager { return h.storageMgr },
+		QuotaFor:          h.quotaFor,
+		DefaultVolumeRoot: resolveDefaultVolumeRoot,
+		Logger:            h.logger,
+	})
+}
+
 func (h *Handlers) quotaFor(owner string) *quota.Scope {
 	owner = normalizeOwner(owner)
 	h.quota.mu.Lock()
