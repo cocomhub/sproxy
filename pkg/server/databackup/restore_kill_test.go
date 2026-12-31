@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,23 @@ const (
 	killHelperPhase     = "SPROXY_TEST_RESTORE_KILL_PHASE"
 	killHelperMarker    = "SPROXY_TEST_RESTORE_KILL_MARKER"
 )
+
+type lockedTestBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // TestRestoreKillHelperProcess 仅作为真实 SIGKILL 注入的子进程入口：命中阶段写标记后永久阻塞。
 func TestRestoreKillHelperProcess(t *testing.T) {
@@ -133,7 +151,7 @@ func runConfigPromoteKillCase(t *testing.T, phase string) {
 		killHelperPhase+"="+phase,
 		killHelperMarker+"="+marker,
 	)
-	var out bytes.Buffer
+	var out lockedTestBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Start(); err != nil {
@@ -146,7 +164,7 @@ func runConfigPromoteKillCase(t *testing.T, phase string) {
 			_ = cmd.Wait()
 		}
 	}()
-	testutil.WaitFor(t, 15*time.Second, func() bool {
+	testutil.WaitFor(t, testutil.ScaleTimeout(15*time.Second), func() bool {
 		_, err := os.Stat(marker)
 		return err == nil
 	}, "helper 未命中阶段 "+phase+": "+out.String())
