@@ -16,7 +16,6 @@ package files
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -176,7 +175,7 @@ func (s *Service) UploadInit(w http.ResponseWriter, r *http.Request) {
 	// 限制请求体大小（基础字段 1MB；meta_extra 可配置到 10MB，需为其预留余量）。
 	r.Body = http.MaxBytesReader(w, r.Body, s.initBodyLimit())
 	var req ChunkedInitRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if derr := decodeStrictJSONBody(r, &req); derr != nil {
 		s.sendJSON(w, ChunkedInitResponse{Success: false, Message: "请求体解析失败"}, http.StatusBadRequest)
 		return
 	}

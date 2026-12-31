@@ -7,7 +7,6 @@ package files
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -365,7 +364,7 @@ func (s *Service) emitChunkedCompleteAudits(ctx context.Context, session *Chunke
 func (s *Service) parseCompleteRequest(w http.ResponseWriter, r *http.Request) (owner, uploadID string, store *UploadStore, session *ChunkedUploadSession, ok bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, size.CompleteBodyLimit)
 	var req ChunkedCompleteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if derr := decodeStrictJSONBody(r, &req); derr != nil {
 		s.sendJSON(w, ChunkCompleteResponse{Success: false, Message: "请求体必须是合法 JSON（无法解析）"}, http.StatusBadRequest)
 		return "", "", nil, nil, false
 	}
