@@ -1036,6 +1036,8 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
   明文不落盘、不入审计；访问时校验，**未通过不消耗下载计数**。
   口令首尾空白按 `TrimSpace` 归一（创建与访问两侧一致；全空白等价未设口令）。
 - `readonly` / `watermark`：只读标志（响应头 `X-Share-ReadOnly`）与水印种子（`X-Share-Watermark`）。
+- 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig
+  bodyValidator 哈希校验失败 ⇒ `400`（不创建分享链接）。
 - 响应：`{success, token, filename, created_at, expires_at, ...}`。
 - **持久化**：分享链接落 `<默认卷根>/anonymous/meta/share/<token>.json`（原子写，重启恢复未过期链接；
   一次性/计数/撤销/过期同步删文件；纯内存形态 = 未装配持久化目录时）。
