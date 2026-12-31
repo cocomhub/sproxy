@@ -45,6 +45,14 @@ func (s *Service) checkIfMatch(r *http.Request, tnt *storage.Tenant, rel string)
 	return nil
 }
 
+// normalizeETagWeak 按 RFC 7232 弱比较归一 ETag：剥 W/ 前缀与引号。
+// 仅用于 If-None-Match（弱比较）；If-Match 必须强比较（弱校验器永不匹配）。
+func normalizeETagWeak(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "W/")
+	return strings.Trim(s, `"`)
+}
+
 // ifMatchNotSatisfied 判断 If-Match 列表是否不匹配当前 ETag（* 匹配任意可信 ETag）。
 // current 为空（无 sidecar/未知）时 fail-closed：无法证明匹配 ⇒ 不满足。
 func ifMatchNotSatisfied(header, current string) bool {
@@ -89,7 +97,7 @@ func (s *Service) checkIfNoneMatch(r *http.Request, tnt *storage.Tenant, rel str
 		return false, nil
 	}
 	for cand := range strings.SplitSeq(raw, ",") {
-		if NormalizeETag(strings.TrimSpace(cand)) == NormalizeETag(current) {
+		if normalizeETagWeak(strings.TrimSpace(cand)) == normalizeETagWeak(current) {
 			return false, errPreconditionFailed
 		}
 	}

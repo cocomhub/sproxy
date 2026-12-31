@@ -97,3 +97,33 @@ func TestConditionalIfUnmodifiedSince(t *testing.T) {
 		}
 	}
 }
+
+// TestConditionalIfNoneMatchWeakETag RFC 7232 §3.2：If-None-Match 使用**弱比较** —
+// 弱校验器 W/"etag" 与当前强 ETag 视为匹配 ⇒ 存在对象时必须 412（PUT）/304（HEAD/GET）。
+// 旧实现 checkIfNoneMatch/notModified 用 NormalizeETag（未剥 W/）⇒ W/"etag" 被当不匹配，
+// PUT 静默覆盖既有对象、HEAD 返回 200。
+func TestConditionalIfNoneMatchWeakETag(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	put := f.do(http.MethodPut, "/s3/weak-none.bin", []byte("v1"), true)
+	if put.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d body=%q", put.Code, put.Body.String())
+	}
+	etag := put.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("PUT 应返回 ETag")
+	}
+	weak := "W/" + etag
+	if got := f.doHeaders(http.MethodHead, "/s3/weak-none.bin", nil, map[string]string{"If-None-Match": weak}); got.Code != http.StatusNotModified {
+		t.Fatalf("HEAD If-None-Match 弱 ETag 应 304, got %d", got.Code)
+	}
+	if got := f.doHeaders(http.MethodGet, "/s3/weak-none.bin", nil, map[string]string{"If-None-Match": weak}); got.Code != http.StatusNotModified {
+		t.Fatalf("GET If-None-Match 弱 ETag 应 304, got %d", got.Code)
+	}
+	if got := f.doHeaders(http.MethodPut, "/s3/weak-none.bin", []byte("v2"), map[string]string{"If-None-Match": weak}); got.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PUT If-None-Match 弱 ETag 应 412, got %d", got.Code)
+	}
+	if got := f.doHeaders(http.MethodGet, "/s3/weak-none.bin", nil, nil); got.Code != http.StatusOK || got.Body.String() != "v1" {
+		t.Fatalf("412 不得覆盖既有对象, got %d %q", got.Code, got.Body.String())
+	}
+}

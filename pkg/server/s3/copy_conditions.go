@@ -103,7 +103,7 @@ func checkCopySourceETag(im, inm, etag string) error {
 	}
 	for cand := range strings.SplitSeq(inm, ",") {
 		tok := strings.TrimSpace(cand)
-		if tok == "*" || NormalizeETag(tok) == NormalizeETag(etag) {
+		if tok == "*" || normalizeETagWeak(tok) == normalizeETagWeak(etag) {
 			return errPreconditionFailed
 		}
 	}
