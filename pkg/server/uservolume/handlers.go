@@ -864,6 +864,10 @@ func PresignInvalidateTarget(owner, path string) (string, error) {
 //
 // 目标非法只告警：登记/直传本身已发生，缓存失效是加速层收口，不应让错误目标升级为请求失败。
 func (s *Service) InvalidatePresignTarget(name, owner, path string) {
+	// owner 先归一化再同时用于键空间校验与实例键：未规范化（""）时 target 会按 anonymous 前缀
+	// 通过校验、实例键却落成全局卷键（`VolumeInstanceKey("", name)` = name），两者错位 ⇒
+	// 失效打在无关条目上、旧副本继续命中。
+	owner = storage.NormalizeOwner(owner)
 	target, err := PresignInvalidateTarget(owner, path)
 	if err != nil {
 		if s.logger != nil {
