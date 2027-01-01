@@ -525,3 +525,25 @@ func TestBackupCLI_PlanResolvesBaseDirAndPathVarsFile(t *testing.T) {
 		t.Fatalf("plan storage_root=%q want %q", plan.StorageRoot, filepath.Join(base, "data"))
 	}
 }
+
+func TestBackupCLI_PlanCacheScopeJSON(t *testing.T) {
+	t.Parallel()
+	_, cfgPath := writeBackupFixture(t)
+	var out bytes.Buffer
+	if err := runBackupPlan(cfgPath, backupPlanOptions{Profile: "full", CacheScope: "pending", JSON: true}, &out); err != nil {
+		t.Fatalf("plan cache-scope pending: %v", err)
+	}
+	var plan struct {
+		CacheScope string `json:"cache_scope"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.CacheScope != "pending" {
+		t.Fatalf("cache_scope=%q want pending", plan.CacheScope)
+	}
+	out.Reset()
+	if err := runBackupPlan(cfgPath, backupPlanOptions{Profile: "full", CacheScope: "bad-scope", JSON: true}, &out); err == nil {
+		t.Fatal("非法 cache-scope 应报错")
+	}
+}

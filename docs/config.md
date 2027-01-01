@@ -895,10 +895,10 @@ sproxy config migrate --config sproxy.yaml
 
 ```bash
 # 1) 只读计划：root 图（含嵌套覆盖）、外部依赖、排除项与警告
-sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--external-state-snapshot /path/to/dump] [--include-external-files] [--json]
+sproxy backup plan --config sproxy.yaml [--profile full|meta|config] [--external-state-snapshot /path/to/dump] [--cache-scope full|pending|config] [--include-external-files] [--json]
 
 # 2) 离线创建（要求服务已停止 + 存储根进程锁；含配置需 --encrypt-key-file 或显式 --allow-plaintext）
-sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config]    [--external-state-snapshot /path/to/dump] [--accept-external-state] [--include-external-files]
+sproxy backup create --config sproxy.yaml --output /backup/sproxy.tar.gz   --offline [--encrypt-key-file /secure/archive.key | --allow-plaintext] [--profile full|meta|config]    [--external-state-snapshot /path/to/dump] [--accept-external-state] [--cache-scope full|pending|config] [--include-external-files]
 
 # 3) 校验（自动读取 <archive>.sha256 sidecar；也可 --sha256 显式指定；加密归档需 --encrypt-key-file；文本输出含 manifest warnings）
 sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure/archive.key] [--json]
@@ -912,6 +912,7 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
   `sproxy backup verify` 逐条复核 manifest 与内容哈希。
 - `full` 枚举 `storage_root`、静态本地卷 root（兼容旧 `extra.root`）、静态 `type: secrets` 卷 root（`secrets_root`，包含 `secrets/**` 密钥文件）、`<storage_root>/<owner>/meta/volume/*.json` 中 `type=local` 的动态本地用户卷 root（逻辑 ID `user:<owner>:<name>`，嵌套于 storage_root 内的自动由外层覆盖）、本地自定义 `state_store.dir`、缓存池 storages；用户卷元数据解析失败会进入 `warnings`；嵌套 root 由外层覆盖并记录
   - 动态 UI 缓存池（`<storage_root>/meta/cache-pools.ui.yaml`）的外部盘路径同样纳入 `full` 备份 root（逻辑 ID `cache:<pool>:<index>`；同名 YAML 池优先；覆盖文件损坏 fail-closed）；另有待上传条目扫描汇总。
+- `--cache-scope full|pending|config`（默认 `full`）：`full` 迁移全部缓存物理文件；`pending` 仅迁移 `awaiting_upload` 唯一副本物理文件（clean/派生缓存不归档）；`config` 仅迁移缓存配置/状态、不归档缓存物理内容，存在 `awaiting_upload` 时 `create` 拒绝。`cache-scope` 仅对独立 cache root 生效（缓存盘位于 storage_root 内时仍随 storage root 完整归档）。
   `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。archive 内 root 路径段对含 `:` 等字符的逻辑 ID
   （如 `volume:<name>`、`cache:<pool>:<i>`）使用 `~base64url` 安全编码，恢复时还原。
 - `meta` profile 只打包配置 + 小体积权威元数据（各 root 的 `<owner>/meta/**`、顶层 `meta/**`/`state/**`、 权威布局在 `backup plan --profile meta` 的 `meta_layout` 输出（`layout_version_file`/`top_level_roots`/`owner_meta_subdir`/`excluded_reserved_buckets`），由 `MetaProfileLayoutSpec` 单一事实源生成。

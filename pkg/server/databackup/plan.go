@@ -24,6 +24,8 @@ type PlanOptions struct {
 	// ExternalStateSnapshot 是运维独立生成的外部 StateStore/集群状态快照目录
 	// （目录会被作为 RootStateStore 打包，并要求 --accept-external-state 之外可自动豁免对应阻断项）。
 	ExternalStateSnapshot string
+	// CacheScope 控制 full 备份缓存内容范围（full|pending|config；空=full）。
+	CacheScope CacheScope
 }
 
 // BuildPlan 根据当前配置构建备份计划（只读，不启动服务、不读取凭据）。
@@ -37,6 +39,11 @@ func BuildPlanWithOptions(cfg *config.Config, profile Profile, opts PlanOptions)
 	if err != nil {
 		return nil, err
 	}
+	scope, err := normalizeCacheScope(opts.CacheScope)
+	if err != nil {
+		return nil, err
+	}
+	plan.CacheScope = scope
 	snap := cfg.PathResolveSnapshot()
 	plan.PathBaseDir = snap.BaseDir
 	if len(snap.Variables) > 0 {
@@ -135,6 +142,7 @@ func appendProfilePlanDetails(plan *Plan, cfg *config.Config, profile Profile, o
 	pending, warnings := scanCachePending(cfg, uiPools)
 	plan.CachePending = pending
 	plan.Warnings = append(plan.Warnings, warnings...)
+	plan.Warnings = append(plan.Warnings, cacheScopeWarnings(plan.CacheScope, pending)...)
 }
 
 func discoverConfigRoots(cfg *config.Config, includeCache bool) []RootSpec {

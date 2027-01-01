@@ -22,9 +22,11 @@ import (
 )
 
 type archiveWriter struct {
-	tw        *tar.Writer
-	manifest  *Manifest
-	hardLinks map[string]map[string]string // rootID -> file identity -> first rel
+	tw               *tar.Writer
+	manifest         *Manifest
+	hardLinks        map[string]map[string]string // rootID -> file identity -> first rel
+	cacheScope       CacheScope
+	pendingCacheFile map[string]map[string]struct{} // rootID -> allowed rel paths (pending scope)
 }
 
 // Create 将 plan+配置写入 tar.gz 流。调用方负责输出文件权限与外部 sha256 sidecar。
@@ -36,6 +38,14 @@ func Create(ctx context.Context, plan *Plan, opts CreateOptions, w io.Writer) (M
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	aw := &archiveWriter{tw: tw, manifest: &m, hardLinks: map[string]map[string]string{}}
+	scope, err := normalizeCacheScope(plan.CacheScope)
+	if err != nil {
+		return Manifest{}, err
+	}
+	aw.cacheScope = scope
+	if err := aw.prepareCacheScope(plan); err != nil {
+		return Manifest{}, err
+	}
 	if err := aw.writeHeader(plan); err != nil {
 		return Manifest{}, err
 	}
@@ -70,6 +80,13 @@ func validateCreateInput(plan *Plan, opts CreateOptions) error {
 	if len(plan.Roots) > maxArchiveRoots {
 		return fmt.Errorf("databackup: 备份 root 数量过多（%d > %d）", len(plan.Roots), maxArchiveRoots)
 	}
+	scope, err := normalizeCacheScope(plan.CacheScope)
+	if err != nil {
+		return err
+	}
+	if scope == CacheScopeConfig && len(plan.CachePending) > 0 {
+		return fmt.Errorf("databackup: cache-scope=config 不允许存在 awaiting_upload 唯一副本（待上传缓存池: %d 个）；请改用 pending/full", len(plan.CachePending))
+	}
 	return nil
 }
 
@@ -87,6 +104,7 @@ func buildManifest(plan *Plan, opts CreateOptions) Manifest {
 		ExternalFiles:        append([]ExternalFileSpec(nil), plan.ExternalFiles...),
 		CachePending:         append([]CachePendingSummary(nil), plan.CachePending...),
 		Warnings:             append([]string(nil), plan.Warnings...),
+		CacheScope:           plan.CacheScope,
 		PathBaseDir:          plan.PathBaseDir,
 		PathVariables:        clonePathVariables(plan.PathVariables),
 	}
@@ -108,6 +126,12 @@ func (aw *archiveWriter) writeRoots(ctx context.Context, plan *Plan) error {
 	}
 	for _, root := range plan.Roots {
 		if root.CoveredBy != "" {
+			continue
+		}
+		if root.Kind == RootCache && aw.cacheScope != CacheScopeFull {
+			if err := aw.walkScopedCacheRoot(ctx, root); err != nil {
+				return err
+			}
 			continue
 		}
 		if !root.Exists {
