@@ -3800,7 +3800,9 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 
 - `kind` 是卷分类的**可读名**：`storage`（存储卷）或 `wrapper`（封装卷），取自
   `registry.KindOf(v).String()`；**不填**时省略该键（`omitempty`）；
-- `has_quota=false` ⇒ 该卷**无每用户权威** ⇒ `used`/`capacity` **未知**（禁当 0 消费）；
+- 逐卷配额层按 `(owner, 卷名)` 解析（不同 owner 的同名用户卷各自独立，不串账/不按名
+  错配全局卷）；`has_quota=false` ⇒ 该卷**无每用户权威** ⇒ `used`/`capacity` **未知**
+  （禁当 0 消费）；
 - `capacity=0` 且 `unlimited=true` ⇒ 该卷对该用户**不限**（不是「零配额」）；
 - **`wait`（S4 等待可观测）**：跨**有配额池**的可访问卷汇总的等待队列统计 ——
   `volumes` 为参与卷数（0 ⇒ 该账户可访问卷未启用等待队列），`waiting` 当前等待者、

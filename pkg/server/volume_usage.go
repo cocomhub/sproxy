@@ -16,11 +16,11 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-func (h *Handlers) volumeQuotaLayer(name string) *registry.QuotaVolume {
+func (h *Handlers) volumeQuotaLayer(owner, name string) *registry.QuotaVolume {
 	if h == nil || h.volSet == nil {
 		return nil
 	}
-	return h.volSet.QuotaVolumeFor("", name)
+	return h.volSet.QuotaVolumeFor(owner, name)
 }
 
 // quotaView 返回跨卷配额视图载体（`GET /api/quota` 的 HTTP 面，Phase 6 归域 pkg/server/ops）。

@@ -59,7 +59,7 @@ func TestVolumeUsage_PrefersQuotaLayer(t *testing.T) {
 	if got, _ := h.volumeUsage(volume.Volume{Name: volName}); got != 4096 {
 		t.Fatalf("volumeUsage=%d，want 4096（应取**配额层**计数器值；0 表示退回旧池逻辑）", got)
 	}
-	if q := h.volumeQuotaLayer(volName); q == nil {
+	if q := h.volumeQuotaLayer("", volName); q == nil {
 		t.Fatal("配额层应可达（经唯一入口装配 ⇒ capacity.Backend.Quota() 非 nil）")
 	}
 }
