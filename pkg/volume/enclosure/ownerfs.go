@@ -602,25 +602,73 @@ func (o *ownerFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bo
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。底层未实现 ⇒ 返回 ErrUnsupported，
 // 由调用方按"未实现"处置，而**不是**让断言失败。
+// **键空间映射**（与 PrefixFS 同口径）：入参是调用方键（`<owner>/<bucket>/<rel>`）⇒ 进
+// `o.key`；返回结构的路径字段是源卷区域键（含 `<sub>`）⇒ 出 `o.strip`。裸透传会让底层按缺
+// `<sub>` 的键定位 ⇒ trace 找不到真实容器链（或显示错的路径），把排查引向错方向。
 func (o *ownerFS) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(o.FS).(syncpkg.StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
+	f, ok := any(o.FS).(syncpkg.StorageInspector)
+	if !ok {
+		return nil, syncpkg.ErrUnsupported
 	}
-	return nil, syncpkg.ErrUnsupported
+	src, kerr := o.key(rel)
+	if kerr != nil {
+		return nil, kerr // fail-closed（越权/非法键按不存在）
+	}
+	out, err := f.Trace(ctx, src, mode)
+	if err != nil {
+		return nil, err
+	}
+	return o.stripTrace(out), nil
 }
 
 func (o *ownerFS) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
-	if f, ok := any(o.FS).(syncpkg.StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
+	f, ok := any(o.FS).(syncpkg.StorageInspector)
+	if !ok {
+		return nil, syncpkg.ErrUnsupported
 	}
-	return nil, syncpkg.ErrUnsupported
+	src, kerr := o.key(realRel)
+	if kerr != nil {
+		return nil, kerr
+	}
+	out, err := f.Explain(ctx, src, mode)
+	if err != nil {
+		return nil, err
+	}
+	if out != nil {
+		out.RealPath = o.strip(out.RealPath)
+	}
+	return out, nil
 }
 
 func (o *ownerFS) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(o.FS).(syncpkg.TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
+	f, ok := any(o.FS).(syncpkg.TreeInspector)
+	if !ok {
+		return nil, syncpkg.ErrUnsupported
 	}
-	return nil, syncpkg.ErrUnsupported
+	src, kerr := o.key(rel)
+	if kerr != nil {
+		return nil, kerr
+	}
+	out, err := f.TraceTree(ctx, src, depth, mode)
+	if err != nil {
+		return nil, err
+	}
+	return o.stripTrace(out), nil
+}
+
+// stripTrace 把 trace 结果里的区域键字段剥回调用方键空间（递归处理子树）。
+func (o *ownerFS) stripTrace(t *syncpkg.PathTrace) *syncpkg.PathTrace {
+	if t == nil {
+		return nil
+	}
+	t.Rel = o.strip(t.Rel)
+	for i := range t.Containers {
+		t.Containers[i].RealPath = o.strip(t.Containers[i].RealPath)
+	}
+	for i := range t.Children {
+		t.Children[i] = *o.stripTrace(&t.Children[i])
+	}
+	return t
 }
 
 // CleanupStaleDirMeta 转发目录 meta 残留清理（2026-11-12 能力下沉 pkg/sync 后必须转发）。
@@ -664,11 +712,20 @@ var (
 )
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24）。
+// 命中路径由底层按**源卷键空间**返回（含区域前缀 `<owner>/<bucket>/<sub>/...`）⇒ 必须
+// `strip` 回调用方键空间（与 `DirectURL` 的 `key` 正向映射成对），否则调用方拿到的路径在
+// 自己视图里不存在（按内容反查结果不可用）。底层未实现 ⇒ nil（按「不支持」处理）。
 func (f *ownerFS) LookupByChecksum(checksum string) []string {
-	if cl, ok := f.FS.(syncpkg.ContentLocator); ok {
-		return cl.LookupByChecksum(checksum)
+	cl, ok := f.FS.(syncpkg.ContentLocator)
+	if !ok {
+		return nil
 	}
-	return nil
+	paths := cl.LookupByChecksum(checksum)
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, f.strip(p))
+	}
+	return out
 }
 
 // 编译期断言：ownerFS 必须转发「按内容反查」（R21/R24）。
