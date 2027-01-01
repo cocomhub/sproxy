@@ -162,7 +162,7 @@ func (s *HTTPHandlers) insightEndpoint(w http.ResponseWriter, r *http.Request, k
 		writeAIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	owner := authn.ActorFrom(r.Context())
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
 	volName := r.URL.Query().Get("volume")
 	cacheKey := filename
 	if volName != "" {
@@ -208,8 +208,9 @@ func (s *HTTPHandlers) HandleQuota(w http.ResponseWriter, r *http.Request) {
 		writeAIError(w, http.StatusBadRequest, "AI 配额未启用")
 		return
 	}
-	owner := authn.ActorFrom(r.Context())
-	if o := r.URL.Query().Get("owner"); o != "" && owner != "" {
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	if o := r.URL.Query().Get("owner"); o != "" {
+		o = storage.NormalizeOwner(o)
 		if o != owner && !aiIsAdmin(authn.PrincipalFrom(r.Context())) {
 			writeAIError(w, http.StatusForbidden, "无权查看他人配额")
 			return
