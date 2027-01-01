@@ -2128,7 +2128,7 @@ Hub 中转 WebRTC 的信令投递面。仅 `hub.enabled` 且路由表装配时�
 否则 `403`）。
 
 - query 参数：`kind`（可选，`offer` / `answer` / `candidate`；非空时只取该 kind，其余 kind 保留在队列）；
-  空 = 任意 kind
+  空 = 任意 kind；非法值 ⇒ `400`（不等待 pollTimeout，也不静默按任意 kind 处理）
 - 响应：`200` + `[{…SignalMsg…}]`（0 或 1 条）；最长等待 `hub.PollTimeout`（25s），超时返回空数组
 - 错误：`400` 缺少 `X-Node-ID` / 节点未注册；`403` `peer` 与调用方身份不一致 / secret 不匹配 / 跨 mesh；
   `404` hub 未启用
