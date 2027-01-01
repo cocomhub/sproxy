@@ -231,3 +231,85 @@ func TestE2E_BackupExternalFilesTLSRestart(t *testing.T) {
 		t.Fatalf("恢复 TLS 服务 /healthz 状态异常: %d", resp.StatusCode)
 	}
 }
+
+func TestE2E_BackupPortablePathMigration(t *testing.T) {
+	t.Parallel()
+	rootTmp := t.TempDir()
+	oldBase := filepath.Join(rootTmp, "old base 路径")
+	oldStorage := filepath.Join(oldBase, "data")
+	oldExtVol := filepath.Join(oldBase, "extvol")
+	if err := os.MkdirAll(filepath.Join(oldStorage, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(oldExtVol, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldStorage, "alice", "user", "portable.txt"), []byte("portable-e2e-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldExtVol, "ext.txt"), []byte("external-volume-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pathsFile := filepath.Join(oldBase, "sproxy.paths.yaml")
+	if err := os.WriteFile(pathsFile, []byte("variables:\n  BASE_DIR: "+oldBase+"\n  VOL_ROOT: "+oldExtVol+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(oldBase, "sproxy.yaml")
+	cfg := strings.Join([]string{
+		"config_version: 1",
+		"base_dir: ${BASE_DIR}",
+		"storage_root: data",
+		"tls:",
+		"  enabled: false",
+		"volumes:",
+		"  - name: main",
+		"    root: data",
+		"  - name: ext",
+		"    type: local",
+		"    root: ${VOL_ROOT}",
+		"",
+	}, "\n")
+	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := e2eBinPath(t, "cmd/sproxy")
+	archive := filepath.Join(oldBase, "portable-e2e.tar.gz")
+	runBackupCLI(t, bin, "backup", "create", "--config", configPath, "--output", archive, "--offline", "--allow-plaintext")
+	newBase := filepath.Join(rootTmp, "new base 空间")
+	newConfig := filepath.Join(newBase, "sproxy.yaml")
+	newPaths := filepath.Join(newBase, "sproxy.paths.yaml")
+	journal := filepath.Join(newBase, "restore-journal.json")
+	runBackupCLI(t, bin, "restore", "apply",
+		"--archive", archive,
+		"--target-base", newBase,
+		"--portable-config",
+		"--paths-out", newPaths,
+		"--config-out", newConfig,
+		"--journal", journal,
+		"--offline",
+	)
+	if data, err := os.ReadFile(filepath.Join(newBase, "data", "alice", "user", "portable.txt")); err != nil || string(data) != "portable-e2e-content" {
+		t.Fatalf("恢复 storage 内容不符: %v %q", err, data)
+	}
+	if data, err := os.ReadFile(filepath.Join(newBase, "volumes", "ext", "ext.txt")); err != nil || string(data) != "external-volume-content" {
+		t.Fatalf("恢复外部卷内容不符: %v %q", err, data)
+	}
+	rawCfg, err := os.ReadFile(newConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawCfg), oldBase) ||
+		!strings.Contains(string(rawCfg), "base_dir: ${BASE_DIR}") ||
+		!strings.Contains(string(rawCfg), "storage_root: data") ||
+		!strings.Contains(string(rawCfg), "root: ${VOL_ROOT}") {
+		t.Fatalf("portable 恢复配置模板不符: %s", rawCfg)
+	}
+	if _, err := os.Stat(newPaths); err != nil {
+		t.Fatalf("paths-out 应生成: %v", err)
+	}
+	baseURL, stop := startRestoredServer(t, bin, newConfig)
+	defer stop()
+	if baseURL == "" {
+		t.Fatal("恢复服务未启动")
+	}
+}
