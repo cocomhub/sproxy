@@ -176,3 +176,19 @@ func TestLoadConfig_MultipleAutoPathFilesRejected(t *testing.T) {
 		t.Fatalf("多 paths 文件应拒绝, got %v", err)
 	}
 }
+
+func TestLoadConfig_DefaultsVolumeRootToStorageRootUnderBaseDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base")
+	writeFileTest(t, filepath.Join(dir, "sproxy.paths.yaml"), "variables:\n  BASE_DIR: "+base+"\n")
+	cfgPath := filepath.Join(dir, "sproxy.yaml")
+	writeFileTest(t, cfgPath, "base_dir: ${BASE_DIR}\nstorage_root: data\n")
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.Volumes) != 1 || cfg.Volumes[0].Name != "default" || cfg.Volumes[0].Root != filepath.Join(base, "data") {
+		t.Fatalf("默认卷应跟随 storage_root（解析后）：%+v", cfg.Volumes)
+	}
+}

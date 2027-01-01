@@ -26,11 +26,19 @@ type ConfigDirProvider interface {
 	ConfigDir() string
 }
 
+// ConfigKeyPresenceProvider 可由配置提供者实现，用于区分显式配置键与 Default() 合成值。
+type ConfigKeyPresenceProvider interface {
+	HasConfigKey(key string) bool
+}
+
 // LoadFromProvider 从 provider.Provider 解码配置，设置默认值并校验。
 func LoadFromProvider(p provider.Provider) (*Config, error) {
 	cfg := Default()
 	if err := p.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("配置解码失败: %w", err)
+	}
+	if kp, ok := p.(ConfigKeyPresenceProvider); ok && !kp.HasConfigKey("volumes") {
+		cfg.Volumes = nil // 未显式配置 volumes：交给 SetDefaults 按 storage_root 合成默认卷
 	}
 	if verr := checkConfigVersion(cfg.ConfigVersion); verr != nil {
 		return nil, fmt.Errorf("配置校验失败: %w", verr)
@@ -103,6 +111,9 @@ func LoadConfigBytesWithOptions(data []byte, opts PathLoadOptions) (*Config, err
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("解析配置文件失败: %w", err)
 	}
+	if !yamlHasTopLevelKey(data, "volumes") {
+		cfg.Volumes = nil
+	}
 	if verr := checkConfigVersion(cfg.ConfigVersion); verr != nil {
 		return nil, fmt.Errorf("配置校验失败: %w", verr)
 	}
@@ -138,4 +149,21 @@ func SaveConfig(cfg *Config, path string) error {
 	}
 
 	return nil
+}
+
+func yamlHasTopLevelKey(data []byte, key string) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return true
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return true
+	}
+	root := doc.Content[0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
 }

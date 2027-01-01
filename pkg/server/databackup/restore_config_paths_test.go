@@ -54,7 +54,7 @@ func TestRewriteRestoreConfig_MapsOwnedAndRootContainedPaths(t *testing.T) {
 		PathMap:   []PathMapping{{OldRoot: oldRoot, NewRoot: newRoot}},
 		Roots:     []RestoreRoot{{RootID: "storage", Target: newRoot}},
 	}
-	out, warnings, err := rewriteRestoreConfig([]byte(raw), plan, false)
+	out, warnings, _, err := rewriteRestoreConfig([]byte(raw), plan, false)
 	if err != nil {
 		t.Fatalf("rewriteRestoreConfig: %v", err)
 	}

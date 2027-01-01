@@ -1313,7 +1313,7 @@ func TestRewriteRestoreConfig_LogPathAvoidsTargetRoot(t *testing.T) {
 		},
 	}
 	raw := []byte("storage_root: " + filepath.Join(base, "old") + "\nlogging:\n  file: " + filepath.Join(base, "old.log") + "\n")
-	out, warnings, err := rewriteRestoreConfig(raw, plan, false)
+	out, warnings, _, err := rewriteRestoreConfig(raw, plan, false)
 	if err != nil {
 		t.Fatal(err)
 	}

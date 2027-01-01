@@ -47,6 +47,11 @@ func (p *ViperProvider) ConfigDir() string {
 	return p.configDir
 }
 
+// HasConfigKey 报告配置源是否显式包含 key（区分 Default() 合成值与真实配置）。
+func (p *ViperProvider) HasConfigKey(key string) bool {
+	return p != nil && p.v != nil && p.v.IsSet(key)
+}
+
 // Unmarshal 解码 Viper 中的配置到目标结构体，**再应用环境变量覆盖**。
 //
 // 覆盖必须在解码之后做：viper 的 `AutomaticEnv` 只对「已知键」（BindPFlag / 配置文件中

@@ -502,3 +502,69 @@ func TestBackupRestoreCLI_TargetBaseAutoMapping(t *testing.T) {
 		t.Fatalf("恢复配置未指向 target-base 自动目标: err=%v cfg=%s", rerr, raw)
 	}
 }
+
+func TestBackupRestoreCLI_PortableConfigPathsOut(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	oldBase := filepath.Join(dir, "old-base")
+	if err := os.MkdirAll(filepath.Join(oldBase, "data", "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldBase, "data", "alice", "user", "a.txt"), []byte("portable-cli"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sproxy.paths.yaml"), []byte("variables:\n  BASE_DIR: "+oldBase+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "sproxy.yaml")
+	if err := os.WriteFile(cfgPath, []byte("config_version: 1\nbase_dir: ${BASE_DIR}\nstorage_root: data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(dir, "portable-cli.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	newBase := filepath.Join(dir, "new-base")
+	cfgOut := filepath.Join(newBase, "sproxy.yaml")
+	pathsOut := filepath.Join(newBase, "sproxy.paths.yaml")
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetBase: newBase, PortableConfig: true, PathsOut: pathsOut,
+		ConfigOut: cfgOut, Journal: filepath.Join(dir, "portable-cli-journal.json"), Offline: true,
+	}, &out); err != nil {
+		t.Fatalf("restore portable: %v", err)
+	}
+	rawCfg, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawCfg), oldBase) || !strings.Contains(string(rawCfg), "base_dir: ${BASE_DIR}") || !strings.Contains(string(rawCfg), "storage_root: data") {
+		t.Fatalf("portable config 模板不符: %s", rawCfg)
+	}
+	if _, statErr := os.Stat(pathsOut); statErr != nil {
+		t.Fatalf("paths-out 应生成: %v", statErr)
+	}
+	restored, err := config.LoadConfigWithOptions(cfgOut, config.PathLoadOptions{PathVarsFile: pathsOut})
+	if err != nil {
+		t.Fatalf("portable config + paths-out 应可加载: %v", err)
+	}
+	if restored.StorageRoot != filepath.Join(newBase, "data") {
+		t.Fatalf("storage_root=%q want %q", restored.StorageRoot, filepath.Join(newBase, "data"))
+	}
+	if data, err := os.ReadFile(filepath.Join(newBase, "data", "alice", "user", "a.txt")); err != nil || string(data) != "portable-cli" {
+		t.Fatalf("恢复数据不符: %v %q", err, data)
+	}
+	if err := precheckPortablePathsOut(pathsOut, false); err == nil || !strings.Contains(err.Error(), "已存在") {
+		t.Fatalf("已存在 paths-out 无 --force 应拒绝, got %v", err)
+	}
+	out.Reset()
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetBase: filepath.Join(dir, "missing-out"), PortableConfig: true,
+		ConfigOut: filepath.Join(dir, "missing-out", "sproxy.yaml"),
+		Journal:   filepath.Join(dir, "missing-out-journal.json"), Offline: true,
+	}, &out); err == nil {
+		t.Fatal("portable-config 缺少 paths-out 应拒绝")
+	}
+}

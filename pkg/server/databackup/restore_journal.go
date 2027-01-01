@@ -66,14 +66,15 @@ type JournalFile struct {
 
 // RestoreReport 是恢复成功报告。
 type RestoreReport struct {
-	JournalPath            string        `json:"journal_path"`
-	ArchivePath            string        `json:"archive_path"`
-	Profile                Profile       `json:"profile"`
-	Roots                  []RestoreRoot `json:"roots"`
-	ConfigOut              string        `json:"config_out,omitempty"`
-	VolumeRecordsRewritten int           `json:"volume_records_rewritten"`
-	PreRestoreBackups      []string      `json:"pre_restore_backups,omitempty"`
-	Warnings               []string      `json:"warnings,omitempty"`
+	JournalPath            string            `json:"journal_path"`
+	ArchivePath            string            `json:"archive_path"`
+	Profile                Profile           `json:"profile"`
+	Roots                  []RestoreRoot     `json:"roots"`
+	ConfigOut              string            `json:"config_out,omitempty"`
+	VolumeRecordsRewritten int               `json:"volume_records_rewritten"`
+	PreRestoreBackups      []string          `json:"pre_restore_backups,omitempty"`
+	PathVariables          map[string]string `json:"path_variables,omitempty"`
+	Warnings               []string          `json:"warnings,omitempty"`
 }
 
 func writeRestoreJournal(path string, j *RestoreJournal) error {

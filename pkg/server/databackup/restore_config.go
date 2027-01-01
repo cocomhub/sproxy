@@ -7,6 +7,7 @@ package databackup
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,43 +19,69 @@ import (
 )
 
 // rewriteRestoreConfig 重写配置中的 root 路径（yaml.Node 保留注释/未知字段），随后执行配置 schema 迁移与校验。
-func rewriteRestoreConfig(raw []byte, plan *RestorePlan, keepUnknown bool) ([]byte, []string, error) {
+func rewriteRestoreConfig(raw []byte, plan *RestorePlan, keepUnknown bool) ([]byte, []string, map[string]string, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, nil, fmt.Errorf("databackup: 归档配置为空")
+		return nil, nil, nil, fmt.Errorf("databackup: 归档配置为空")
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, nil, fmt.Errorf("databackup: 解析归档配置失败: %w", err)
+		return nil, nil, nil, fmt.Errorf("databackup: 解析归档配置失败: %w", err)
 	}
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, nil, fmt.Errorf("databackup: 归档配置根不是映射")
+		return nil, nil, nil, fmt.Errorf("databackup: 归档配置根不是映射")
 	}
 	root := doc.Content[0]
-	if err := materializeOldConfigPaths(root, plan); err != nil {
-		return nil, nil, err
+	mat, err := materializeOldConfigPaths(root, plan)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	warnings := rewriteConfigRootPaths(root, plan)
+	var bindings map[string]string
+	if plan != nil && plan.PortableConfig {
+		pw, pb, perr := portableizeRestoreConfig(root, plan, mat)
+		warnings = append(warnings, pw...)
+		if perr != nil {
+			return nil, warnings, nil, perr
+		}
+		bindings = pb
+	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(&doc); err != nil {
-		return nil, warnings, fmt.Errorf("databackup: 序列化恢复配置失败: %w", err)
+	if encErr := enc.Encode(&doc); encErr != nil {
+		return nil, warnings, bindings, fmt.Errorf("databackup: 序列化恢复配置失败: %w", encErr)
 	}
-	if err := enc.Close(); err != nil {
-		return nil, warnings, err
+	if closeErr := enc.Close(); closeErr != nil {
+		return nil, warnings, bindings, closeErr
 	}
-	migrated, _, err := config.MigrateRawYAML(buf.Bytes(), config.MigrateOptions{KeepUnknown: keepUnknown})
+	migrateOpts := config.MigrateOptions{KeepUnknown: keepUnknown}
+	if plan != nil && plan.PortableConfig {
+		migrateOpts.PathVars = bindings
+	}
+	migrated, _, err := config.MigrateRawYAML(buf.Bytes(), migrateOpts)
 	if err != nil {
-		return nil, warnings, fmt.Errorf("databackup: 恢复配置校验/迁移失败: %w", err)
+		return nil, warnings, bindings, fmt.Errorf("databackup: 恢复配置校验/迁移失败: %w", err)
 	}
-	return migrated, warnings, nil
+	return migrated, warnings, bindings, nil
 }
 
 // materializeOldConfigPaths 在路径变量/base_dir 配置恢复时，先把白名单路径字段还原成旧绝对路径，
 // 再交给既有 root 映射/重定位逻辑改写；同时移除已展开的 base_dir/path_vars，避免新环境缺变量启动失败。
-func materializeOldConfigPaths(root *yaml.Node, plan *RestorePlan) error {
+type oldConfigPathMaterialize struct {
+	originals   []pathNodeOriginal
+	baseDirNode *yaml.Node
+	baseDirRaw  string
+}
+
+type pathNodeOriginal struct {
+	node  *yaml.Node
+	raw   string
+	label string
+}
+
+func materializeOldConfigPaths(root *yaml.Node, plan *RestorePlan) (*oldConfigPathMaterialize, error) {
 	if plan == nil || (plan.Manifest.PathBaseDir == "" && len(plan.Manifest.PathVariables) == 0) {
-		return nil
+		return &oldConfigPathMaterialize{}, nil
 	}
 	oldBase := plan.Manifest.PathBaseDir
 	if oldBase == "" {
@@ -62,16 +89,24 @@ func materializeOldConfigPaths(root *yaml.Node, plan *RestorePlan) error {
 	}
 	r := &oldConfigPathResolver{baseDir: oldBase, vars: plan.Manifest.PathVariables}
 	if err := r.resolveAll(root); err != nil {
-		return err
+		return nil, err
 	}
-	removeYAMLMapKey(root, "base_dir")
-	removeYAMLMapKey(root, "path_vars")
-	return nil
+	mat := &oldConfigPathMaterialize{originals: r.originals}
+	if n, ok := findYamlMapValue(root, "base_dir"); ok && n.Kind == yaml.ScalarNode {
+		mat.baseDirNode = n
+		mat.baseDirRaw = strings.TrimSpace(n.Value)
+	}
+	if !plan.PortableConfig {
+		removeYAMLMapKey(root, "base_dir")
+		removeYAMLMapKey(root, "path_vars")
+	}
+	return mat, nil
 }
 
 type oldConfigPathResolver struct {
-	baseDir string
-	vars    map[string]string
+	baseDir   string
+	vars      map[string]string
+	originals []pathNodeOriginal
 }
 
 func (r *oldConfigPathResolver) resolveNode(label string, n *yaml.Node) error {
@@ -86,6 +121,7 @@ func (r *oldConfigPathResolver) resolveNode(label string, n *yaml.Node) error {
 	if err != nil {
 		return fmt.Errorf("databackup: 解析旧配置路径 %s 失败: %w", label, err)
 	}
+	r.originals = append(r.originals, pathNodeOriginal{node: n, raw: raw, label: label})
 	n.Value = val
 	return nil
 }
@@ -247,6 +283,232 @@ func (r *oldConfigPathResolver) resolveCachePoolStorages(pool *yaml.Node, poolId
 		}
 	}
 	return nil
+}
+
+type portableConfigContext struct {
+	plan       *RestorePlan
+	oldBase    string
+	newBase    string
+	oldBaseRes string
+	bindings   map[string]string
+	warnings   []string
+}
+
+func (c *portableConfigContext) bind(name, val string) bool {
+	if existing, ok := c.bindings[name]; ok {
+		return existing == val
+	}
+	c.bindings[name] = val
+	return true
+}
+
+func portableizeRestoreConfig(root *yaml.Node, plan *RestorePlan, mat *oldConfigPathMaterialize) ([]string, map[string]string, error) {
+	ctx := &portableConfigContext{
+		plan: plan, oldBase: plan.Manifest.PathBaseDir,
+		bindings: map[string]string{}, oldBaseRes: plan.Manifest.WorkDir,
+	}
+	if ctx.oldBase != "" {
+		derived, err := derivePortableNewBase(plan, ctx.oldBase)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx.newBase = derived
+		ctx.oldBaseRes = ctx.oldBase
+		if err := preservePortableBaseDir(root, plan, mat, ctx.newBase, ctx.bind, &ctx.warnings); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, orig := range mat.originals {
+		ctx.portableizeNode(orig)
+	}
+	return ctx.warnings, ctx.bindings, nil
+}
+
+func (c *portableConfigContext) portableizeNode(orig pathNodeOriginal) {
+	if orig.node == nil || strings.TrimSpace(orig.node.Value) == "" {
+		return
+	}
+	if strings.Contains(orig.raw, "${") {
+		portableizeVarNode(orig, c.plan, c.oldBaseRes, c.bind, &c.warnings)
+		return
+	}
+	if !filepath.IsAbs(orig.raw) && c.newBase != "" {
+		portableizeRelativeNode(orig, c.newBase)
+	}
+}
+
+func derivePortableNewBase(plan *RestorePlan, oldBase string) (string, error) {
+	if strings.TrimSpace(plan.TargetBase) != "" {
+		return canonicalRootPath(plan.TargetBase), nil
+	}
+	newStorage := restoreRootTarget(plan, "storage")
+	if newStorage == "" {
+		return "", errors.New("databackup: --portable-config 无法推导新 base_dir（缺少 storage 映射；请使用 --target-base 或提供 storage target-map）")
+	}
+	oldStorage := ""
+	for _, r := range plan.Manifest.Roots {
+		if r.ID == "storage" {
+			oldStorage = canonicalRootPath(r.OriginalPath)
+			break
+		}
+	}
+	if oldStorage == "" {
+		return "", errors.New("databackup: --portable-config 无法推导新 base_dir（manifest 缺少 storage root；请使用 --target-base）")
+	}
+	rel, err := filepath.Rel(canonicalRootPath(oldBase), oldStorage)
+	if err != nil {
+		return "", fmt.Errorf("databackup: --portable-config 推导新 base_dir 失败（请使用 --target-base）: %w", err)
+	}
+	if rel == "." {
+		return canonicalRootPath(newStorage), nil
+	}
+	if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return "", errors.New("databackup: --portable-config 旧 storage_root 不在旧 base_dir 下（请使用 --target-base 明确新 base_dir）")
+	}
+	suffix := string(filepath.Separator) + rel
+	if !strings.HasSuffix(canonicalRootPath(newStorage), suffix) {
+		return "", fmt.Errorf("databackup: --portable-config 无法从 storage 目标推导新 base_dir（目标需以 %s 结尾；或使用 --target-base）", suffix)
+	}
+	return filepath.Clean(strings.TrimSuffix(canonicalRootPath(newStorage), suffix)), nil
+}
+
+func preservePortableBaseDir(root *yaml.Node, plan *RestorePlan, mat *oldConfigPathMaterialize, newBase string, bind func(string, string) bool, warnings *[]string) error {
+	_ = plan
+	if mat.baseDirNode != nil {
+		raw := mat.baseDirRaw
+		if name, suffix, ok := parseSimpleVarExpr(raw); ok && suffix == "" {
+			if !bind(name, newBase) {
+				*warnings = append(*warnings, fmt.Sprintf("base_dir 变量 ${%s} 与其他字段映射冲突，已保留绝对路径 %q", name, newBase))
+				mat.baseDirNode.Value = newBase
+				return nil
+			}
+			mat.baseDirNode.Value = raw
+			return nil
+		}
+		if !bind("BASE_DIR", newBase) {
+			*warnings = append(*warnings, fmt.Sprintf("base_dir 无法保留模板（BASE_DIR 冲突），已写为绝对路径 %q", newBase))
+			mat.baseDirNode.Value = newBase
+			return nil
+		}
+		mat.baseDirNode.Value = "${BASE_DIR}"
+		return nil
+	}
+	if !bind("BASE_DIR", newBase) {
+		*warnings = append(*warnings, fmt.Sprintf("base_dir 无法写入模板（BASE_DIR 冲突），已写为绝对路径 %q", newBase))
+		appendYAMLMapScalar(root, "base_dir", newBase)
+		return nil
+	}
+	appendYAMLMapScalar(root, "base_dir", "${BASE_DIR}")
+	return nil
+}
+
+func appendYAMLMapScalar(root *yaml.Node, key, val string) {
+	root.Content = append(root.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val},
+	)
+}
+
+func portableizeVarNode(orig pathNodeOriginal, plan *RestorePlan, oldBase string, bind func(string, string) bool, warnings *[]string) {
+	fallback := func(reason string) {
+		*warnings = append(*warnings, fmt.Sprintf("portable-config: 路径字段 %s 表达式 %q 无法保留（%s），已改写为绝对路径 %q", orig.label, orig.raw, reason, orig.node.Value))
+	}
+	varName, suffix, ok := parseSimpleVarExpr(orig.raw)
+	if !ok {
+		fallback("仅支持单变量表达式")
+		return
+	}
+	oldVarRaw, ok := plan.Manifest.PathVariables[varName]
+	if !ok {
+		fallback("旧变量值缺失")
+		return
+	}
+	oldVarVal, err := config.ResolvePathExpression(oldVarRaw, "", plan.Manifest.PathVariables)
+	if err != nil {
+		fallback("旧变量展开失败")
+		return
+	}
+	oldAbs, err := config.ResolvePathExpression(orig.raw, oldBase, plan.Manifest.PathVariables)
+	if err != nil {
+		fallback("旧表达式解析失败")
+		return
+	}
+	suffixNative := filepath.FromSlash(suffix)
+	if suffix != "" && !strings.HasPrefix(suffix, "/") && !strings.HasPrefix(suffix, `\`) {
+		fallback("后缀必须以路径分隔符开头")
+		return
+	}
+	if filepath.Clean(oldAbs) != filepath.Clean(oldVarVal+suffixNative) {
+		fallback("旧路径与变量值不匹配")
+		return
+	}
+	final := strings.TrimSpace(orig.node.Value)
+	if !filepath.IsAbs(final) {
+		fallback("映射结果不是绝对路径")
+		return
+	}
+	newVar := final
+	if suffixNative != "" {
+		if !strings.HasSuffix(final, suffixNative) {
+			fallback("新目标不再保留原后缀")
+			return
+		}
+		newVar = strings.TrimSuffix(final, suffixNative)
+		if newVar == "" {
+			fallback("变量值推导为空")
+			return
+		}
+	}
+	if !bind(varName, newVar) {
+		fallback("同一变量映射到不同目标")
+		return
+	}
+	orig.node.Value = orig.raw
+}
+
+func portableizeRelativeNode(orig pathNodeOriginal, newBase string) {
+	final := strings.TrimSpace(orig.node.Value)
+	if !filepath.IsAbs(final) {
+		return
+	}
+	rel, err := filepath.Rel(newBase, final)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return
+	}
+	orig.node.Value = filepath.ToSlash(rel)
+}
+
+func parseSimpleVarExpr(raw string) (name, suffix string, ok bool) {
+	if !strings.HasPrefix(raw, "${") {
+		return "", "", false
+	}
+	end := strings.IndexByte(raw[2:], '}')
+	if end < 0 {
+		return "", "", false
+	}
+	name = raw[2 : 2+end]
+	if !validPathVarName(name) {
+		return "", "", false
+	}
+	suffix = raw[2+end+1:]
+	if strings.Contains(suffix, "${") {
+		return "", "", false
+	}
+	return name, suffix, true
+}
+
+func validPathVarName(name string) bool {
+	if name == "" || name[0] < 'A' || name[0] > 'Z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func rewriteConfigRootPaths(root *yaml.Node, plan *RestorePlan) []string {

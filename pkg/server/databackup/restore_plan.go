@@ -43,6 +43,11 @@ type RestoreOptions struct {
 	// TargetOS 是恢复目标平台校验口径（linux|darwin|windows；空=runtime.GOOS）；
 	// 用于跨平台预检（macOS 大小写/Unicode 冲突、路径长度、setuid 告警；Windows 非法名）。
 	TargetOS string `json:"-"`
+	// PortableConfig 保留配置中的 base_dir/相对路径与单变量模板，并生成路径变量绑定；
+	// 需配合 PathsOut 写出新机器路径变量文件。
+	PortableConfig bool `json:"-"`
+	// PathsOut 是 portable-config 生成的机器路径变量文件路径（不得位于恢复目标内）。
+	PathsOut string `json:"-"`
 }
 
 // RestoreRoot 是恢复计划中的一条 root 映射。
@@ -65,16 +70,19 @@ type PathMapping struct {
 
 // RestorePlan 是验证归档后的恢复计划。
 type RestorePlan struct {
-	ArchivePath string               `json:"archive_path"`
-	Profile     Profile              `json:"profile"`
-	Manifest    Manifest             `json:"manifest"`
-	Roots       []RestoreRoot        `json:"roots"`
-	PathMap     []PathMapping        `json:"path_map"`
-	ConfigOut   string               `json:"config_out,omitempty"`
-	JournalPath string               `json:"journal_path"`
-	TargetOS    string               `json:"target_os,omitempty"`
-	Warnings    []string             `json:"warnings,omitempty"`
-	External    []ExternalDependency `json:"external_dependencies,omitempty"`
+	ArchivePath    string               `json:"archive_path"`
+	Profile        Profile              `json:"profile"`
+	Manifest       Manifest             `json:"manifest"`
+	Roots          []RestoreRoot        `json:"roots"`
+	PathMap        []PathMapping        `json:"path_map"`
+	ConfigOut      string               `json:"config_out,omitempty"`
+	JournalPath    string               `json:"journal_path"`
+	TargetOS       string               `json:"target_os,omitempty"`
+	TargetBase     string               `json:"target_base,omitempty"`
+	PortableConfig bool                 `json:"portable_config,omitempty"`
+	PathsOut       string               `json:"paths_out,omitempty"`
+	Warnings       []string             `json:"warnings,omitempty"`
+	External       []ExternalDependency `json:"external_dependencies,omitempty"`
 }
 
 // BuildRestorePlan 依据已校验的 manifest 与 target-map 计算恢复映射并做冲突预检。
@@ -95,10 +103,14 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if err := validateRestoreLayoutVersions(manifest); err != nil {
 		return nil, err
 	}
+	targetBase := strings.TrimSpace(opts.TargetBase)
+	if targetBase != "" {
+		targetBase = canonicalRootPath(targetBase)
+	}
 	plan := &RestorePlan{
 		ArchivePath: archivePath, Profile: manifest.Profile, Manifest: manifest,
 		JournalPath: strings.TrimSpace(opts.JournalPath), External: manifest.ExternalDependencies,
-		TargetOS: targetOS,
+		TargetOS: targetOS, TargetBase: targetBase, PortableConfig: opts.PortableConfig,
 	}
 	physical, err := resolvePhysicalTargets(manifest, opts)
 	if err != nil {
@@ -118,42 +130,69 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if err := finalizeRestorePaths(plan, manifest, opts); err != nil {
 		return nil, err
 	}
+	pathsOut, perr := validatePortableRestoreOptions(manifest, opts)
+	if perr != nil {
+		return nil, perr
+	}
+	plan.PathsOut = pathsOut
 	if err := validateRestorePathSafety(plan); err != nil {
 		return nil, err
 	}
 	return plan, nil
 }
 
+func validatePortableRestoreOptions(manifest Manifest, opts RestoreOptions) (string, error) {
+	if !opts.PortableConfig {
+		if strings.TrimSpace(opts.PathsOut) != "" {
+			return "", errors.New("databackup: --paths-out 需配合 --portable-config 使用")
+		}
+		return "", nil
+	}
+	if manifest.Config == nil || (manifest.PathBaseDir == "" && len(manifest.PathVariables) == 0) {
+		return "", errors.New("databackup: 归档配置未使用 base_dir/path_vars，无法使用 --portable-config")
+	}
+	pathsOut := strings.TrimSpace(opts.PathsOut)
+	if pathsOut == "" {
+		return "", errors.New("databackup: --portable-config 需要 --paths-out <路径变量文件>")
+	}
+	if !filepath.IsAbs(pathsOut) {
+		return "", fmt.Errorf("databackup: --paths-out 必须为绝对路径: %q", pathsOut)
+	}
+	return filepath.Clean(pathsOut), nil
+}
+
 // validateRestorePathSafety 拒绝归档/config 输出/journal 位于任何恢复目标 root 内，
 // 避免 staging 提前创建目标父目录或切换时把归档/journal 一起移走。
 func validateRestorePathSafety(plan *RestorePlan) error {
-	check := func(label, p string) error {
-		if strings.TrimSpace(p) == "" {
-			return nil
+	for _, item := range []struct{ label, path string }{
+		{"归档", plan.ArchivePath},
+		{"配置文件输出", plan.ConfigOut},
+		{"恢复 journal", plan.JournalPath},
+		{"paths-out", plan.PathsOut},
+	} {
+		if err := checkRestorePathOutsideRoots(plan, item.label, item.path); err != nil {
+			return err
 		}
-		cand := canonicalRootPath(p)
-		for _, r := range plan.Roots {
-			if r.Target == "" {
-				continue
-			}
-			if _, ok := pathWithin(cand, r.Target); ok {
-				return fmt.Errorf("databackup: %s %q 位于恢复目标 root %s（%s）内，拒绝", label, p, r.RootID, r.Target)
-			}
-		}
-		return nil
-	}
-	if err := check("归档", plan.ArchivePath); err != nil {
-		return err
-	}
-	if err := check("配置文件输出", plan.ConfigOut); err != nil {
-		return err
-	}
-	if err := check("恢复 journal", plan.JournalPath); err != nil {
-		return err
 	}
 	if plan.ConfigOut != "" && plan.JournalPath != "" &&
 		canonicalRootPath(plan.ConfigOut) == canonicalRootPath(plan.JournalPath) {
 		return errors.New("databackup: 配置文件输出不能与恢复 journal 使用同一路径")
+	}
+	return nil
+}
+
+func checkRestorePathOutsideRoots(plan *RestorePlan, label, p string) error {
+	if strings.TrimSpace(p) == "" {
+		return nil
+	}
+	cand := canonicalRootPath(p)
+	for _, r := range plan.Roots {
+		if r.Target == "" {
+			continue
+		}
+		if _, ok := pathWithin(cand, r.Target); ok {
+			return fmt.Errorf("databackup: %s %q 位于恢复目标 root %s（%s）内，拒绝", label, p, r.RootID, r.Target)
+		}
 	}
 	return nil
 }
