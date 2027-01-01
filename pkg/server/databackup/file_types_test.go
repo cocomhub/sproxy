@@ -10,10 +10,12 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 )
@@ -284,5 +286,49 @@ func TestRestoreLegacyWindowsModesNormalizedOnPOSIX(t *testing.T) {
 	}
 	if di.Mode().Perm() != 0o755 {
 		t.Fatalf("legacy Windows 目录恢复权限=%o want 755", di.Mode().Perm())
+	}
+}
+
+func TestCreate_RejectsWindowsJunction(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows junction 仅在 Windows 可构造")
+	}
+	root := t.TempDir()
+	realDir := filepath.Join(root, "alice", "user", "real")
+	mustMkdir(t, realDir)
+	if err := os.WriteFile(filepath.Join(realDir, "data.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(root, "alice", "user", "junc")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "cmd", "/c", "mklink", "/J", junction, realDir).CombinedOutput()
+	if err != nil {
+		t.Skipf("mklink /J unsupported: %v %s", err, out)
+	}
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf); err == nil ||
+		!strings.Contains(err.Error(), "junction") || !strings.Contains(err.Error(), "不支持归档") {
+		t.Fatalf("Windows junction 应 fail-closed 并提示不支持归档, got %v", err)
+	}
+}
+
+func TestAbsArchivedLinkTarget(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{`C:\Users\x`, `C:/Users/x`, `\\server\share\x`, `\\?\C:\x`, "/abs/path"} {
+		if !isAbsArchivedLinkTarget(target) {
+			t.Fatalf("应识别为绝对链接目标: %q", target)
+		}
+	}
+	for _, target := range []string{"sub/file.txt", "../a", "a/b"} {
+		if isAbsArchivedLinkTarget(target) {
+			t.Fatalf("相对链接目标不应被判绝对: %q", target)
+		}
 	}
 }

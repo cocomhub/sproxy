@@ -316,6 +316,10 @@ func extractHardlink(root *os.Root, rootID, rel, targetRel string) error {
 		return err
 	}
 	if err := root.Link(filepath.FromSlash(targetRel), rel); err != nil {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("databackup: 创建硬链接 %s/%s -> %s/%s 失败（目标文件系统需支持硬链接，如 NTFS/ReFS；FAT/exFAT 不支持）: %w",
+				rootID, filepath.ToSlash(rel), rootID, targetRel, err)
+		}
 		return fmt.Errorf("databackup: 创建硬链接 %s/%s -> %s/%s 失败: %w", rootID, filepath.ToSlash(rel), rootID, targetRel, err)
 	}
 	return nil
