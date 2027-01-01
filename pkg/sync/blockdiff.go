@@ -102,6 +102,15 @@ func readerAtLenSeeker(s io.Seeker) (int64, error) {
 // readerAtLenProbe 无 Len/Seek 时逐步探测（1、2、4... 指数倍）+ 二分定位边界，
 // io.ReaderAt 无标准 Len 接口，探测到 ErrEOF 即边界。
 func readerAtLenProbe(r io.ReaderAt) (int64, error) {
+	// 先探测偏移 0：空输入（0 字节）在偏移 0 即 EOF ⇒ 长度 0。此前直接以 hi=1 起步，
+	// 空输入会因「无任何可读偏移」而返回 lo+1 = **1**（多出一个幽灵字节）。
+	readable0, err := readerAtReadable(r, 0)
+	if err != nil {
+		return 0, err
+	}
+	if !readable0 {
+		return 0, nil
+	}
 	var lo int64
 	hi := int64(1)
 	for {
