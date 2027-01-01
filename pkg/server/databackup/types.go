@@ -98,6 +98,8 @@ type Plan struct {
 	ExternalFiles        []ExternalFileSpec    `json:"external_files,omitempty"`
 	Warnings             []string              `json:"warnings,omitempty"`
 	MetaLayout           *MetaProfileLayout    `json:"meta_layout,omitempty"`
+	PathBaseDir          string                `json:"path_base_dir,omitempty"`
+	PathVariables        map[string]string     `json:"path_variables,omitempty"`
 }
 
 // Manifest 是归档末尾的自证清单。
@@ -116,6 +118,8 @@ type Manifest struct {
 	ExternalFiles        []ExternalFileSpec    `json:"external_files,omitempty"`
 	CachePending         []CachePendingSummary `json:"cache_pending,omitempty"`
 	Warnings             []string              `json:"warnings,omitempty"`
+	PathBaseDir          string                `json:"path_base_dir,omitempty"`
+	PathVariables        map[string]string     `json:"path_variables,omitempty"`
 }
 
 // ConfigRecord 是归档内配置文件记录。

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -86,6 +87,8 @@ func buildManifest(plan *Plan, opts CreateOptions) Manifest {
 		ExternalFiles:        append([]ExternalFileSpec(nil), plan.ExternalFiles...),
 		CachePending:         append([]CachePendingSummary(nil), plan.CachePending...),
 		Warnings:             append([]string(nil), plan.Warnings...),
+		PathBaseDir:          plan.PathBaseDir,
+		PathVariables:        clonePathVariables(plan.PathVariables),
 	}
 }
 
@@ -513,4 +516,13 @@ func validateSymlinkTarget(rel, target string) error {
 		return fmt.Errorf("目标逃逸 root")
 	}
 	return nil
+}
+
+func clonePathVariables(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	maps.Copy(out, in)
+	return out
 }

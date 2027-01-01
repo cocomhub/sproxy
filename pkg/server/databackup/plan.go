@@ -37,6 +37,11 @@ func BuildPlanWithOptions(cfg *config.Config, profile Profile, opts PlanOptions)
 	if err != nil {
 		return nil, err
 	}
+	snap := cfg.PathResolveSnapshot()
+	plan.PathBaseDir = snap.BaseDir
+	if len(snap.Variables) > 0 {
+		plan.PathVariables = clonePathVariables(snap.Variables)
+	}
 	candidates, err := collectPlanRoots(cfg, profile, opts)
 	if err != nil {
 		return nil, err

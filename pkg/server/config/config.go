@@ -951,7 +951,9 @@ type Config struct {
 	BaseDir string `yaml:"base_dir,omitempty" mapstructure:"base_dir"`
 	// PathVars 是路径变量默认值（可被机器本地 paths 文件与 SPROXY_PATH_* 环境变量覆盖）。
 	PathVars map[string]string `yaml:"path_vars,omitempty" mapstructure:"path_vars"`
-	Addr     string            `yaml:"addr" mapstructure:"addr"`
+	// resolvedPathVars 保存最近一次加载解析后的路径变量快照（不序列化；供备份 manifest 恢复配置).
+	resolvedPathVars map[string]string
+	Addr             string `yaml:"addr" mapstructure:"addr"`
 	// ProtocolSaltKey 是协议域分离盐自定义密钥（64 hex；派生替换默认 sproxy 盐
 	// 防协议指纹识别）。⚠️ 必须与握手对端（sclient/stealth 二进制）使用相同 key，
 	// 否则 ECDH 会话密钥派生不一致 → 握手失败。空 = 默认 sproxy 盐（零回归）。
