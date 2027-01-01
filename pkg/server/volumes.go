@@ -732,11 +732,11 @@ func (h *Handlers) externalSinkFor(owner, volName string) files.UploadSink {
 // 未装配卷集合 / 卷不支持该能力 ⇒ 返回 supported=false（调用方按"不支持"处理，**不得**当成无命中 ✗）。
 type contentLocator struct{ h *Handlers }
 
-func (c contentLocator) LocateByChecksum(_ context.Context, volumeName, _ /*owner*/, checksum string) ([]string, bool) {
+func (c contentLocator) LocateByChecksum(_ context.Context, volumeName, owner, checksum string) ([]string, bool) {
 	if c.h == nil || c.h.volSet == nil || volumeName == "" || checksum == "" {
 		return nil, false
 	}
-	fsys, ok := c.h.volSet.VolumeView(volumeName, registry.ViewUser)
+	fsys, ok := c.h.volSet.VolumeViewFor(owner, volumeName, registry.ViewUser)
 	if !ok || fsys == nil {
 		return nil, false
 	}
