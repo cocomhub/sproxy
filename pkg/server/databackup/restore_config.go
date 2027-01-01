@@ -381,7 +381,7 @@ func (c *portableConfigContext) portableizeNode(orig pathNodeOriginal) {
 		return
 	}
 	if strings.Contains(orig.raw, "${") {
-		portableizeVarNode(orig, c.plan, c.oldBaseRes, c.flavor, c.bind, &c.warnings)
+		portableizeVarNode(orig, c.plan, c.oldBaseRes, c.flavor, c.newBase, c.bind, &c.warnings)
 		return
 	}
 	if c.newBase != "" {
@@ -459,9 +459,20 @@ func appendYAMLMapScalar(root *yaml.Node, key, val string) {
 	)
 }
 
-func portableizeVarNode(orig pathNodeOriginal, plan *RestorePlan, oldBase string, flavor oldPathFlavor, bind func(string, string) bool, warnings *[]string) {
+func portableVarFallback(orig pathNodeOriginal, newBase, reason string, warnings *[]string) {
+	if newBase != "" {
+		if rel, ok := portableRelPathInside(orig.node.Value, newBase); ok {
+			orig.node.Value = rel
+			*warnings = append(*warnings, fmt.Sprintf("portable-config: 路径字段 %s 表达式 %q 无法保留（%s），已改写为相对路径 %q", orig.label, orig.raw, reason, rel))
+			return
+		}
+	}
+	*warnings = append(*warnings, fmt.Sprintf("portable-config: 路径字段 %s 表达式 %q 无法保留（%s），已改写为绝对路径 %q", orig.label, orig.raw, reason, orig.node.Value))
+}
+
+func portableizeVarNode(orig pathNodeOriginal, plan *RestorePlan, oldBase string, flavor oldPathFlavor, newBase string, bind func(string, string) bool, warnings *[]string) {
 	fallback := func(reason string) {
-		*warnings = append(*warnings, fmt.Sprintf("portable-config: 路径字段 %s 表达式 %q 无法保留（%s），已改写为绝对路径 %q", orig.label, orig.raw, reason, orig.node.Value))
+		portableVarFallback(orig, newBase, reason, warnings)
 	}
 	varName, suffix, ok := parseSimpleVarExpr(orig.raw)
 	if !ok {
@@ -520,6 +531,17 @@ func portableizeVarNode(orig pathNodeOriginal, plan *RestorePlan, oldBase string
 		return
 	}
 	orig.node.Value = orig.raw
+}
+
+func portableRelPathInside(final, newBase string) (string, bool) {
+	if !filepath.IsAbs(final) || strings.TrimSpace(newBase) == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(newBase, final)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
 }
 
 func portableizeRelativeNode(orig pathNodeOriginal, newBase string) {
