@@ -281,8 +281,10 @@ func TestWriteMeta_PrepareMetaDirFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("meta 父目录不可建时必须报错")
 	}
-	if _, serr := f.p.ReadMetaRaw(context.Background(), f.root, meta.MetaPath("user/blocked/x.txt")); !os.IsNotExist(serr) {
-		t.Fatalf("失败后不得留下 sidecar，stat=%v", serr)
+	// 注意：父路径是普通文件时，Linux 打开子路径返回 ENOTDIR（Windows 返回 ENOENT），
+	// 两者都**不是** os.IsNotExist 能覆盖的 ⇒ 判据用「读不到且非空」而非 IsNotExist。
+	if raw, serr := f.p.ReadMetaRaw(context.Background(), f.root, meta.MetaPath("user/blocked/x.txt")); serr == nil {
+		t.Fatalf("失败后不得留下 sidecar，却读到 %q", raw)
 	}
 }
 
