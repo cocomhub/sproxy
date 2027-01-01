@@ -42,7 +42,8 @@ func (s *Service) VolumeTraceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mode := inspectModeFrom(r)
 	depth := inspectDepthFrom(r)
-	ck := traceCacheKey(r.PathValue("name"), pathArg, mode, depth)
+	owner := storage.NormalizeOwner(s.requestOwner(r))
+	ck := traceCacheKey(owner, r.PathValue("name"), pathArg, mode, depth)
 	if tr, ok := s.cachedTrace(ck); ok {
 		httpjson.Send(w, http.StatusOK, struct {
 			Trace *syncpkg.PathTrace `json:"trace"`
@@ -214,8 +215,8 @@ type traceCacheEntry struct {
 	at    time.Time
 }
 
-func traceCacheKey(volName, pathArg string, mode syncpkg.InspectMode, depth int) string {
-	return volName + "\x00" + pathArg + "\x00" + strconv.Itoa(int(mode)) + "\x00" + strconv.Itoa(depth)
+func traceCacheKey(owner, volName, pathArg string, mode syncpkg.InspectMode, depth int) string {
+	return owner + "\x00" + volName + "\x00" + pathArg + "\x00" + strconv.Itoa(int(mode)) + "\x00" + strconv.Itoa(depth)
 }
 
 func (s *Service) cachedTrace(key string) (*syncpkg.PathTrace, bool) {
