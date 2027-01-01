@@ -14,6 +14,19 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
+// metaAuditRunner 返回一次元数据审计的执行闭包：审计完成后把「分块缺失」登记为事项
+// （needs_human）——否则清单只存在于本次响应里，运维在 `/api/issues` 看不到「哪些文件
+// 需要重传」（2026-12-04 真机：28 个文件）。抽成方法以免 `Handler` 的认知复杂度超限。
+func (s *Service) metaAuditRunner(name string, a syncpkg.MetaAuditor) func(context.Context) (syncpkg.MetaAuditReport, error) {
+	return func(ctx context.Context) (syncpkg.MetaAuditReport, error) {
+		rep, aerr := a.AuditMeta(ctx)
+		if aerr == nil {
+			s.reportMissingChunkIssues(name, rep)
+		}
+		return rep, aerr
+	}
+}
+
 // metaAuditHandler 是 GET /api/volumes/{name}/meta-audit 的实体。
 //
 // 只读审计元数据层（file/dir meta 可解密性、墓碑数、存活 meta 引用的分块是否齐全），
@@ -39,20 +52,15 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 	job := s.metaAuditJobFor(name)
 	refresh := r.URL.Query().Get("refresh") == "1"
 	st := job.Snapshot()
-	if refresh || (!st.Running && st.StartedAt.IsZero()) {
-		// 审计完成即把「分块缺失」登记为事项（needs_human）——否则清单只存在于本次响应里，
-		// 运维在 `/api/issues` 看不到「哪些文件需要重传」（2026-12-04 真机：28 个文件）。
-		run := func(ctx context.Context) (syncpkg.MetaAuditReport, error) {
-			rep, aerr := a.AuditMeta(ctx)
-			if aerr == nil {
-				s.reportMissingChunkIssues(name, rep)
-			}
-			return rep, aerr
-		}
-		job.Start("元数据审计", run, s.d.Logger)
+	started := refresh || (!st.Running && st.StartedAt.IsZero())
+	if started {
+		job.Start("元数据审计", s.metaAuditRunner(name, a), s.d.Logger)
 		st = job.Snapshot()
 	}
-	if st.Running {
+	// 判据是「本次请求受理了启动」而不是「此刻还在跑」：审计快到在 `Start` 返回前就收尾时
+	// `st.Running` 已为 false —— 若只看 Running，`?refresh=1` 会偶发回 200（或失败 503），
+	// 与契约（首次/`refresh=1` ⇒ 202 running）不符（CI Test Heavy Server(race) 曾命中）。
+	if started || st.Running {
 		httpjson.Send(w, http.StatusAccepted, map[string]any{"success": true, "state": "running",
 			"started_at": st.StartedAt.UTC().Format(time.RFC3339)})
 		return

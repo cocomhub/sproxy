@@ -46,13 +46,16 @@ func (s *Service) OrphansHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	refresh := r.URL.Query().Get("refresh") == "1"
 	st := job.Snapshot()
-	if refresh || (!st.Running && st.StartedAt.IsZero()) {
+	started := refresh || (!st.Running && st.StartedAt.IsZero())
+	if started {
 		job.Start("孤儿审计", func(ctx context.Context) (syncpkg.OrphanReport, error) {
 			return a.OrphanChunks(ctx)
 		}, s.d.Logger)
 		st = job.Snapshot()
 	}
-	if st.Running {
+	// 同 Handler：判据是「本次受理了启动」而非「此刻还在跑」（快完成的审计会抢在
+	// Snapshot 前收尾 ⇒ 只看 Running 会偶发回 200，与「首次/refresh=1 ⇒ 202」契约不符）。
+	if started || st.Running {
 		httpjson.Send(w, http.StatusAccepted, map[string]any{"success": true, "state": "running",
 			"started_at": st.StartedAt.UTC().Format(time.RFC3339)})
 		return
