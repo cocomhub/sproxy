@@ -20,6 +20,10 @@ import (
 type RestoreOptions struct {
 	// TargetMap 是物理 root ID → 新绝对路径映射（如 storage=/new/data；必填）。
 	TargetMap map[string]string
+	// TargetBase 是可选统一目标基目录：为未在 TargetMap 显式映射的物理 root 自动推导目标路径
+	// （storage→<base>/data、volume:<name>→<base>/volumes/<name>、cache:*→<base>/cache/<safeID> 等）。
+	// 与 TargetMap 同时提供时显式 TargetMap 优先。
+	TargetBase string
 	// JournalPath 是恢复 journal 路径；空则默认放在目标/配置父目录的 .sproxy-restore-journal.json。
 	JournalPath string
 	// ConfigOut 是配置输出路径（归档含配置时必填）。
@@ -376,13 +380,20 @@ func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]
 	if err := validateTargetMapKeys(manifest, opts.TargetMap); err != nil {
 		return nil, err
 	}
+	targetBase := strings.TrimSpace(opts.TargetBase)
+	if targetBase != "" {
+		if !filepath.IsAbs(targetBase) {
+			return nil, fmt.Errorf("databackup: --target-base 必须为绝对路径: %q", targetBase)
+		}
+		targetBase = canonicalRootPath(targetBase)
+	}
 	targets := map[string]string{}
 	var seen []string
 	for _, r := range manifest.Roots {
 		if r.CoveredBy != "" || !r.Exists {
 			continue
 		}
-		target, err := resolveOnePhysicalTarget(r, opts, targets, seen)
+		target, err := resolveOnePhysicalTarget(r, opts, targetBase, targets, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -391,10 +402,13 @@ func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]
 	return targets, nil
 }
 
-func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targets map[string]string, seen []string) (string, error) {
+func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targetBase string, targets map[string]string, seen []string) (string, error) {
 	raw := strings.TrimSpace(opts.TargetMap[r.ID])
+	if raw == "" && targetBase != "" {
+		raw = autoTargetPathForRoot(targetBase, r.ID)
+	}
 	if raw == "" {
-		return "", fmt.Errorf("databackup: 缺少物理 root %q 的目标路径（--target-map %s=<path>）", r.ID, r.ID)
+		return "", fmt.Errorf("databackup: 缺少物理 root %q 的目标路径（--target-map %s=<path> 或 --target-base <dir>）", r.ID, r.ID)
 	}
 	if !filepath.IsAbs(raw) {
 		return "", fmt.Errorf("databackup: root %q 的目标路径必须为绝对路径: %q", r.ID, raw)
@@ -409,6 +423,50 @@ func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targets map[strin
 		}
 	}
 	return target, nil
+}
+
+func autoTargetPathForRoot(base, rootID string) string {
+	switch {
+	case rootID == "storage":
+		return filepath.Join(base, "data")
+	case strings.HasPrefix(rootID, "volume:"):
+		name := strings.TrimPrefix(rootID, "volume:")
+		return filepath.Join(base, "volumes", safeTargetComponent(name))
+	case strings.HasPrefix(rootID, "cache:"):
+		rest := strings.ReplaceAll(strings.TrimPrefix(rootID, "cache:"), ":", "-")
+		return filepath.Join(base, "cache", safeTargetComponent(rest))
+	case rootID == "state_store":
+		return filepath.Join(base, "state")
+	case rootID == "external_files":
+		return filepath.Join(base, "external")
+	case rootID == "external_state_snapshot":
+		return filepath.Join(base, "external-state")
+	default:
+		return filepath.Join(base, "roots", safeRootID(rootID))
+	}
+}
+
+func safeTargetComponent(s string) string {
+	if s == "" || s == "." || s == ".." {
+		if s == "" {
+			return "root"
+		}
+		return "root"
+	}
+	clean := true
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+			continue
+		}
+		clean = false
+		b.WriteByte('_')
+	}
+	if clean && b.Len() > 0 {
+		return b.String()
+	}
+	return safeRootID(s)
 }
 
 func validateRestoreTarget(rootID, target string, force bool) error {

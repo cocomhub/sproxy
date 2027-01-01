@@ -2305,3 +2305,109 @@ func TestRewriteYAMLExternalValues_NestedMapAndSequence(t *testing.T) {
 		t.Fatalf("仍残留旧路径: %s", got)
 	}
 }
+
+func TestApplyRestore_TargetBaseAutoMapsRoots(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	oldStorage := filepath.Join(base, "old-storage")
+	oldVol := filepath.Join(base, "old-vol")
+	oldCache := filepath.Join(base, "old-cache")
+	mustMkdir(t, filepath.Join(oldStorage, "alice", "user"))
+	mustWrite(t, filepath.Join(oldStorage, "alice", "user", "s.txt"), []byte("storage-data"))
+	mustMkdir(t, oldVol)
+	mustWrite(t, filepath.Join(oldVol, "v.txt"), []byte("vol-data"))
+	mustMkdir(t, oldCache)
+	mustWrite(t, filepath.Join(oldCache, "c.bin"), []byte("cache-data"))
+	cfg := &config.Config{
+		StorageRoot: oldStorage, ConfigVersion: 1,
+		Volumes:    []config.VolumeConfig{{Name: "v1", Type: "local", Root: oldVol}},
+		CachePools: []config.CachePoolConfig{{Name: "pool", Storages: []config.CacheStorageConfig{{Path: oldCache}}}},
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData := strings.Join([]string{
+		"config_version: 1",
+		"storage_root: " + oldStorage,
+		"volumes:",
+		"  - name: v1",
+		"    type: local",
+		"    root: " + oldVol,
+		"cache_pools:",
+		"  - name: pool",
+		"    storages:",
+		"      - path: " + oldCache,
+		"",
+	}, "\n")
+	archive := filepath.Join(base, "target-base.tar.gz")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, createErr := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", ConfigVersion: 1, ConfigPath: "sproxy.yaml", ConfigData: []byte(cfgData),
+		CreatedAt: time.Unix(1700000000, 0),
+	}, f); createErr != nil {
+		_ = f.Close()
+		t.Fatal(createErr)
+	}
+	if closeErr := f.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	newBase := filepath.Join(base, "new-base")
+	cfgOut := filepath.Join(base, "new-sproxy.yaml")
+	if _, applyErr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetBase:  newBase,
+		ConfigOut:   cfgOut,
+		JournalPath: filepath.Join(base, "journal.json"),
+	}); applyErr != nil {
+		t.Fatalf("ApplyRestore target-base: %v", applyErr)
+	}
+	if data, readErr := os.ReadFile(filepath.Join(newBase, "data", "alice", "user", "s.txt")); readErr != nil || string(data) != "storage-data" {
+		t.Fatalf("storage auto target 不符: %v %q", readErr, data)
+	}
+	if data, readErr := os.ReadFile(filepath.Join(newBase, "volumes", "v1", "v.txt")); readErr != nil || string(data) != "vol-data" {
+		t.Fatalf("volume auto target 不符: %v %q", readErr, data)
+	}
+	if data, readErr := os.ReadFile(filepath.Join(newBase, "cache", "pool-0", "c.bin")); readErr != nil || string(data) != "cache-data" {
+		t.Fatalf("cache auto target 不符: %v %q", readErr, data)
+	}
+	raw, err := os.ReadFile(cfgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := string(raw)
+	for _, want := range []string{
+		filepath.Join(newBase, "data"),
+		filepath.Join(newBase, "volumes", "v1"),
+		filepath.Join(newBase, "cache", "pool-0"),
+	} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("恢复配置缺少自动目标 %q:\n%s", want, txt)
+		}
+	}
+	// 显式 TargetMap 优先于 TargetBase
+	overrideBase := filepath.Join(base, "override")
+	customStorage := filepath.Join(base, "custom-storage")
+	_, overrideErr := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetBase:  overrideBase,
+		TargetMap:   map[string]string{"storage": customStorage},
+		ConfigOut:   filepath.Join(base, "override.yaml"),
+		JournalPath: filepath.Join(base, "journal2.json"),
+	})
+	if overrideErr != nil {
+		t.Fatalf("ApplyRestore override: %v", overrideErr)
+	}
+	if _, err := os.Stat(filepath.Join(customStorage, "alice", "user", "s.txt")); err != nil {
+		t.Fatalf("显式 TargetMap 未覆盖 storage: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(overrideBase, "volumes", "v1", "v.txt")); err != nil {
+		t.Fatalf("未显式映射的 volume 应落 TargetBase: %v", err)
+	}
+	// TargetBase 必须是绝对路径
+	manifest := Manifest{Format: Format, Profile: ProfileFull, Roots: []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: oldStorage, Exists: true}}}
+	if _, err := resolvePhysicalTargets(manifest, RestoreOptions{TargetBase: "relative/base"}); err == nil {
+		t.Fatal("相对 TargetBase 应拒绝")
+	}
+}
