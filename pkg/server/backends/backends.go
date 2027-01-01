@@ -244,10 +244,17 @@ func (s *Service) backendPresignCompleteCore(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if matched {
+		// 文件服务未装配（依赖缺失）：登记必须经域服务写台账/配额/检查点，无它可以说「没登记」；
+		// fail-closed 503，**不得对 nil *files.Service 调方法**（nil 指针解引用 panic）。
+		fsvc := s.fileService()
+		if fsvc == nil {
+			http.Error(w, "文件服务未装配", http.StatusServiceUnavailable)
+			return
+		}
 		// path 形态 = `<owner>/user/<rel>`（PresignOwnerKey 保证桶为 user）⇒ RemotePath 取
 		// **user 桶相对路径**（与 HTTP 上传/远程写面同一约定：Tenant.UserRel 会补 user/ 前缀）。
 		rel := presignRemoteRel(owner, path)
-		if _, rerr := s.fileService().RegisterDirectUpload(r.Context(), files.DirectUploadInput{
+		if _, rerr := fsvc.RegisterDirectUpload(r.Context(), files.DirectUploadInput{
 			Owner: owner, RemotePath: rel, Volume: vol.Name, Size: size, SHA256: sha,
 			MTime: files.ParseUploadMTime(r.Header.Get(httpx.HeaderFileMTime)), MetaExtra: metaExtra,
 		}); rerr != nil {
