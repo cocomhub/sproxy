@@ -126,6 +126,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	plan.Warnings = append(plan.Warnings, existingPreRestoreWarnings(plan)...)
 	plan.Warnings = append(plan.Warnings, darwinSpecialModeWarnings(manifest, targetOS)...)
 	plan.Warnings = append(plan.Warnings, windowsFileTypeWarnings(manifest, targetOS)...)
+	plan.Warnings = append(plan.Warnings, windowsSourceModeWarnings(manifest, targetOS)...)
 	if manifest.Profile == ProfileConfig {
 		plan.Warnings = append(plan.Warnings, "config profile 仅恢复配置，不包含数据 root；storage_root/卷/cache/state_store 等绝对路径不会自动改写，请在启动前按新环境调整")
 	}
@@ -312,7 +313,7 @@ func windowsFileTypeWarnings(manifest Manifest, goos string) []string {
 	if goos != "windows" {
 		return nil
 	}
-	var symlinks, hardlinks, special int
+	var symlinks, hardlinks, special, executables int
 	for _, e := range manifest.Entries {
 		switch e.Type {
 		case EntryTypeSymlink:
@@ -322,6 +323,9 @@ func windowsFileTypeWarnings(manifest Manifest, goos string) []string {
 		}
 		if e.Mode&0o7000 != 0 {
 			special++
+		}
+		if e.Type != EntryTypeDir && e.Type != EntryTypeSymlink && e.Mode&0o111 != 0 {
+			executables++
 		}
 	}
 	var warnings []string
@@ -334,7 +338,27 @@ func windowsFileTypeWarnings(manifest Manifest, goos string) []string {
 	if special > 0 {
 		warnings = append(warnings, fmt.Sprintf("Windows 恢复：%d 个条目含 setuid/setgid/sticky 特殊权限位，Windows 不会保留该权限语义", special))
 	}
+	if executables > 0 {
+		warnings = append(warnings, fmt.Sprintf("Windows 恢复：%d 个条目含可执行位，Windows 不保留可执行权限语义", executables))
+	}
 	return warnings
+}
+
+// windowsSourceModeWarnings 提示旧 Windows 归档在 POSIX 目标恢复时会按跨平台安全默认归一化权限位。
+func windowsSourceModeWarnings(manifest Manifest, targetOS string) []string {
+	if targetOS == "windows" || detectManifestOldPathFlavor(manifest) != oldPathWindows {
+		return nil
+	}
+	var count int
+	for _, e := range manifest.Entries {
+		if normalizeLegacyWindowsModeForEntry(e.Mode, e.Type) != e.Mode {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("源平台为 Windows 的旧归档：%d 个条目权限位将按跨平台安全默认归一化（文件 0644/0444、目录 0755/0555）", count)}
 }
 
 func validateWindowsPathSegment(seg string) error {

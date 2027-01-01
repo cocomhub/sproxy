@@ -241,9 +241,13 @@ func restoreStagingDirMetadata(journal *RestoreJournal, manifest *Manifest) erro
 	for _, t := range journal.Targets {
 		stagingByRoot[t.RootID] = t.Staging
 	}
+	normalizeLegacyModes := detectManifestOldPathFlavor(*manifest) == oldPathWindows && runtime.GOOS != "windows"
 	dirsByRoot := map[string][]Entry{}
 	for _, e := range manifest.Entries {
 		if e.Type == EntryTypeDir {
+			if normalizeLegacyModes {
+				e.Mode = normalizeLegacyWindowsModeForEntry(e.Mode, EntryTypeDir)
+			}
 			dirsByRoot[e.Root] = append(dirsByRoot[e.Root], e)
 		}
 	}
