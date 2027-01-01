@@ -8,6 +8,7 @@
 package sproxycfg
 
 import (
+	"path/filepath"
 	"reflect"
 
 	"github.com/cocomhub/sproxy/internal/size"
@@ -21,14 +22,29 @@ import (
 
 // ViperProvider 包装 *viper.Viper，实现 provider.Provider 和 provider.Refresher。
 type ViperProvider struct {
-	v *viper.Viper
+	v         *viper.Viper
+	configDir string
 }
 
 // New 创建并初始化 ViperProvider。
 // cfgFile 是 YAML 配置文件路径；如果文件不存在则不报错。
 func New(cfgFile string) *ViperProvider {
-	return &ViperProvider{v: viperload.New(cfgFile, "SPROXY",
-		viperload.WithViperOptions(viper.WithDecodeHook(composedDecodeHook())))}
+	configDir := ""
+	if cfgFile != "" {
+		configDir = filepath.Dir(cfgFile)
+	}
+	return &ViperProvider{
+		v:         viperload.New(cfgFile, "SPROXY", viperload.WithViperOptions(viper.WithDecodeHook(composedDecodeHook()))),
+		configDir: configDir,
+	}
+}
+
+// ConfigDir 返回配置文件所在目录（供路径变量自动发现与 base_dir 解析）。
+func (p *ViperProvider) ConfigDir() string {
+	if p == nil {
+		return ""
+	}
+	return p.configDir
 }
 
 // Unmarshal 解码 Viper 中的配置到目标结构体，**再应用环境变量覆盖**。

@@ -23,6 +23,57 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 实现见 `cmd/sproxy/internal/sproxycfg/env_override.go` 的包注释（含 viper `AutomaticEnv`
 为何只对「已知键」生效的实测分析）。
 
+## 路径变量与 `base_dir`（跨平台路径配置）
+
+服务端配置支持把**逻辑配置**与**机器物理路径**分离，避免 Linux / macOS / Windows 迁移时满篇绝对路径：
+
+```yaml
+base_dir: ${BASE_DIR}
+storage_root: data
+volumes:
+  - name: main
+    root: data
+  - name: keys
+    type: secrets
+    extra:
+      root: keys
+cache_pools:
+  - name: main
+    storages:
+      - path: ${CACHE_ROOT}
+tls:
+  cert_file: ${CERTS_ROOT}/cert.pem
+  key_file: ${CERTS_ROOT}/key.pem
+```
+
+- `base_dir`：路径锚点（绝对路径，或相对配置文件目录解析）；**不调用 `chdir`**，启动时一次性把白名单路径字段解析为绝对规范路径。未配置 `base_dir` 时保持旧相对路径语义（相对进程工作目录）。
+- 变量语法：仅支持 `${NAME}`（`NAME` 须匹配 `[A-Z][A-Z0-9_]*`）与字面量转义 `$$`；不支持 shell/命令替换。
+- 变量只展开**已知路径字段**：`storage_root`、`logging.file`、TLS 证书/私钥/CA、凭据 master key / Vault token/CA、Hub / federation 持久化文件与 peer CA、`state_store.dir`、`audit.archive_dir`、`archive.key_file`、`pikpak.*` 目录/路径、`repair_auto_backup_dir`、`resolve_ffprobe_path`、卷 `root` 与 `extra` 中 `root`/`local_root`/`index_snapshot_path`/`meta_cache_dir`/`encrypt_key_file`/`binary_path`、`cache_pools[].storages[].path`。**非路径字段（密钥、token、`secret_url`、未知 extra 等）不展开**。
+- 变量来源与优先级（低 → 高）：
+  1. 配置文件 `path_vars`（键大小写归一为大写）；
+  2. 机器本地路径变量文件：
+     - 显式 `SPROXY_PATHS_FILE=/path/to/file`（缺失/读失败即报错）；
+     - 否则自动查找配置目录下的 `sproxy.paths.yaml` / `sproxy.paths.yml` / `sproxy.paths.env`（同时存在多个会报错）；
+  3. 环境变量 `SPROXY_PATH_<NAME>=...`；
+  4. 以内置/配置 `base_dir` 作为相对路径解析锚点（`SPROXY_PATH_BASE_DIR` 可作为 `base_dir`/`BASE_DIR` 来源）。
+- `sproxy.paths.yaml` 格式：
+
+  ```yaml
+  variables:
+    BASE_DIR: /Users/me/sproxy
+    CACHE_ROOT: /Volumes/ExternalSSD/sproxy-cache
+  ```
+
+- `sproxy.paths.env` 格式（UTF-8、无 BOM；支持 `#` 整行注释、`export ` 前缀、单/双引号去除；不做 shell 展开）：
+
+  ```dotenv
+  BASE_DIR=/Users/me/sproxy
+  CACHE_ROOT=/Volumes/ExternalSSD/sproxy-cache
+  ```
+
+- 未定义变量、非法变量名、循环引用、未闭合占位符均 fail-closed；变量值可嵌套引用变量（最大深度 16）。
+- 推荐跨平台做法：主配置只写 `base_dir` + 相对路径 + 外部挂载点变量；各机器仅维护自己的 `sproxy.paths.yaml` / `sproxy.paths.env` 或环境变量；外部挂载盘使用真实绝对路径，**不建议用 symlink 挂载缓存池/外部卷**。
+
 ## 服务端配置（`sproxy.yaml`）
 
 完整字段一览：
@@ -31,6 +82,8 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 |---|---|---|---|
 | `addr` | string | `:18083` | HTTP 监听地址（`host:port` 或 `:port`） |
 | `config_version` | int | `1` | 配置 schema 版本（缺省/历史无此键 = 1）；高于当前二进制支持版本时拒绝启动；升级用 `sproxy config migrate` |
+| `base_dir` | string | (空) | 可选路径锚点；设置后配置白名单路径字段的相对路径按它解析为绝对路径（不 chdir）；未设置保持旧 cwd 语义；可用 `SPROXY_PATH_BASE_DIR` / `${BASE_DIR}` |
+| `path_vars` | map[string]string | (空) | 路径变量默认值（键归一为大写）；可被机器本地 paths 文件与 `SPROXY_PATH_<NAME>` 环境变量覆盖 |
 | `storage_root` | string | `./storage` | 多租户存储根目录，自动创建。同一 `storage_root` 同一时刻仅允许一个服务实例：启动时持有 `<storage_root>/.__locks/server.lock` 排他进程锁（`.__` 内部目录不参与租户扫描；优雅重启经 fd 继承锁） |
 | `owner_quotas` | map[string]ByteSize | (空) | 按 owner 配额上限：显式 owner > `"*"` 默认 > 0（不限制）。值支持人类可读大小（`"5GiB"`/`"2GB"`）或纯数字字节 |
 | `meta_audit_interval` | duration | `0`（关闭） | **周期元数据审计**间隔：>0 时调度器按周期对每个支持 `MetaAuditor` 的卷跑 `meta-audit`，把 `missing_chunks`（数据分块在远端丢失）/`unreadable` 结论登记为事项（`blob_chunk_missing`，`needs_human`）。**默认关闭**：全卷审计要遍历所有容器 meta，外部网盘上有分钟级成本。典型值 `24h` |
