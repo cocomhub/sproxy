@@ -19,6 +19,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -119,6 +121,9 @@ func writeArchiveGz(outRoot *storage.Root, outRel string, add func(tw *tar.Write
 // 语义：最终名只由 commitArchiveOutput 的 Link 在成功后产生。
 const archivePartialSuffix = ".part"
 
+// archiveStalePartAge 是遗留工作文件清理阈值（SIGKILL 后无主 .part.* 的回收窗口）。
+const archiveStalePartAge = 24 * time.Hour
+
 // archivePartSeq 与时间戳一起构成每请求唯一工作文件名（跨并发/跨进程隔离）。
 var archivePartSeq atomic.Uint64
 
@@ -139,6 +144,7 @@ func openArchiveOutput(root *storage.Root, rel string) (io.WriteCloser, string, 
 	if _, serr := root.Stat(rel); serr == nil {
 		return nil, "", false, nil
 	}
+	sweepStaleArchiveParts(root, rel)
 	partRel := newArchivePartRel(rel)
 	// 归档输出是**用户内容**写面：加密卷须透明加密落盘（raw OpenFile 写明文，
 	// 归档产物读回时按密文形态不完整；评审「用户可见入口」收敛面）。
@@ -147,6 +153,31 @@ func openArchiveOutput(root *storage.Root, rel string) (io.WriteCloser, string, 
 		return nil, "", false, fmt.Errorf("create archive partial: %w", err)
 	}
 	return f, partRel, true, nil
+}
+
+// sweepStaleArchiveParts 清理同目标遗留的工作文件（`<rel>.part.*` 与历史固定 `.part`），
+// 仅删除 mtime 超过 archiveStalePartAge 的条目——保留新鲜文件，避免误删并发归档写者。
+func sweepStaleArchiveParts(root *storage.Root, rel string) {
+	dir := path.Dir(rel)
+	base := path.Base(rel) + archivePartialSuffix
+	entries, err := root.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-archiveStalePartAge)
+	for _, e := range entries {
+		name := e.Name()
+		if name != base && !strings.HasPrefix(name, base+".") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if rerr := root.Remove(path.Join(dir, name)); rerr != nil {
+			slog.Warn("清理陈旧归档工作文件失败", "path", path.Join(dir, name), "error", rerr)
+		}
+	}
 }
 
 // commitArchiveOutput 把校验通过的工作文件**无覆盖原子提交**为最终名（硬链接，目标已存在
