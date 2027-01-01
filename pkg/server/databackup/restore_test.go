@@ -2407,7 +2407,7 @@ func TestApplyRestore_TargetBaseAutoMapsRoots(t *testing.T) {
 	}
 	// TargetBase 必须是绝对路径
 	manifest := Manifest{Format: Format, Profile: ProfileFull, Roots: []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: oldStorage, Exists: true}}}
-	if _, err := resolvePhysicalTargets(manifest, RestoreOptions{TargetBase: "relative/base"}); err == nil {
+	if _, err := resolvePhysicalTargets(manifest, RestoreOptions{TargetBase: "relative/base"}, runtime.GOOS); err == nil {
 		t.Fatal("相对 TargetBase 应拒绝")
 	}
 }

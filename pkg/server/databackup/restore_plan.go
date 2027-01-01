@@ -112,7 +112,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 		JournalPath: strings.TrimSpace(opts.JournalPath), External: manifest.ExternalDependencies,
 		TargetOS: targetOS, TargetBase: targetBase, PortableConfig: opts.PortableConfig,
 	}
-	physical, err := resolvePhysicalTargets(manifest, opts)
+	physical, err := resolvePhysicalTargets(manifest, opts, targetOS)
 	if err != nil {
 		return nil, err
 	}
@@ -496,10 +496,11 @@ func validateTargetMapKeys(manifest Manifest, targetMap map[string]string) error
 	return nil
 }
 
-func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]string, error) {
+func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions, targetOS string) (map[string]string, error) {
 	if err := validateTargetMapKeys(manifest, opts.TargetMap); err != nil {
 		return nil, err
 	}
+	requiredBytes := manifestRootSizes(manifest)
 	targetBase := strings.TrimSpace(opts.TargetBase)
 	if targetBase != "" {
 		if !filepath.IsAbs(targetBase) {
@@ -513,7 +514,7 @@ func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]
 		if r.CoveredBy != "" || !r.Exists {
 			continue
 		}
-		target, err := resolveOnePhysicalTarget(r, opts, targetBase, targets, seen)
+		target, err := resolveOnePhysicalTarget(r, opts, targetBase, targetOS, requiredBytes[r.ID], targets, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -522,7 +523,7 @@ func resolvePhysicalTargets(manifest Manifest, opts RestoreOptions) (map[string]
 	return targets, nil
 }
 
-func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targetBase string, targets map[string]string, seen []string) (string, error) {
+func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targetBase, targetOS string, requiredBytes uint64, targets map[string]string, seen []string) (string, error) {
 	raw := strings.TrimSpace(opts.TargetMap[r.ID])
 	if raw == "" && targetBase != "" {
 		raw = autoTargetPathForRoot(targetBase, r.ID)
@@ -537,12 +538,117 @@ func resolveOnePhysicalTarget(r RootSpec, opts RestoreOptions, targetBase string
 	if err := validateRestoreTarget(r.ID, target, opts.Force); err != nil {
 		return "", err
 	}
+	if err := validateRestoreTargetPreflight(r.ID, target, targetOS, requiredBytes); err != nil {
+		return "", err
+	}
 	for _, prior := range seen {
 		if pathOverlaps(target, targets[prior]) {
 			return "", fmt.Errorf("databackup: 目标路径冲突/重叠: %s=%s 与 %s=%s", r.ID, target, prior, targets[prior])
 		}
 	}
 	return target, nil
+}
+
+func manifestRootSizes(manifest Manifest) map[string]uint64 {
+	sizes := map[string]uint64{}
+	for _, e := range manifest.Entries {
+		if e.Size <= 0 {
+			continue
+		}
+		cur := sizes[e.Root]
+		add := uint64(e.Size)
+		if ^uint64(0)-cur < add {
+			sizes[e.Root] = ^uint64(0)
+			continue
+		}
+		sizes[e.Root] = cur + add
+	}
+	return sizes
+}
+
+func validateRestoreTargetPreflight(rootID, target, targetOS string, requiredBytes uint64) error {
+	if targetOS == "darwin" {
+		if err := validateDarwinVolumesMount(rootID, target); err != nil {
+			return err
+		}
+	}
+	ancestor, err := nearestExistingDir(target)
+	if err != nil {
+		return fmt.Errorf("databackup: root %q 目标 %q 预检失败: %w", rootID, target, err)
+	}
+	if requiredBytes == 0 {
+		return nil
+	}
+	free, known, derr := diskFreeBytes(ancestor)
+	if derr != nil {
+		return fmt.Errorf("databackup: 检查 root %q 目标 %q 所在文件系统空间失败: %w", rootID, target, derr)
+	}
+	if known && requiredBytes > free {
+		return fmt.Errorf("databackup: root %q 目标 %q 所在文件系统剩余空间不足: 需要 %d 字节，可用 %d 字节", rootID, target, requiredBytes, free)
+	}
+	return nil
+}
+
+func validateDarwinVolumesMount(rootID, target string) error {
+	slashed := filepath.ToSlash(target)
+	const prefix = "/Volumes/"
+	if !strings.HasPrefix(slashed, prefix) {
+		return nil
+	}
+	rest := strings.TrimPrefix(slashed, prefix)
+	if rest == "" {
+		return nil
+	}
+	volName, _, _ := strings.Cut(rest, "/")
+	if volName == "" {
+		return nil
+	}
+	mountRoot := filepath.FromSlash("/Volumes/" + volName)
+	fi, err := os.Stat(mountRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("databackup: root %q 目标 %q 位于 macOS /Volumes，但挂载卷 %q 不存在/未挂载", rootID, target, mountRoot)
+		}
+		return fmt.Errorf("databackup: root %q 目标 %q 检查 macOS 挂载卷 %q 失败: %w", rootID, target, mountRoot, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("databackup: root %q 目标 %q 的 macOS 挂载卷 %q 不是目录", rootID, target, mountRoot)
+	}
+	if runtime.GOOS == "darwin" {
+		volDev, verr := deviceID(mountRoot)
+		if verr != nil {
+			return fmt.Errorf("databackup: 检查 macOS 挂载卷 %q 设备失败: %w", mountRoot, verr)
+		}
+		volumesDev, verr := deviceID("/Volumes")
+		if verr != nil {
+			return fmt.Errorf("databackup: 检查 macOS /Volumes 设备失败: %w", verr)
+		}
+		if volDev == volumesDev {
+			return fmt.Errorf("databackup: root %q 目标 %q 的 /Volumes/%s 未挂载（与 /Volumes 同设备，疑似根盘普通目录）", rootID, target, volName)
+		}
+	}
+	return nil
+}
+
+func nearestExistingDir(path string) (string, error) {
+	cur := filepath.Clean(path)
+	for {
+		fi, err := os.Stat(cur)
+		if err == nil {
+			if !fi.IsDir() {
+				return "", fmt.Errorf("祖先路径 %q 不是目录", cur)
+			}
+			return cur, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("找不到可用的祖先目录: %q", path)
+		}
+		cur = parent
+	}
 }
 
 func autoTargetPathForRoot(base, rootID string) string {
