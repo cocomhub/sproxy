@@ -59,7 +59,7 @@ func TestSetLedgerVolume(t *testing.T) {
 		t.Errorf("不得多写键，got %v", plain.m)
 	}
 
-	vl := &volumeLedger{plainLedger: plainLedger{m: map[string]string{}}}
+	vl := &volumeLedger{m: map[string]string{}}
 	setLedgerVolume(vl, "v1", "user/a.txt", "sum2")
 	if len(vl.volumeSets) != 1 || vl.volumeSets[0] != "v1|user/a.txt|sum2" {
 		t.Errorf("有卷维度能力应写 SetInVolume，got %v", vl.volumeSets)
@@ -69,7 +69,7 @@ func TestSetLedgerVolume(t *testing.T) {
 	}
 
 	// vol 为空（旧装配）⇒ 回落平面键。
-	vl2 := &volumeLedger{plainLedger: plainLedger{m: map[string]string{}}}
+	vl2 := &volumeLedger{m: map[string]string{}}
 	setLedgerVolume(vl2, "", "user/a.txt", "sum3")
 	if len(vl2.volumeSets) != 0 || vl2.m["user/a.txt"] != "sum3" {
 		t.Errorf("vol 空应回落平面键，got %v / %v", vl2.volumeSets, vl2.m)
@@ -195,7 +195,7 @@ func TestUpdateRestoredChecksum_Branches(t *testing.T) {
 	}
 
 	// ③ 成功 + 卷维度台账 ⇒ 写卷键并返回摘要。
-	vl := &volumeLedger{plainLedger: plainLedger{m: map[string]string{}}}
+	vl := &volumeLedger{m: map[string]string{}}
 	s3 := &Service{
 		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		fileChecksum: func(*storage.Root, string) (string, error) { return "abc123", nil },
