@@ -332,9 +332,6 @@ func seekEndSize(r io.Seeker) (int64, error) {
 // warnStaleMeta 记录「陈旧 sidecar」专用告警：与普通降级告警可区分（可作告警规则），
 // 并在文案里给出可操作修复（重建 sidecar），避免运维只看到「下载失败」而无从下手。
 func (p Service) warnStaleMeta(rel string, contentSize, metaSize int64) {
-	if p.log() == nil {
-		return
-	}
 	p.log().Warn("可信卷 sidecar 陈旧（内容长度与 FileMeta.Size 不一致）：已拒绝下发未校验内容；重建 sidecar 可恢复（重写该文件或调用 WriteMeta）",
 		"path", rel, "content_bytes", contentSize, "meta_bytes", metaSize,
 		"cause", "主文件/sidecar 两次独立原子写之间的崩溃窗口（或内容被截断/追加）")
@@ -342,18 +339,12 @@ func (p Service) warnStaleMeta(rel string, contentSize, metaSize int64) {
 
 // warnDegrade 记录「读侧校验被跳过」的可观测信号（与显式 skip_verify 可区分）。
 func (p Service) warnDegrade(reason, rel string, err error) {
-	if p.log() == nil {
-		return
-	}
 	p.log().Warn("可信卷读校验降级为直通", "reason", reason, "path", rel, "error", err)
 }
 
 // warnDegradeDebug 同 warnDegrade，但用 Debug 级别（仅用于「sidecar 缺失」这类升级
 // 后对所有存量文件都成立、按 Warn 会刷屏的预期状态）。
 func (p Service) warnDegradeDebug(reason, rel string, err error) {
-	if p.log() == nil {
-		return
-	}
 	p.log().Debug("可信卷读校验降级为直通", "reason", reason, "path", rel, "error", err)
 }
 
