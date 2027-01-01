@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"golang.org/x/text/unicode/norm"
 )
@@ -148,8 +149,11 @@ func validatePortableRestoreOptions(manifest Manifest, opts RestoreOptions) (str
 		}
 		return "", nil
 	}
-	if manifest.Config == nil || (manifest.PathBaseDir == "" && len(manifest.PathVariables) == 0) {
-		return "", errors.New("databackup: 归档配置未使用 base_dir/path_vars，无法使用 --portable-config")
+	if manifest.Config == nil {
+		return "", errors.New("databackup: 归档不含配置，无法使用 --portable-config")
+	}
+	if manifest.PathBaseDir == "" && len(manifest.PathVariables) == 0 && strings.TrimSpace(opts.TargetBase) == "" {
+		return "", errors.New("databackup: 归档配置未使用 base_dir/path_vars；--portable-config 需要 --target-base 以合成新 base_dir")
 	}
 	pathsOut := strings.TrimSpace(opts.PathsOut)
 	if pathsOut == "" {
@@ -858,17 +862,23 @@ func pathOverlaps(a, b string) bool {
 }
 
 // MapOldPath 将旧 root 下的路径映射到新 target（长前缀优先）；未命中返回原值与 false。
+// 支持跨系统归档：旧 root 路径按归档来源 OS 语义规范化匹配，目标路径按当前 OS 生成。
 func (p *RestorePlan) MapOldPath(oldPath string) (string, bool) {
 	if p == nil || oldPath == "" {
 		return oldPath, false
 	}
-	candidates := []string{canonicalRootPath(oldPath)}
-	if abs, err := filepath.Abs(oldPath); err == nil {
-		candidates = append(candidates, filepath.Clean(abs))
+	flavor := planOldPathFlavor(p)
+	candidates := []string{oldCanonicalPath(oldPath, "", flavor)}
+	if config.PathIsAbsForOS(oldPath, runtime.GOOS) {
+		candidates = append(candidates, canonicalRootPath(oldPath))
+		if abs, err := filepath.Abs(oldPath); err == nil {
+			candidates = append(candidates, filepath.Clean(abs))
+		}
 	}
 	for _, m := range p.PathMap {
+		oldRoot := oldCanonicalPath(m.OldRoot, "", flavor)
 		for _, cand := range candidates {
-			rel, ok := pathWithin(cand, m.OldRoot)
+			rel, ok := oldRelWithin(cand, oldRoot, flavor)
 			if !ok {
 				continue
 			}

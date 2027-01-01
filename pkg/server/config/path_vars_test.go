@@ -305,3 +305,42 @@ func TestMigrateRawYAML_PathTemplateSyntaxValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestPathStyleHelpers_CrossPlatform(t *testing.T) {
+	t.Parallel()
+	windowsVars := map[string]string{
+		"BASE_DIR": `C:\Users\Alice\sproxy`,
+		"VOL_ROOT": `D:\Volumes\外部`,
+	}
+	cases := []struct {
+		name    string
+		raw     string
+		base    string
+		goos    string
+		vars    map[string]string
+		want    string
+		wantAbs bool
+	}{
+		{"win_var_suffix", "${BASE_DIR}/data", "", "windows", windowsVars, "C:/Users/Alice/sproxy/data", true},
+		{"win_relative_base", "data", `C:\Users\Alice\sproxy`, "windows", windowsVars, "C:/Users/Alice/sproxy/data", true},
+		{"win_dotdot", "../other", `C:\Users\Alice\sproxy\sub`, "windows", windowsVars, "C:/Users/Alice/sproxy/other", true},
+		{"win_other_drive", "${VOL_ROOT}/x", `C:\Users\Alice\sproxy`, "windows", windowsVars, "D:/Volumes/外部/x", true},
+		{"win_relative_no_base", "data", "", "windows", windowsVars, "data", false},
+		{"posix_var_suffix", "${BASE_DIR}/data", "", "linux", map[string]string{"BASE_DIR": "/home/alice/sproxy"}, "/home/alice/sproxy/data", true},
+		{"posix_relative_base", "data", "/home/alice/sproxy", "linux", nil, "/home/alice/sproxy/data", true},
+		{"posix_dotdot", "../other", "/home/alice/sproxy/sub", "linux", nil, "/home/alice/sproxy/other", true},
+		{"posix_relative_no_base", "data", "", "linux", nil, "data", false},
+	}
+	for _, tc := range cases {
+		got, err := ResolvePathExpressionForOS(tc.raw, tc.base, tc.vars, tc.goos)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+		if gotAbs := PathIsAbsForOS(got, tc.goos); gotAbs != tc.wantAbs {
+			t.Fatalf("%s: PathIsAbsForOS(%q)=%v want %v", tc.name, got, gotAbs, tc.wantAbs)
+		}
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -95,9 +96,13 @@ func buildManifest(plan *Plan, opts CreateOptions) Manifest {
 	if created.IsZero() {
 		created = time.Now()
 	}
+	sourceOS := strings.TrimSpace(opts.SourceOS)
+	if sourceOS == "" {
+		sourceOS = runtime.GOOS
+	}
 	return Manifest{
 		Format: Format, Profile: plan.Profile, CreatedAt: created.UTC().Format(time.RFC3339),
-		ToolVersion: opts.ToolVersion, WorkDir: opts.WorkDir, ConfigVersion: opts.ConfigVersion,
+		ToolVersion: opts.ToolVersion, SourceOS: sourceOS, WorkDir: opts.WorkDir, ConfigVersion: opts.ConfigVersion,
 		Roots:                append([]RootSpec(nil), plan.Roots...),
 		Excluded:             append([]ExcludedRule(nil), plan.Excluded...),
 		ExternalDependencies: append([]ExternalDependency(nil), plan.ExternalDependencies...),

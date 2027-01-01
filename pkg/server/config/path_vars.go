@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -592,6 +593,105 @@ func validateCachePoolPathTemplateSyntax(c *Config) error {
 		}
 	}
 	return nil
+}
+
+// PathIsAbsForOS 按指定操作系统的路径语义判断绝对路径（供跨系统恢复在非源 OS 上解析旧路径）。
+func PathIsAbsForOS(raw, goos string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	if goos == "windows" {
+		return isWindowsAbsPathForOS(p)
+	}
+	return strings.HasPrefix(p, "/")
+}
+
+func isWindowsAbsPathForOS(p string) bool {
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return true
+	}
+	return len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}
+
+func isASCIIAlpha(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+// CleanPathForOS 按指定 OS 语义规范化路径：统一为正斜杠规范形式（Windows 保留盘符/UNC），
+// 相对路径在 baseDir 非空时相对 baseDir 解析。不做变量展开。
+func CleanPathForOS(raw, baseDir, goos string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	windows := goos == "windows"
+	if windows {
+		p = strings.ReplaceAll(p, `\`, "/")
+		if !isWindowsAbsPathForOS(p) && strings.TrimSpace(baseDir) != "" {
+			p = joinSlashPath(baseDir, p, true)
+		}
+		return cleanSlashPath(p, true)
+	}
+	if !strings.HasPrefix(p, "/") && strings.TrimSpace(baseDir) != "" {
+		p = joinSlashPath(baseDir, p, false)
+	}
+	return cleanSlashPath(p, false)
+}
+
+func joinSlashPath(base, rel string, windows bool) string {
+	base = strings.TrimSpace(base)
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return cleanSlashPath(base, windows)
+	}
+	if windows {
+		rel = strings.ReplaceAll(rel, `\`, "/")
+		if isWindowsAbsPathForOS(rel) {
+			return cleanSlashPath(rel, true)
+		}
+		base = strings.ReplaceAll(base, `\`, "/")
+	} else if strings.HasPrefix(rel, "/") {
+		return cleanSlashPath(rel, false)
+	}
+	if base == "" {
+		return cleanSlashPath(rel, windows)
+	}
+	return cleanSlashPath(strings.TrimRight(base, "/")+"/"+strings.TrimLeft(rel, "/"), windows)
+}
+
+func cleanSlashPath(p string, windows bool) string {
+	if p == "" {
+		return ""
+	}
+	if !windows {
+		return path.Clean(p)
+	}
+	unc := strings.HasPrefix(p, "//")
+	if unc {
+		p = "/" + strings.TrimLeft(p, "/")
+	}
+	cleaned := path.Clean(p)
+	if unc && !strings.HasPrefix(cleaned, "//") {
+		cleaned = "/" + cleaned
+	}
+	if len(cleaned) == 2 && isASCIIAlpha(cleaned[0]) && cleaned[1] == ':' {
+		cleaned += "/"
+	}
+	return cleaned
+}
+
+// ResolvePathExpressionForOS 按指定源 OS 的路径语义展开变量并规范化路径
+// （返回正斜杠规范形式；供跨系统恢复在非源 OS 上还原旧配置路径）。
+func ResolvePathExpressionForOS(raw, baseDir string, vars map[string]string, goos string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	expanded, err := expandPathString(raw, vars, map[string]bool{}, 0)
+	if err != nil {
+		return "", fmt.Errorf("路径字段 path: %w", err)
+	}
+	return CleanPathForOS(expanded, baseDir, goos), nil
 }
 
 // PathResolveSnapshot 是加载期解析结果快照（供备份 manifest 记录，恢复时还原旧路径）。
