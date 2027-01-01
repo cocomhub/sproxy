@@ -96,6 +96,7 @@ tls:
 - **外部文件（TLS/密钥等）**：`--include-external-files` 归档的外部文件恢复到目标 base 下的 `external/files/NNNN`；portable 模式下若原表达式（如 `${CERTS_ROOT}/cert.pem`）无法保留原后缀，会改写成相对路径 `external/files/NNNN` 并输出 warning，不再把新绝对路径写进主配置；真实跨系统 TLS 恢复已实测 HTTPS `/healthz=OK`。
 - **Windows 目录联接（junction）/reparse point**：备份时按不安全绝对链接目标 fail-closed 拒绝并提示（junction 不支持归档；请移除或替换为普通目录/相对符号链接）；普通 Windows 符号链接（相对目标）可归档，恢复权限限制见下。
 - **归档加密密钥的跨平台权限**：Windows 创建归档时使用 `--encrypt-key-file`，把同一 32B 密钥文件拿到 Linux/macOS 恢复时，需先放到 POSIX 文件系统并 `chmod 600`（WSL 从 `/mnt/c` 看到的 drvfs 文件常呈 0666，会触发“权限过宽”拒绝；直接复制到 Linux 文件系统后 chmod 即可）。错误信息会提示 `chmod 600 <path>`；密钥文件禁止位于备份 root 内且必须恰好 32 字节。
+- **`restore recover --dry-run`**：只读校验并读取 journal，输出 archive/目标数/是否含配置摘要，不修改目标、staging、journal，也不创建锁文件；用于崩溃后确认回滚对象，确认后再执行真实 `restore recover`。
 - **`.pre-restore-*` 备份保留策略**：`restore plan/apply --pre-restore-keep N`（默认 0 = 保留全部不清理）在成功恢复后，对每个目标/配置路径旁的历史 `.pre-restore-*` 备份仅保留最新 N 份（按 `.pre-restore-<时间戳>` 排序，当前新备份计入 N），其余安全删除（只读目录树先解除只读，仅处理严格匹配命名且时间戳可解析的条目）；恢复失败/回滚不清理，清理失败只写 warning 不改变恢复成功状态。
 - **备份/校验/恢复摘要统计**：`backup create --json` 增加 `archive_bytes`、`source_os`、`created_at` 与 `stats`（`entries/files/dirs/symlinks/hardlinks/total_bytes`）；`backup verify --json` 与 `restore apply --json` 均输出同一口径 `stats`，文本输出也打印统计行，便于大备份核对与审计（`total_bytes` 为归档内普通文件内容字节数，硬链接不重复计数）。
 - **文件类型标准化（跨平台）**：归档 manifest 条目类型只允许 `file`/`dir`/`symlink`/`hardlink`；符号链接目标统一存为正斜杠相对路径并做越界/绝对路径校验（Windows 的 `C:\...`/UNC 目标拒绝），旧的带反斜杠目标归档在恢复时自动规范化；FIFO/socket/设备等特殊文件在备份时 fail-closed 拒绝，不进入归档。

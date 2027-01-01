@@ -32,6 +32,24 @@ const (
 	JournalStateRolledBack = "rolled_back"
 )
 
+// RecoverOptions 控制 restore recover 行为。
+type RecoverOptions struct {
+	// DryRun 仅校验并读取 journal 输出摘要，不修改目标/staging/journal。
+	DryRun bool
+}
+
+// RecoverReport 是 restore recover 的结果摘要。
+type RecoverReport struct {
+	JournalPath   string `json:"journal_path"`
+	DryRun        bool   `json:"dry_run,omitempty"`
+	ArchivePath   string `json:"archive_path,omitempty"`
+	ArchiveSHA256 string `json:"archive_sha256,omitempty"`
+	StartedAt     string `json:"started_at,omitempty"`
+	Targets       int    `json:"targets"`
+	HasConfig     bool   `json:"has_config,omitempty"`
+	CreatedDirs   int    `json:"created_dirs,omitempty"`
+}
+
 // RestoreJournal 是恢复切换事务日志（崩溃后可 rollback/recover）。
 type RestoreJournal struct {
 	Format        string          `json:"format"`
@@ -512,29 +530,45 @@ func validateRestoreJournalFile(path string) error {
 
 // RecoverRestoreJournal 读取 journal 并执行回滚清理（restore recover CLI 入口）。
 func RecoverRestoreJournal(journalPath string) error {
+	_, err := RecoverRestoreJournalWithOptions(journalPath, RecoverOptions{})
+	return err
+}
+
+// RecoverRestoreJournalWithOptions 支持 DryRun 只读预演 journal 回滚内容。
+func RecoverRestoreJournalWithOptions(journalPath string, opts RecoverOptions) (*RecoverReport, error) {
 	if err := validateRestoreJournalFile(journalPath); err != nil {
-		return err
+		return nil, err
 	}
 	j, err := readRestoreJournal(journalPath)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	report := &RecoverReport{
+		JournalPath: journalPath, DryRun: opts.DryRun, ArchivePath: j.ArchivePath,
+		ArchiveSHA256: j.ArchiveSHA256, StartedAt: j.StartedAt,
+		Targets: len(j.Targets), HasConfig: j.Config != nil, CreatedDirs: len(j.CreatedDirs),
+	}
+	if opts.DryRun {
+		return report, nil
 	}
 	locks, err := acquireRestoreLocks(restoreJournalLockPaths(journalPath, j))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer releaseRestoreLocks(locks)
 	// 持锁后重新读取，避免等锁期间 journal 已被其它恢复进程更新/删除。
 	j, err = readRestoreJournal(journalPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	report.Targets = len(j.Targets)
+	report.HasConfig = j.Config != nil
 	if err := rollbackRestoreJournal(j); err != nil {
 		_ = writeRestoreJournal(journalPath, j)
-		return fmt.Errorf("databackup: journal 回滚失败（保留 journal 供人工处理）: %w", err)
+		return nil, fmt.Errorf("databackup: journal 回滚失败（保留 journal 供人工处理）: %w", err)
 	}
 	if err := os.Remove(journalPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("databackup: 删除已回滚 journal 失败: %w", err)
+		return nil, fmt.Errorf("databackup: 删除已回滚 journal 失败: %w", err)
 	}
-	return nil
+	return report, nil
 }

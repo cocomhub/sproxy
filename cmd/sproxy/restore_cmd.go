@@ -56,6 +56,7 @@ type restoreApplyOptions struct {
 
 type restoreRecoverOptions struct {
 	Journal string
+	DryRun  bool
 	JSON    bool
 }
 
@@ -141,6 +142,7 @@ func newCmdRestoreRecover() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.Journal, "journal", "", "restore journal 路径")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "仅校验并预演 journal（不修改目标/staging/journal）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -296,11 +298,20 @@ func runRestoreRecover(opts restoreRecoverOptions, out io.Writer) (retErr error)
 	if strings.TrimSpace(opts.Journal) == "" {
 		return errors.New("--journal 必填")
 	}
-	if err := databackup.RecoverRestoreJournal(filepath.Clean(opts.Journal)); err != nil {
+	report, err := databackup.RecoverRestoreJournalWithOptions(filepath.Clean(opts.Journal), databackup.RecoverOptions{DryRun: opts.DryRun})
+	if err != nil {
 		return err
 	}
 	if opts.JSON {
-		return json.NewEncoder(out).Encode(map[string]any{"success": true, "journal": opts.Journal})
+		return json.NewEncoder(out).Encode(map[string]any{
+			"success": true, "journal": opts.Journal, "dry_run": opts.DryRun,
+			"archive": report.ArchivePath, "targets": report.Targets, "has_config": report.HasConfig,
+		})
+	}
+	if opts.DryRun {
+		fmt.Fprintf(out, "恢复预演（dry-run，未修改目标/journal）：%s archive=%s targets=%d has_config=%v\n",
+			opts.Journal, report.ArchivePath, report.Targets, report.HasConfig)
+		return nil
 	}
 	fmt.Fprintf(out, "已按 journal 回滚/清理：%s\n", opts.Journal)
 	return nil
