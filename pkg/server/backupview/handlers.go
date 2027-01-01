@@ -130,7 +130,10 @@ func (s *Service) HandleBackup(w http.ResponseWriter, r *http.Request) {
 		ManifestRel: ManifestKey,
 	})
 	if err != nil {
-		s.logger.Error("备份执行失败", "target", req.Target, "error", err)
+		// 日志器未注入（SetDeps 的 logger=nil = 未装配）时不得 panic——错误路径本身要能回 500。
+		if s.logger != nil {
+			s.logger.Error("备份执行失败", "target", req.Target, "error", err)
+		}
 		sendJSON(w, Resp{Success: false, Message: "备份执行失败"}, http.StatusInternalServerError)
 		return
 	}
