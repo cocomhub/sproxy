@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/api"
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 type FileEvent = api.FileEvent
@@ -140,9 +142,9 @@ func (b *EventBus) Replay(owner string, lastCursor uint64) ([]FileEvent, uint64,
 // eventsHandler 处理 GET /api/events?owner=<owner>——SSE 流。
 // 支持 Last-Event-ID 头（重连回放）；事件格式：id:<cursor>\ndata:<json>\n\n。
 func (s *Service) HandleEvents(w http.ResponseWriter, r *http.Request) {
-	owner := r.URL.Query().Get("owner")
-	if owner == "" {
-		owner = s.requestOwner(r)
+	owner, ok := s.subscribedOwner(w, r)
+	if !ok {
+		return
 	}
 	fl, ok := w.(http.Flusher)
 	if !ok {
@@ -183,6 +185,31 @@ func (s *Service) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// subscribedOwner 解析并授权 SSE 订阅 owner（失败已回包）。
+func (s *Service) subscribedOwner(w http.ResponseWriter, r *http.Request) (string, bool) {
+	actor := s.requestOwner(r)
+	owner := r.URL.Query().Get("owner")
+	if owner == "" {
+		return actor, true
+	}
+	if !eventsOwnerAllowed(r, actor, owner) {
+		http.Error(w, "无权订阅该 owner 的事件流", http.StatusForbidden)
+		return "", false
+	}
+	return owner, true
+}
+
+// eventsOwnerAllowed 校验显式 owner 订阅权限：同 actor / admin / 匿名隧道桥接（actor 为空）放行。
+func eventsOwnerAllowed(r *http.Request, actor, owner string) bool {
+	if actor == "" || actor == owner {
+		return true
+	}
+	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role == string(accesskey.RoleAdmin) {
+		return true
+	}
+	return false
 }
 
 // writeSSEEvent 写一条 SSE 事件（id + data）。
