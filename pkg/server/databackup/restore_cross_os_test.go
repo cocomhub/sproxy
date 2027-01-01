@@ -401,3 +401,74 @@ func TestBuildManifest_SourceOSAndInference(t *testing.T) {
 		t.Fatal("无 source_os 的 POSIX 归档应推断为 posix")
 	}
 }
+
+func TestRewriteRestoreConfig_PortableExternalFileInsideBaseUsesRelative(t *testing.T) {
+	t.Parallel()
+	newBase := canonicalRootPath(t.TempDir())
+	newConfig := filepath.Join(newBase, "sproxy.yaml")
+	newExternal := filepath.Join(newBase, "external")
+	plan := &RestorePlan{
+		Manifest: Manifest{
+			SourceOS:    "windows",
+			PathBaseDir: `C:\Users\Alice\sproxy`,
+			PathVariables: map[string]string{
+				"BASE_DIR":   `C:\Users\Alice\sproxy`,
+				"CERTS_ROOT": `C:\Users\Alice\certs`,
+				"CACHE_ROOT": `C:\Users\Alice\sproxy\cache`,
+			},
+			Roots: []RootSpec{
+				{ID: "storage", OriginalPath: `C:\Users\Alice\sproxy\data`, Exists: true},
+				{ID: "external_files", OriginalPath: `C:\Users\Alice\AppData\Local\Temp\.sproxy-external-x`, Exists: true},
+			},
+			ExternalFiles: []ExternalFileSpec{
+				{Name: "tls.cert_file", OriginalPath: `C:\Users\Alice\certs\cert.pem`, ArchivePath: "files/0000"},
+				{Name: "tls.key_file", OriginalPath: `C:\Users\Alice\certs\key.pem`, ArchivePath: "files/0001"},
+			},
+		},
+		Roots: []RestoreRoot{{RootID: "external_files", Target: newExternal}},
+		PathMap: []PathMapping{
+			{OldRoot: `C:\Users\Alice\sproxy\data`, NewRoot: filepath.Join(newBase, "data")},
+			{OldRoot: `C:\Users\Alice\AppData\Local\Temp\.sproxy-external-x`, NewRoot: newExternal},
+		},
+		ConfigOut:      newConfig,
+		TargetBase:     newBase,
+		PortableConfig: true,
+	}
+	raw := strings.Join([]string{
+		"config_version: 1",
+		"base_dir: ${BASE_DIR}",
+		"storage_root: data",
+		"tls:",
+		"  enabled: true",
+		"  auto_tls: false",
+		"  cert_file: ${CERTS_ROOT}/cert.pem",
+		"  key_file: ${CERTS_ROOT}/key.pem",
+		"",
+	}, "\n")
+	out, warnings, bindings, err := rewriteRestoreConfig([]byte(raw), plan, false)
+	if err != nil {
+		t.Fatalf("rewriteRestoreConfig: %v warnings=%v", err, warnings)
+	}
+	txt := string(out)
+	if strings.Contains(txt, newBase) || strings.Contains(txt, "Alice") {
+		t.Fatalf("portable 外部文件路径不应为绝对路径:\n%s", txt)
+	}
+	if !strings.Contains(txt, "cert_file: external/files/0000") || !strings.Contains(txt, "key_file: external/files/0001") {
+		t.Fatalf("portable 外部文件路径应相对化:\n%s", txt)
+	}
+	foundRelWarn := false
+	for _, w := range warnings {
+		if strings.Contains(w, "相对路径") {
+			foundRelWarn = true
+		}
+	}
+	if !foundRelWarn {
+		t.Fatalf("应产生相对路径降级告警: %v", warnings)
+	}
+	if err := os.WriteFile(newConfig, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadConfigWithOptions(newConfig, config.PathLoadOptions{Vars: bindings}); err != nil {
+		t.Fatalf("加载恢复配置失败: %v\n%s", err, txt)
+	}
+}
