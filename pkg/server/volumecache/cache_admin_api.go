@@ -243,7 +243,11 @@ func (s *Service) CachePoolEntriesHandler(w http.ResponseWriter, r *http.Request
 		}, http.StatusBadRequest)
 		return
 	}
-	limit, offset := parseCachePage(q)
+	limit, offset, perr := parseCachePage(q)
+	if perr != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": perr.Error()}, http.StatusBadRequest)
+		return
+	}
 	total, page := filterCacheEntriesPage(pool, cacheEntryFilter{
 		volume: strings.TrimSpace(q.Get("volume")),
 		state:  state,
@@ -642,23 +646,27 @@ func (req cachePoolCreateRequest) toDecl() (config.CachePoolConfig, error) {
 	return decl, nil
 }
 
-// parseCachePage 解析分页参数（limit 默认 50、上限 200；offset 负数按 0）。
-func parseCachePage(q map[string][]string) (limit, offset int) {
+// parseCachePage 解析分页参数（limit 默认 50、上限 200；显式非法值报错，不静默回落默认）。
+func parseCachePage(q map[string][]string) (limit, offset int, err error) {
 	limit = 50
 	if v := firstQuery(q, "limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			limit = n
+		n, perr := strconv.Atoi(v)
+		if perr != nil || n <= 0 {
+			return 0, 0, fmt.Errorf("limit 必须为正整数（收到 %q）", v)
 		}
-	}
-	if limit > cacheEntriesPageLimit {
-		limit = cacheEntriesPageLimit
+		if n > cacheEntriesPageLimit {
+			n = cacheEntriesPageLimit
+		}
+		limit = n
 	}
 	if v := firstQuery(q, "offset"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			offset = n
+		n, perr := strconv.Atoi(v)
+		if perr != nil || n < 0 {
+			return 0, 0, fmt.Errorf("offset 必须为非负整数（收到 %q）", v)
 		}
+		offset = n
 	}
-	return limit, offset
+	return limit, offset, nil
 }
 
 // parseCacheRange 解析 offset/length（offset ≥ 0；length 默认 4 KiB、上限 64 KiB）。
