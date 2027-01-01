@@ -484,10 +484,14 @@ func parseTaskListFilter(r *http.Request) (cloud.TaskFilter, error) {
 	if maxErr != nil {
 		return cloud.TaskFilter{}, maxErr
 	}
+	status := strings.TrimSpace(q.Get("status"))
+	if !validTaskListStatus(status) {
+		return cloud.TaskFilter{}, fmt.Errorf("未知的 status 过滤值（合法值：pending|downloading|completed|failed|cancelled|damaged）")
+	}
 	offset, limit := ParseOffsetLimit(r)
 	return cloud.TaskFilter{
 		Q:           strings.TrimSpace(q.Get("q")),
-		Status:      q.Get("status"),
+		Status:      status,
 		Volume:      strings.TrimSpace(q.Get("vol")),
 		MinSize:     minSize,
 		MaxSize:     maxSize,
@@ -498,6 +502,15 @@ func parseTaskListFilter(r *http.Request) (cloud.TaskFilter, error) {
 		Offset:      offset,
 		Limit:       limit,
 	}, nil
+}
+
+// validTaskListStatus 校验 status 过滤闭集（空 = 任意；damaged 为完整性校验失败子集）。
+func validTaskListStatus(status string) bool {
+	switch status {
+	case "", "pending", "downloading", "completed", "failed", "cancelled", "damaged":
+		return true
+	}
+	return false
 }
 
 // parseSinceParam 解析 since（unix 秒）：缺失/非法/非正 ⇒ 零值 time.Time（不设时间过滤，
