@@ -135,6 +135,14 @@ type Manifest struct {
 }
 
 // ConfigRecord 是归档内配置文件记录。
+// 归档条目类型使用跨平台统一常量（manifest/verify/restore 一致性单一口径）。
+const (
+	EntryTypeFile     = "file"
+	EntryTypeDir      = "dir"
+	EntryTypeSymlink  = "symlink"
+	EntryTypeHardlink = "hardlink"
+)
+
 type ConfigRecord struct {
 	OriginalPath string `json:"original_path"`
 	ArchivePath  string `json:"archive_path"`
@@ -146,7 +154,7 @@ type ConfigRecord struct {
 type Entry struct {
 	Root    string `json:"root"`
 	Path    string `json:"path"` // 相对 root，正斜杠，不含前导 /
-	Type    string `json:"type"` // file|dir|symlink|hardlink
+	Type    string `json:"type"` // EntryTypeFile|EntryTypeDir|EntryTypeSymlink|EntryTypeHardlink
 	Size    int64  `json:"size,omitempty"`
 	Mode    uint32 `json:"mode,omitempty"`
 	MtimeNS int64  `json:"mtime_ns,omitempty"`

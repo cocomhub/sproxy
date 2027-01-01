@@ -1,0 +1,188 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package databackup
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/config"
+)
+
+func TestValidateEntrySchema_StandardTypes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		e    Entry
+		want string
+	}{
+		{"file_ok", Entry{Root: "storage", Path: "a.txt", Type: EntryTypeFile}, ""},
+		{"file_target", Entry{Root: "storage", Path: "a.txt", Type: EntryTypeFile, Target: "x"}, "不应有 target"},
+		{"dir_ok", Entry{Root: "storage", Path: "d", Type: EntryTypeDir}, ""},
+		{"dir_size", Entry{Root: "storage", Path: "d", Type: EntryTypeDir, Size: 1}, "不应有 target/size"},
+		{"symlink_ok", Entry{Root: "storage", Path: "d/link", Type: EntryTypeSymlink, Target: "a.txt"}, ""},
+		{"symlink_backslash", Entry{Root: "storage", Path: "d/link", Type: EntryTypeSymlink, Target: `sub\\a.txt`}, "字段非法"},
+		{"symlink_escape", Entry{Root: "storage", Path: "link", Type: EntryTypeSymlink, Target: "../outside"}, "目标不安全"},
+		{"symlink_win_abs", Entry{Root: "storage", Path: "link", Type: EntryTypeSymlink, Target: "C:/Windows/win.ini"}, "目标不安全"},
+		{"hardlink_ok", Entry{Root: "storage", Path: "b.txt", Type: EntryTypeHardlink, Target: "a.txt"}, ""},
+		{"hardlink_self", Entry{Root: "storage", Path: "a.txt", Type: EntryTypeHardlink, Target: "a.txt"}, "不能指向自身"},
+		{"hardlink_backslash", Entry{Root: "storage", Path: "b.txt", Type: EntryTypeHardlink, Target: `d\\a.txt`}, "字段非法"},
+		{"unknown_type", Entry{Root: "storage", Path: "x", Type: "fifo"}, "类型未知或不受支持"},
+	}
+	for _, tc := range cases {
+		err := validateEntrySchema(tc.e)
+		if tc.want == "" {
+			if err != nil {
+				t.Fatalf("%s: unexpected err %v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: error should contain %q, got %v", tc.name, tc.want, err)
+		}
+	}
+}
+
+func TestWindowsFileTypeWarnings(t *testing.T) {
+	t.Parallel()
+	m := Manifest{Entries: []Entry{
+		{Root: "storage", Path: "link", Type: EntryTypeSymlink, Target: "a", Mode: 0o777},
+		{Root: "storage", Path: "hard", Type: EntryTypeHardlink, Target: "a", Mode: 0o644},
+		{Root: "storage", Path: "suid", Type: EntryTypeFile, Mode: 0o4755},
+	}}
+	warnings := windowsFileTypeWarnings(m, "windows")
+	joined := strings.Join(warnings, "\n")
+	for _, want := range []string{"1 个符号链接", "1 个硬链接", "setuid/setgid/sticky"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Windows 文件类型告警缺少 %q: %v", want, warnings)
+		}
+	}
+	if got := windowsFileTypeWarnings(m, "linux"); len(got) != 0 {
+		t.Fatalf("非 Windows 不应产生 Windows 告警: %v", got)
+	}
+}
+
+func TestArchiveSymlinkTargetCanonicalSlashAndRestore(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 符号链接需额外权限")
+	}
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "alice", "user", "sub"))
+	mustWrite(t, filepath.Join(root, "alice", "user", "sub", "file.txt"), []byte("data"))
+	link := filepath.Join(root, "alice", "user", "link")
+	if err := os.Symlink(filepath.Join("sub", "file.txt"), link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	manifest, err := Create(context.Background(), plan, CreateOptions{ConfigVersion: 1}, &buf)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	found := false
+	for _, e := range manifest.Entries {
+		if e.Path != "alice/user/link" {
+			continue
+		}
+		found = true
+		if e.Type != EntryTypeSymlink || e.Target != "sub/file.txt" {
+			t.Fatalf("manifest symlink entry=%+v", e)
+		}
+	}
+	if !found {
+		t.Fatalf("manifest 缺少 symlink 条目: %+v", manifest.Entries)
+	}
+	// 检查 tar 头 Linkname 也是标准正斜杠形态。
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gz)
+	tarFound := false
+	for {
+		hdr, nerr := tr.Next()
+		if nerr == io.EOF {
+			break
+		}
+		if nerr != nil {
+			t.Fatal(nerr)
+		}
+		if strings.HasSuffix(hdr.Name, "/alice/user/link") {
+			tarFound = true
+			if hdr.Typeflag != tar.TypeSymlink || hdr.Linkname != "sub/file.txt" {
+				t.Fatalf("tar symlink header=%+v", hdr)
+			}
+		}
+	}
+	_ = gz.Close()
+	if !tarFound {
+		t.Fatal("tar 缺少 symlink 条目")
+	}
+
+	// 兼容旧归档 tar 头中的反斜杠目标：恢复时应规范化为当前平台目标并仍与 manifest 对齐。
+	outRoot := t.TempDir()
+	rootFS, err := os.OpenRoot(outRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rootFS.Close() }()
+	hdr := &tar.Header{Typeflag: tar.TypeSymlink, Linkname: `sub\file.txt`, Mode: 0o777}
+	exp := Entry{Root: "storage", Path: "link", Type: EntryTypeSymlink, Target: "sub/file.txt", Mode: 0o777}
+	if xerr := extractOneRootEntry(rootFS, "storage", "link", hdr, strings.NewReader(""), exp, restoreHooks{}); xerr != nil {
+		t.Fatalf("extract legacy backslash symlink: %v", xerr)
+	}
+	gotTarget, err := os.Readlink(filepath.Join(outRoot, "link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.ToSlash(gotTarget) != "sub/file.txt" {
+		t.Fatalf("restored symlink target=%q want sub/file.txt", gotTarget)
+	}
+}
+
+func TestVerifyValidateExpectedEntryRejectsUnknownType(t *testing.T) {
+	t.Parallel()
+	v := &archiveVerifier{roots: map[string]RootSpec{"storage": {ID: "storage"}}}
+	err := v.validateExpectedEntry(Entry{Root: "storage", Path: "x", Type: "fifo"})
+	if err == nil || !strings.Contains(err.Error(), "类型未知或不受支持") {
+		t.Fatalf("verifier 应拒绝未知条目类型, got %v", err)
+	}
+}
+
+func TestBuildRestorePlan_WindowsFileTypeWarningsWired(t *testing.T) {
+	t.Parallel()
+	base := canonicalRootPath(t.TempDir())
+	manifest := Manifest{
+		Format:  Format,
+		Profile: ProfileConfig,
+		Entries: []Entry{
+			{Root: "storage", Path: "link", Type: EntryTypeSymlink, Target: "a", Mode: 0o777},
+			{Root: "storage", Path: "hard", Type: EntryTypeHardlink, Target: "a", Mode: 0o644},
+		},
+	}
+	plan, err := BuildRestorePlan(filepath.Join(base, "a.tar.gz"), manifest, RestoreOptions{
+		TargetOS:    "windows",
+		JournalPath: filepath.Join(base, "journal.json"),
+	})
+	if err != nil {
+		t.Fatalf("BuildRestorePlan: %v", err)
+	}
+	joined := strings.Join(plan.Warnings, "\n")
+	if !strings.Contains(joined, "符号链接") || !strings.Contains(joined, "硬链接") {
+		t.Fatalf("plan warnings 未接入 Windows 文件类型告警: %v", plan.Warnings)
+	}
+}

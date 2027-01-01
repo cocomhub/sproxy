@@ -337,7 +337,7 @@ func (aw *archiveWriter) addEntry(root RootSpec, fullPath, rel string) error {
 	case mode.IsRegular():
 		return aw.addRegular(root, fullPath, rel, info)
 	default:
-		return fmt.Errorf("databackup: 不支持的条目类型（特殊文件）: %s", fullPath)
+		return fmt.Errorf("databackup: 不支持的条目类型（特殊文件 mode=%s）: %s", mode.String(), fullPath)
 	}
 }
 
@@ -355,7 +355,7 @@ func (aw *archiveWriter) addDir(root RootSpec, rel string, info os.FileInfo) err
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写目录头 %s: %w", rel, werr)
 	}
-	aw.manifest.Entries = append(aw.manifest.Entries, entryFromInfo(root.ID, rel, "dir", info, ""))
+	aw.manifest.Entries = append(aw.manifest.Entries, entryFromInfo(root.ID, rel, EntryTypeDir, info, ""))
 	return nil
 }
 
@@ -364,6 +364,9 @@ func (aw *archiveWriter) addSymlink(root RootSpec, fullPath, rel string, info os
 	if err != nil {
 		return fmt.Errorf("databackup: 读取符号链接 %s: %w", fullPath, err)
 	}
+	// 统一归档内符号链接目标为正斜杠相对路径（Windows 源 os.Readlink 可能返回反斜杠；
+	// 跨系统恢复时据此还原目标分隔符，避免把反斜杠当字面文件名字符）。
+	target = normalizeArchiveSymlinkTarget(target)
 	if terr := validateSymlinkTarget(rel, target); terr != nil {
 		return fmt.Errorf("databackup: 符号链接 %s 目标 %q 不安全: %w", rel, target, terr)
 	}
@@ -373,11 +376,12 @@ func (aw *archiveWriter) addSymlink(root RootSpec, fullPath, rel string, info os
 	}
 	hdr.Format = tar.FormatPAX
 	hdr.Name = archiveRootPath(root.ID, rel)
+	hdr.Linkname = target
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写符号链接头 %s: %w", rel, werr)
 	}
-	e := entryFromInfo(root.ID, rel, "symlink", info, "")
-	e.Target = filepath.ToSlash(target)
+	e := entryFromInfo(root.ID, rel, EntryTypeSymlink, info, "")
+	e.Target = target
 	aw.manifest.Entries = append(aw.manifest.Entries, e)
 	return nil
 }
@@ -419,7 +423,7 @@ func (aw *archiveWriter) addRegular(root RootSpec, fullPath, rel string, info os
 	if cerr := checkFileUnchanged(fullPath, info, post); cerr != nil {
 		return cerr
 	}
-	e := entryFromInfo(root.ID, rel, "file", info, hex.EncodeToString(h.Sum(nil)))
+	e := entryFromInfo(root.ID, rel, EntryTypeFile, info, hex.EncodeToString(h.Sum(nil)))
 	aw.manifest.Entries = append(aw.manifest.Entries, e)
 	return nil
 }
@@ -437,7 +441,7 @@ func (aw *archiveWriter) addHardlink(root RootSpec, rel, targetRel string, info 
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写硬链接头 %s: %w", rel, werr)
 	}
-	e := entryFromInfo(root.ID, rel, "hardlink", info, "")
+	e := entryFromInfo(root.ID, rel, EntryTypeHardlink, info, "")
 	e.Target = targetRel
 	e.Size = 0
 	aw.manifest.Entries = append(aw.manifest.Entries, e)
@@ -457,7 +461,7 @@ func checkFileUnchanged(fullPath string, before, after os.FileInfo) error {
 
 func entryFromInfo(rootID, rel, typ string, info os.FileInfo, sum string) Entry {
 	size := info.Size()
-	if typ != "file" {
+	if typ != EntryTypeFile {
 		size = 0
 	}
 	return Entry{
@@ -535,9 +539,13 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func normalizeArchiveSymlinkTarget(target string) string {
+	return strings.ReplaceAll(target, `\`, "/")
+}
+
 func validateSymlinkTarget(rel, target string) error {
 	t := strings.ReplaceAll(target, "\\", "/")
-	if t == "" || path.IsAbs(t) || filepath.IsAbs(target) || strings.HasPrefix(t, "/") {
+	if t == "" || path.IsAbs(t) || filepath.IsAbs(target) || strings.HasPrefix(t, "/") || isWindowsDriveAbsolutePath(t) {
 		return fmt.Errorf("目标必须为相对路径")
 	}
 	joined := path.Clean(path.Join(path.Dir(rel), t))
@@ -545,6 +553,11 @@ func validateSymlinkTarget(rel, target string) error {
 		return fmt.Errorf("目标逃逸 root")
 	}
 	return nil
+}
+
+func isWindowsDriveAbsolutePath(p string) bool {
+	return len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
+		p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
 func clonePathVariables(in map[string]string) map[string]string {

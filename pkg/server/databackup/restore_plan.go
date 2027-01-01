@@ -125,6 +125,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	plan.Warnings = append(plan.Warnings, restoreDependencyWarnings(manifest)...)
 	plan.Warnings = append(plan.Warnings, existingPreRestoreWarnings(plan)...)
 	plan.Warnings = append(plan.Warnings, darwinSpecialModeWarnings(manifest, targetOS)...)
+	plan.Warnings = append(plan.Warnings, windowsFileTypeWarnings(manifest, targetOS)...)
 	if manifest.Profile == ProfileConfig {
 		plan.Warnings = append(plan.Warnings, "config profile 仅恢复配置，不包含数据 root；storage_root/卷/cache/state_store 等绝对路径不会自动改写，请在启动前按新环境调整")
 	}
@@ -304,6 +305,36 @@ func darwinSpecialModeWarnings(manifest Manifest, goos string) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("macOS 恢复：%d 个条目含 setuid/setgid 位（如 %s），非 root 用户可能无法保留该位", count, sample)}
+}
+
+// windowsFileTypeWarnings 提示 Windows 目标平台的条目类型限制（符号链接权限/硬链接文件系统/特殊权限位）。
+func windowsFileTypeWarnings(manifest Manifest, goos string) []string {
+	if goos != "windows" {
+		return nil
+	}
+	var symlinks, hardlinks, special int
+	for _, e := range manifest.Entries {
+		switch e.Type {
+		case EntryTypeSymlink:
+			symlinks++
+		case EntryTypeHardlink:
+			hardlinks++
+		}
+		if e.Mode&0o7000 != 0 {
+			special++
+		}
+	}
+	var warnings []string
+	if symlinks > 0 {
+		warnings = append(warnings, fmt.Sprintf("Windows 恢复：%d 个符号链接条目需要管理员或开发者模式符号链接权限，否则恢复会失败", symlinks))
+	}
+	if hardlinks > 0 {
+		warnings = append(warnings, fmt.Sprintf("Windows 恢复：%d 个硬链接条目要求目标文件系统支持硬链接（NTFS/ReFS；FAT/exFAT 将失败）", hardlinks))
+	}
+	if special > 0 {
+		warnings = append(warnings, fmt.Sprintf("Windows 恢复：%d 个条目含 setuid/setgid/sticky 特殊权限位，Windows 不会保留该权限语义", special))
+	}
+	return warnings
 }
 
 func validateWindowsPathSegment(seg string) error {
