@@ -175,7 +175,12 @@ func verifyOwners(s *Service, owner string) []string {
 	if owner != "" {
 		return []string{storage.NormalizeOwner(owner)}
 	}
-	owners := s.d.ListTenantIDs()
+	// Deps.ListTenantIDs 未注入（nil）按「无租户列表」处理（与本包其它 nil 安全访问器一致）；
+	// 直接调用会让 `POST /api/verify`（owner 空 = 全租户）在未装配该依赖时 nil 函数调用 panic。
+	var owners []string
+	if s.d.ListTenantIDs != nil {
+		owners = s.d.ListTenantIDs()
+	}
 	if len(owners) == 0 {
 		owners = []string{storage.AnonymousOwner}
 	}
