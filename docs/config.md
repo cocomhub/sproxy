@@ -94,6 +94,8 @@ tls:
 - **跨系统备份/恢复流程**：在源机器 `backup create`（自动记录 manifest `source_os` 与 `path_base_dir`/`path_variables`）→ 复制归档到目标机器 → `restore apply --target-base <新机器目录> --portable-config --paths-out <目标机器 paths 文件>`。Windows↔Linux/macOS 互转已验证：旧 Windows 路径按 Windows 语义匹配根目录映射（大小写不敏感、`/` 与 `\` 兼容），旧 POSIX 路径按大小写敏感匹配；恢复后配置保留 `base_dir: ${BASE_DIR}`、相对字段与 `${VOL_ROOT}`/`${CACHE_ROOT}` 模板，新绝对路径只落在生成的 paths 文件中。
 - **旧的纯绝对路径配置也能 portable 化**：归档配置未使用 `base_dir`/`path_vars` 时，给出 `--target-base` 即可让 `--portable-config` 合成 `base_dir: ${BASE_DIR}`，并把落在目标 base 内的绝对字段（如 `storage_root`、卷 root、cache 池）改写为相对路径；不在新 base 内的外部绝对路径保持绝对，需要在目标机器手工确认/调整。
 - **外部文件（TLS/密钥等）**：`--include-external-files` 归档的外部文件恢复到目标 base 下的 `external/files/NNNN`；portable 模式下若原表达式（如 `${CERTS_ROOT}/cert.pem`）无法保留原后缀，会改写成相对路径 `external/files/NNNN` 并输出 warning，不再把新绝对路径写进主配置；真实跨系统 TLS 恢复已实测 HTTPS `/healthz=OK`。
+- **文件类型标准化（跨平台）**：归档 manifest 条目类型只允许 `file`/`dir`/`symlink`/`hardlink`；符号链接目标统一存为正斜杠相对路径并做越界/绝对路径校验（Windows 的 `C:\...`/UNC 目标拒绝），旧的带反斜杠目标归档在恢复时自动规范化；FIFO/socket/设备等特殊文件在备份时 fail-closed 拒绝，不进入归档。
+- **目标平台限制（`restore plan` 告警，不静默降级）**：`--target-os windows`（或 Windows 本机恢复）发现符号链接会告警需管理员/开发者模式权限；硬链接要求目标文件系统支持硬链接（NTFS/ReFS；FAT/exFAT 会失败）；setuid/setgid/sticky 特殊权限位在 Windows 不保留语义会告警。跨系统迁移含链接/特殊权限的目录前先看 plan warnings。
 - **沿用 `.env` paths 输出**：`--paths-out` 建议命名为 `sproxy.paths.env`（Linux/Windows/macOS 通用，含空格/中文路径用双引号）；换行等无法安全表达的路径值会 fail-closed，请改用 `.yaml/.yml`。
 - **直接使用 `sproxy` 服务时**：启动参数用 `--config <主配置>`；同目录自动发现 `sproxy.paths.env`，也可以 `SPROXY_PATHS_FILE` 或环境变量覆盖；切换机器只替换 paths 文件/env，不改主配置。
 - **不要依赖**：`~`、`%USERPROFILE%`、shell 环境变量展开、symlink 挂载外部盘；外部盘直接写真实挂载路径变量（如 `VOL_ROOT=/Volumes/ExternalSSD/...`、`C:\Volumes\...`），未挂载时 restore 的目标预检会 fail-closed。

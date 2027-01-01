@@ -224,7 +224,7 @@ func (v *archiveVerifier) readRootEntry(name string, hdr *tar.Header) error {
 	if _, dup := v.actual[key]; dup {
 		return fmt.Errorf("databackup: 重复归档条目 %s/%s", rootID, rel)
 	}
-	if entry.Type == "hardlink" && !targetSeen {
+	if entry.Type == EntryTypeHardlink && !targetSeen {
 		return fmt.Errorf("databackup: 硬链接 %s/%s 指向不存在/非普通文件的 %q", rootID, rel, entry.Target)
 	}
 	v.actual[key] = entry
@@ -235,10 +235,10 @@ func (v *archiveVerifier) decodeRootEntry(rootID, rel string, hdr *tar.Header) (
 	e := Entry{Root: rootID, Path: rel, Mode: uint32(hdr.Mode & 0o7777), MtimeNS: hdr.ModTime.UnixNano()}
 	switch hdr.Typeflag {
 	case tar.TypeDir:
-		e.Type = "dir"
+		e.Type = EntryTypeDir
 		return e, false, v.drainEmpty(hdr.Size)
 	case tar.TypeReg:
-		e.Type = "file"
+		e.Type = EntryTypeFile
 		sum := sha256.New()
 		n, err := io.Copy(sum, v.tr)
 		if err != nil {
@@ -250,11 +250,11 @@ func (v *archiveVerifier) decodeRootEntry(rootID, rel string, hdr *tar.Header) (
 		e.Size, e.SHA256 = n, hex.EncodeToString(sum.Sum(nil))
 		return e, false, nil
 	case tar.TypeSymlink:
-		target := filepath.ToSlash(hdr.Linkname)
+		target := normalizeArchiveSymlinkTarget(hdr.Linkname)
 		if err := validateSymlinkTarget(rel, target); err != nil {
 			return Entry{}, false, fmt.Errorf("databackup: 符号链接 %s/%s 目标不安全: %w", rootID, rel, err)
 		}
-		e.Type, e.Target = "symlink", target
+		e.Type, e.Target = EntryTypeSymlink, target
 		return e, false, v.drainEmpty(hdr.Size)
 	case tar.TypeLink:
 		targetRoot, targetRel, perr := parseRootArchivePath(hdr.Linkname)
@@ -262,8 +262,8 @@ func (v *archiveVerifier) decodeRootEntry(rootID, rel string, hdr *tar.Header) (
 			return Entry{}, false, fmt.Errorf("databackup: 硬链接 %s/%s 目标非法 %q", rootID, rel, hdr.Linkname)
 		}
 		target, ok := v.actual[entryKey(rootID, targetRel)]
-		e.Type, e.Target = "hardlink", targetRel
-		return e, ok && target.Type == "file", v.drainEmpty(hdr.Size)
+		e.Type, e.Target = EntryTypeHardlink, targetRel
+		return e, ok && target.Type == EntryTypeFile, v.drainEmpty(hdr.Size)
 	default:
 		return Entry{}, false, fmt.Errorf("databackup: 不支持的 tar 条目类型 %d（%s/%s）", hdr.Typeflag, rootID, rel)
 	}
@@ -333,7 +333,63 @@ func (v *archiveVerifier) validateExpectedEntry(e Entry) error {
 	if root.CoveredBy != "" {
 		return fmt.Errorf("databackup: 条目不应属于被覆盖的嵌套 root %q", e.Root)
 	}
-	return validateRelEntryPath(e.Path)
+	if err := validateRelEntryPath(e.Path); err != nil {
+		return err
+	}
+	return validateEntrySchema(e)
+}
+
+// validateEntrySchema 校验条目类型与字段的跨平台标准形态，拒绝未知/矛盾类型。
+func validateEntrySchema(e Entry) error {
+	switch e.Type {
+	case EntryTypeFile:
+		return validateFileEntrySchema(e)
+	case EntryTypeDir:
+		return validateDirEntrySchema(e)
+	case EntryTypeSymlink:
+		return validateSymlinkEntrySchema(e)
+	case EntryTypeHardlink:
+		return validateHardlinkEntrySchema(e)
+	default:
+		return fmt.Errorf("databackup: 条目 %s/%s 类型未知或不受支持: %q", e.Root, e.Path, e.Type)
+	}
+}
+
+func validateFileEntrySchema(e Entry) error {
+	if e.Target != "" {
+		return fmt.Errorf("databackup: 普通文件条目 %s/%s 不应有 target", e.Root, e.Path)
+	}
+	return nil
+}
+
+func validateDirEntrySchema(e Entry) error {
+	if e.Target != "" || e.Size != 0 {
+		return fmt.Errorf("databackup: 目录条目 %s/%s 不应有 target/size", e.Root, e.Path)
+	}
+	return nil
+}
+
+func validateSymlinkEntrySchema(e Entry) error {
+	if e.Size != 0 || strings.Contains(e.Target, "\\") {
+		return fmt.Errorf("databackup: 符号链接条目 %s/%s 字段非法（target 需正斜杠且 size=0）", e.Root, e.Path)
+	}
+	if err := validateSymlinkTarget(e.Path, e.Target); err != nil {
+		return fmt.Errorf("databackup: 符号链接条目 %s/%s 目标不安全: %w", e.Root, e.Path, err)
+	}
+	return nil
+}
+
+func validateHardlinkEntrySchema(e Entry) error {
+	if e.Size != 0 || e.Target == "" || strings.Contains(e.Target, "\\") {
+		return fmt.Errorf("databackup: 硬链接条目 %s/%s 字段非法（target 需正斜杠且 size=0）", e.Root, e.Path)
+	}
+	if err := validateRelEntryPath(e.Target); err != nil {
+		return fmt.Errorf("databackup: 硬链接条目 %s/%s target 非法: %w", e.Root, e.Path, err)
+	}
+	if e.Target == e.Path {
+		return fmt.Errorf("databackup: 硬链接条目 %s/%s 不能指向自身", e.Root, e.Path)
+	}
+	return nil
 }
 
 func (v *archiveVerifier) compareExpectedEntries(expected map[string]Entry) error {
@@ -403,7 +459,7 @@ func validateExternalFileRecords(m Manifest, entries map[string]Entry) error {
 		}
 		seenName[spec.Name], seenPath[rel] = struct{}{}, struct{}{}
 		entry, ok := entries[entryKey(ExternalFilesRootID, filepath.ToSlash(rel))]
-		if !ok || entry.Type != "file" {
+		if !ok || entry.Type != EntryTypeFile {
 			return fmt.Errorf("databackup: manifest.ExternalFiles 缺少对应归档条目: %s/%s", ExternalFilesRootID, spec.ArchivePath)
 		}
 	}
@@ -421,12 +477,12 @@ func compareEntries(exp, act Entry) error {
 		return fmt.Errorf("databackup: 条目 %s/%s mtime 不符（manifest=%d 实际=%d）", exp.Root, exp.Path, exp.MtimeNS, act.MtimeNS)
 	}
 	switch exp.Type {
-	case "file":
+	case EntryTypeFile:
 		if exp.Size != act.Size || exp.SHA256 != act.SHA256 {
 			return fmt.Errorf("databackup: 文件 %s/%s 校验不符（size=%d/%d sha=%s/%s）",
 				exp.Root, exp.Path, exp.Size, act.Size, exp.SHA256, act.SHA256)
 		}
-	case "hardlink", "symlink":
+	case EntryTypeHardlink, EntryTypeSymlink:
 		if exp.Target != act.Target {
 			return fmt.Errorf("databackup: 链接 %s/%s 目标不符（manifest=%q 实际=%q）", exp.Root, exp.Path, exp.Target, act.Target)
 		}

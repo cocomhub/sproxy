@@ -243,7 +243,7 @@ func restoreStagingDirMetadata(journal *RestoreJournal, manifest *Manifest) erro
 	}
 	dirsByRoot := map[string][]Entry{}
 	for _, e := range manifest.Entries {
-		if e.Type == "dir" {
+		if e.Type == EntryTypeDir {
 			dirsByRoot[e.Root] = append(dirsByRoot[e.Root], e)
 		}
 	}

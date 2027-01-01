@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 type restoreExtractVerifier struct {
@@ -199,24 +200,24 @@ func closeRootMap(roots map[string]*os.Root) {
 func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, tr io.Reader, exp Entry, hooks restoreHooks) error {
 	switch hdr.Typeflag {
 	case tar.TypeDir:
-		if exp.Type != "dir" || hdr.Size != 0 || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
+		if exp.Type != EntryTypeDir || hdr.Size != 0 || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
 			return fmt.Errorf("databackup: 目录条目 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
 		return extractDir(root, relOS, hdr)
 	case tar.TypeReg:
-		if exp.Type != "file" || hdr.Size != exp.Size || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
+		if exp.Type != EntryTypeFile || hdr.Size != exp.Size || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
 			return fmt.Errorf("databackup: 文件条目 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
 		return extractFile(root, relOS, hdr, tr, exp, hooks)
 	case tar.TypeSymlink:
-		target := filepath.ToSlash(hdr.Linkname)
-		if exp.Type != "symlink" || target != exp.Target {
+		target := normalizeArchiveSymlinkTarget(hdr.Linkname)
+		if exp.Type != EntryTypeSymlink || target != exp.Target {
 			return fmt.Errorf("databackup: 符号链接 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
-		return extractSymlink(root, relOS, hdr)
+		return extractSymlink(root, relOS, target)
 	case tar.TypeLink:
 		targetRoot, targetRel, err := parseRootArchivePath(hdr.Linkname)
-		if err != nil || targetRoot != rootID || exp.Type != "hardlink" || targetRel != exp.Target {
+		if err != nil || targetRoot != rootID || exp.Type != EntryTypeHardlink || targetRel != exp.Target {
 			return fmt.Errorf("databackup: 硬链接 %s/%s 目标非法或与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
 		return extractHardlink(root, rootID, relOS, targetRel)
@@ -282,14 +283,18 @@ func writeExtractedFile(f *os.File, rel string, hdr *tar.Header, tr io.Reader, e
 	return f.Sync()
 }
 
-func extractSymlink(root *os.Root, rel string, hdr *tar.Header) error {
-	if err := validateSymlinkTarget(filepath.ToSlash(rel), hdr.Linkname); err != nil {
-		return fmt.Errorf("databackup: 符号链接 %s 目标 %q 不安全: %w", rel, hdr.Linkname, err)
+func extractSymlink(root *os.Root, rel, target string) error {
+	target = normalizeArchiveSymlinkTarget(target)
+	if err := validateSymlinkTarget(filepath.ToSlash(rel), target); err != nil {
+		return fmt.Errorf("databackup: 符号链接 %s 目标 %q 不安全: %w", rel, target, err)
 	}
 	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return err
 	}
-	if err := root.Symlink(hdr.Linkname, rel); err != nil {
+	if err := root.Symlink(filepath.FromSlash(target), rel); err != nil {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("databackup: 创建符号链接 %s 失败（Windows 需管理员或开发者模式符号链接权限）: %w", rel, err)
+		}
 		return fmt.Errorf("databackup: 创建符号链接 %s 失败: %w", rel, err)
 	}
 	return nil
