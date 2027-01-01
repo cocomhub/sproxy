@@ -391,3 +391,108 @@ func TestNewBackend_MetaFaceWired(t *testing.T) {
 		t.Fatal("clusterFS 必须实现 meta.Provider（否则 trusted.Wrap 会套 TrustedVolumeFS 导致键空间错位）")
 	}
 }
+
+// fakeClusterUnderlying 是 clusterFS.fs 的最小替身：记录收到（已归一）的路径，
+// 供断言「holderRel 归一后才落到持有侧 FS」。
+type fakeClusterUnderlying struct {
+	gotPath  string
+	gotRange bool
+}
+
+func (f *fakeClusterUnderlying) Stat(_ context.Context, p string) (*syncpkg.Entry, error) {
+	f.gotPath = p
+	return &syncpkg.Entry{Name: "f", Path: p, Size: 3}, nil
+}
+func (f *fakeClusterUnderlying) ListDir(_ context.Context, p string) ([]syncpkg.Entry, error) {
+	f.gotPath = p
+	return []syncpkg.Entry{{Name: "a", Path: p + "/a"}}, nil
+}
+func (f *fakeClusterUnderlying) OpenRead(_ context.Context, p string) (io.ReadCloser, error) {
+	f.gotPath = p
+	return io.NopCloser(strings.NewReader("abc")), nil
+}
+func (f *fakeClusterUnderlying) WriteFile(context.Context, syncpkg.LogicalKey, string, io.Reader, int64, int64) error {
+	return nil
+}
+func (f *fakeClusterUnderlying) Rename(context.Context, string, string) error { return nil }
+func (f *fakeClusterUnderlying) Delete(context.Context, string) error         { return nil }
+func (f *fakeClusterUnderlying) MakeDir(context.Context, string) error        { return nil }
+
+// rangeUnderlying 额外实现 RangeReader（集群出口的区间读透传依赖它）。
+type rangeUnderlying struct{ fakeClusterUnderlying }
+
+func (f *rangeUnderlying) OpenRangeRead(_ context.Context, p string, off, size int64) (io.ReadCloser, error) {
+	f.gotPath = p
+	f.gotRange = true
+	return io.NopCloser(strings.NewReader("abc")), nil
+}
+
+// TestClusterFS_PassthroughNormalizesPath 锁定 Stat/ListDir/OpenRead 三个读方法都经
+// holderRel 归一后才落到持有侧 FS（带 holder_path 前缀 + 已剥 owner 前缀）。
+func TestClusterFS_PassthroughNormalizesPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	up := &fakeClusterUnderlying{}
+	cf := &clusterFS{fs: up, cfg: egressConfig{HolderPath: "sub"}, volName: "eg1"}
+
+	if _, err := cf.Stat(ctx, "alice/user/docs/f.bin"); err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if up.gotPath != "sub/docs/f.bin" {
+		t.Fatalf("Stat 收到的持有侧路径 = %q，want sub/docs/f.bin", up.gotPath)
+	}
+	if _, err := cf.ListDir(ctx, "alice/user/docs"); err != nil {
+		t.Fatalf("ListDir: %v", err)
+	}
+	if up.gotPath != "sub/docs" {
+		t.Fatalf("ListDir 收到的持有侧路径 = %q，want sub/docs", up.gotPath)
+	}
+	if _, err := cf.OpenRead(ctx, "bob/user/x/y.txt"); err != nil {
+		t.Fatalf("OpenRead: %v", err)
+	}
+	if up.gotPath != "sub/x/y.txt" {
+		t.Fatalf("OpenRead 收到的持有侧路径 = %q，want sub/x/y.txt", up.gotPath)
+	}
+	// 非法 owner key（剥前缀后为空）⇒ 三个方法都在**到达持有侧之前**报错。
+	for _, call := range []func() error{
+		func() error { _, err := cf.Stat(ctx, "user/"); return err },
+		func() error { _, err := cf.ListDir(ctx, "user/"); return err },
+		func() error { _, err := cf.OpenRead(ctx, "user/"); return err },
+	} {
+		if err := call(); err == nil {
+			t.Fatal("空 rel 必须报错（不得到达持有侧 FS）")
+		}
+	}
+}
+
+// TestClusterFS_OpenRangeRead 锁定区间读两条路径：
+// 底层实现 RangeReader ⇒ 透传归一后的路径；底层未实现 ⇒ 明确报错（不静默整读）。
+func TestClusterFS_OpenRangeRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	up := &rangeUnderlying{}
+	cf := &clusterFS{fs: up, cfg: egressConfig{HolderPath: "sub"}}
+	rc, err := cf.OpenRangeRead(ctx, "alice/user/docs/f.bin", 1, 2)
+	if err != nil {
+		t.Fatalf("OpenRangeRead: %v", err)
+	}
+	_ = rc.Close()
+	if !up.gotRange || up.gotPath != "sub/docs/f.bin" {
+		t.Fatalf("区间读应透传归一后的路径，got path=%q range=%v", up.gotPath, up.gotRange)
+	}
+
+	plain := &fakeClusterUnderlying{}
+	cf2 := &clusterFS{fs: plain, cfg: egressConfig{}}
+	if _, err := cf2.OpenRangeRead(ctx, "alice/user/x", 0, 1); err == nil {
+		t.Fatal("底层未实现 RangeReader 时必须报错（不得静默整读）")
+	}
+}
+
+// TestClusterFS_RenameReadOnly 锁定 Rename 与其它写方法同样 fail-closed（出口只读）。
+func TestClusterFS_RenameReadOnly(t *testing.T) {
+	t.Parallel()
+	cf := &clusterFS{fs: &fakeClusterUnderlying{}, cfg: egressConfig{}}
+	if err := cf.Rename(context.Background(), "a", "b"); !errors.Is(err, errEgressReadOnly) {
+		t.Fatalf("Rename 应返回 errEgressReadOnly，got %v", err)
+	}
+}
