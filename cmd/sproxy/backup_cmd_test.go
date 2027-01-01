@@ -282,8 +282,8 @@ func TestBackupCLI_RejectsUnsafeEncryptKey(t *testing.T) {
 		err = runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
 			Output: filepath.Join(base, "b.tar.gz"), Offline: true, EncryptKeyFile: wideKey,
 		}, &out)
-		if err == nil || !strings.Contains(err.Error(), "权限过宽") {
-			t.Fatalf("权限过宽密钥应拒绝, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "权限过宽") || !strings.Contains(err.Error(), "chmod 600") {
+			t.Fatalf("权限过宽密钥应拒绝并提示 chmod 600, got %v", err)
 		}
 	}
 }
