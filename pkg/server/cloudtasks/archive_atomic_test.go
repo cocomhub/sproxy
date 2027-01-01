@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -58,9 +59,7 @@ func TestCreateTarGz_AtomicCommitOnSuccess(t *testing.T) {
 	if _, serr := root.Stat("out/ok.tar.gz"); serr != nil {
 		t.Fatalf("最终归档必须存在：%v", serr)
 	}
-	if _, serr := root.Stat("out/ok.tar.gz" + archiveTmpSuffix); !os.IsNotExist(serr) {
-		t.Fatalf("成功后 .part 必须消失，实际 %v", serr)
-	}
+	assertNoArchivePartFiles(t, root, "out/ok.tar.gz")
 	// 内容可解（tar.gz 完整）
 	rf, rerr := root.OpenFile("out/ok.tar.gz", os.O_RDONLY, 0)
 	if rerr != nil {
@@ -113,8 +112,24 @@ func assertNoArchiveArtifacts(t *testing.T, root *storage.Root, rel string) {
 	if _, err := root.Stat(rel); !os.IsNotExist(err) {
 		t.Fatalf("失败后最终归档不得存在：%v", err)
 	}
-	if _, err := root.Stat(rel + archiveTmpSuffix); !os.IsNotExist(err) {
-		t.Fatalf("失败后 .part 应被清理（除非进程被杀）：%v", err)
+	assertNoArchivePartFiles(t, root, rel)
+}
+
+// assertNoArchivePartFiles 检查该归档名对应的任意工作文件（<rel>.part.*）均不存在。
+func assertNoArchivePartFiles(t *testing.T, root *storage.Root, rel string) {
+	t.Helper()
+	entries, err := root.ReadDir(filepath.ToSlash(filepath.Dir(rel)))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		t.Fatalf("ReadDir %s: %v", filepath.Dir(rel), err)
+	}
+	prefix := filepath.Base(rel) + archiveTmpSuffix
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) {
+			t.Fatalf("工作文件未清理: %s", e.Name())
+		}
 	}
 }
 
@@ -148,16 +163,18 @@ func TestOpenArchiveOutput_WritesPartialNotFinal(t *testing.T) {
 	if err := root.MkdirAll("out", 0o755); err != nil {
 		t.Fatalf("MkdirAll out: %v", err)
 	}
-	w, created, err := openArchiveOutput(root, "out/a.tar.gz")
+	w, partRel, created, err := openArchiveOutput(root, "out/a.tar.gz")
 	if err != nil || !created {
 		t.Fatalf("openArchiveOutput: created=%v err=%v", created, err)
 	}
-
 	if _, serr := root.Stat("out/a.tar.gz"); !os.IsNotExist(serr) {
 		t.Fatalf("写入期间**最终名不得存在**（SIGKILL 会留下半成品）；实际 %v", serr)
 	}
-	if _, serr := root.Stat("out/a.tar.gz" + archiveTmpSuffix); serr != nil {
-		t.Fatalf("写入必须落在 .part：%v", serr)
+	if !strings.HasPrefix(partRel, "out/a.tar.gz"+archiveTmpSuffix+".") {
+		t.Fatalf("工作文件必须是 <rel>.part.<unique>，got %q", partRel)
+	}
+	if _, serr := root.Stat(partRel); serr != nil {
+		t.Fatalf("写入必须落在本请求工作文件：%v", serr)
 	}
 	if cerr := w.Close(); cerr != nil { // Windows：必须关闭句柄，否则测试清理失败
 		t.Fatalf("Close: %v", cerr)
@@ -173,12 +190,15 @@ func TestOpenArchiveOutput_PartExistsMeansNotCommitted(t *testing.T) {
 		t.Fatalf("MkdirAll out: %v", err)
 	}
 	writeArchiveTestFile(t, root, "out/b.tar.gz"+archiveTmpSuffix, []byte("stale-half"))
-	w, created, err := openArchiveOutput(root, "out/b.tar.gz")
+	w, partRel, created, err := openArchiveOutput(root, "out/b.tar.gz")
 	if err != nil {
 		t.Fatalf("陈旧 .part 不应阻止重新归档：%v", err)
 	}
 	if !created {
 		t.Fatal("陈旧 .part 应被视为未完成 ⇒ created=true")
+	}
+	if partRel == "out/b.tar.gz"+archiveTmpSuffix {
+		t.Fatalf("不得复用固定 .part 路径")
 	}
 	_ = w.Close()
 }
@@ -191,7 +211,7 @@ func TestOpenArchiveOutput_ExistingFinalRejected(t *testing.T) {
 		t.Fatalf("MkdirAll out: %v", err)
 	}
 	writeArchiveTestFile(t, root, "out/c.tar.gz", []byte("existing"))
-	_, created, err := openArchiveOutput(root, "out/c.tar.gz")
+	_, _, created, err := openArchiveOutput(root, "out/c.tar.gz")
 	if err != nil {
 		t.Fatalf("应返回 (nil,false,nil) 表示已存在：%v", err)
 	}
