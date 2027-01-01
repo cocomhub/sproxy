@@ -965,7 +965,8 @@ n
 
 - `q=`：在**全量**上做大小写不敏感的子串匹配（`id` / `volume` / `path` / `kind` / `status` /
   `detail` / `last_error`）。**过滤在服务端**——前端只在已取回子集上过滤会变成「假筛选」。
-- `offset=` / `limit=`：**过滤之后**再分页；`limit<=0` ⇒ 全部（向后兼容），上界 1000。
+- `offset=` / `limit=`：**过滤之后**再分页；`limit=0` ⇒ 全部（向后兼容），上界 1000；
+  显式非法值（非整数 / 负数）⇒ `400`（不静默回落默认/全量）。
 - 响应：`{total, stats, items, status?, volume?, kind?, q?, offset, limit, has_more}`。
   `total` 是**匹配总数**（不受分页影响），`has_more` 供分页 UI 判断；`items` 空集合是 `[]` 不是 `null`。
 - 导出全量：`?limit=0`（保留筛选参数）——Web UI 的「导出 CSV」即如此取数（否则只导出当前页，
