@@ -105,7 +105,7 @@ func (h *Handlers) volumeStatusMeta(v volume.Volume, owner string) (int64, bool,
 	state := volumeStateHealthy           // 本地卷恒 healthy
 	if v.Type != "" && v.Type != volume.TypeLocal {
 		if be := h.volSet.ExternalFor(v.Owner, v.Name); be != nil {
-			state = h.externalVolumeState(v.Name, be)
+			state = h.externalVolumeState(volume.VolumeInstanceKey(v.Owner, v.Name), v.Name, be)
 		}
 	}
 	return usage, usageKnown, state
@@ -134,12 +134,12 @@ const (
 )
 
 // externalVolumeState 返回外部卷健康状态：缓存/单飞/告警全部下沉到 volumehealth（R78 瘦身）。
-func (h *Handlers) externalVolumeState(name string, be registry.ExternalBackend) string {
+func (h *Handlers) externalVolumeState(key, label string, be registry.ExternalBackend) string {
 	probe, ok := be.(registry.HealthProbe)
 	if !ok {
 		return volumeStateUnknown
 	}
-	return h.volumeHealthProber().State(name, probe)
+	return h.volumeHealthProber().StateFor(key, label, probe)
 }
 
 // volumeHealthProber 惰性构造探测缓存（告警回调在调用时读取 h.alertEngine，支持后注入）。
