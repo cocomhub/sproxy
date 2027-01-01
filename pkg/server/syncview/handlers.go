@@ -24,6 +24,19 @@ import (
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 )
 
+// decodeSyncRequest 严格解析同步任务写入口请求体：拒绝未知字段与尾部多余内容。
+func decodeSyncRequest(r *http.Request, dst any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("请求体含多余内容")
+	}
+	return nil
+}
+
 // syncCreateTask 处理 POST /api/sync/tasks（创建并启动同步任务）。
 func (s *Service) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
 	if s.mgr() == nil {
@@ -32,11 +45,17 @@ func (s *Service) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
 
-	var req syncmgr.CreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// `owner` 允许出现但被忽略（既有契约：客户端不可伪造，Owner=json:"-"，服务端由 actor 派生）。
+	// 严格解码仍拒绝其它未知字段。
+	var wire struct {
+		syncmgr.CreateRequest
+		Owner json.RawMessage `json:"owner,omitempty"`
+	}
+	if err := decodeSyncRequest(r, &wire); err != nil {
 		sendJSONResponse(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
 		return
 	}
+	req := wire.CreateRequest
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
@@ -141,7 +160,7 @@ func (s *Service) HandleRetryTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Files []string `json:"files"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSyncRequest(r, &req); err != nil {
 		sendJSONResponse(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
 		return
 	}

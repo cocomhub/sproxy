@@ -2983,7 +2983,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ### POST /api/sync/tasks
 
-创建并启动同步任务。请求体 JSON（对齐 `syncmgr.CreateRequest`）：
+创建并启动同步任务。请求体为严格 JSON（未知字段 / 尾部多余内容 ⇒ 400，对齐 `syncmgr.CreateRequest`）：
 
 ```json
 {"direction": "push", "remote": "r1", "src": "", "dst": "", "recursive": true,
@@ -3014,7 +3014,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ### POST /api/sync/tasks/{id}/retry
 
-对任务的失败文件发起单文件重试（roadmap 4.3 P1「失败可重试单个文件」）。请求体 JSON：
+对任务的失败文件发起单文件重试（roadmap 4.3 P1「失败可重试单个文件」）。请求体为严格 JSON（未知字段 / 尾部多余内容 ⇒ 400）：
 
 ```json
 {"files": ["dir/a.txt", "b.txt"]}
