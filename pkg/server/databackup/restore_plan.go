@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"golang.org/x/text/unicode/norm"
 )
 
 // RestoreOptions 控制恢复计划/执行。
@@ -39,6 +40,9 @@ type RestoreOptions struct {
 	// ArchiveSHA256 是可选的期望归档摘要（磁盘字节 sha256）；非空时 ApplyRestore 在
 	// 同一次打开/校验归档流时核对，防止 plan 校验后归档被替换。
 	ArchiveSHA256 string `json:"-"`
+	// TargetOS 是恢复目标平台校验口径（linux|darwin|windows；空=runtime.GOOS）；
+	// 用于跨平台预检（macOS 大小写/Unicode 冲突、路径长度、setuid 告警；Windows 非法名）。
+	TargetOS string `json:"-"`
 }
 
 // RestoreRoot 是恢复计划中的一条 root 映射。
@@ -68,6 +72,7 @@ type RestorePlan struct {
 	PathMap     []PathMapping        `json:"path_map"`
 	ConfigOut   string               `json:"config_out,omitempty"`
 	JournalPath string               `json:"journal_path"`
+	TargetOS    string               `json:"target_os,omitempty"`
 	Warnings    []string             `json:"warnings,omitempty"`
 	External    []ExternalDependency `json:"external_dependencies,omitempty"`
 }
@@ -80,7 +85,11 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if err := validateRootCoverageGraph(manifest.Roots); err != nil {
 		return nil, err
 	}
-	if err := validateRestoreEntryPathsForPlatform(manifest); err != nil {
+	targetOS, osErr := normalizeRestoreTargetOS(opts.TargetOS)
+	if osErr != nil {
+		return nil, osErr
+	}
+	if err := validateRestoreEntryPathsForOS(manifest, targetOS); err != nil {
 		return nil, err
 	}
 	if err := validateRestoreLayoutVersions(manifest); err != nil {
@@ -89,6 +98,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	plan := &RestorePlan{
 		ArchivePath: archivePath, Profile: manifest.Profile, Manifest: manifest,
 		JournalPath: strings.TrimSpace(opts.JournalPath), External: manifest.ExternalDependencies,
+		TargetOS: targetOS,
 	}
 	physical, err := resolvePhysicalTargets(manifest, opts)
 	if err != nil {
@@ -101,6 +111,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	plan.Roots, plan.PathMap, plan.Warnings = roots, mappings, warnings
 	plan.Warnings = append(plan.Warnings, restoreDependencyWarnings(manifest)...)
 	plan.Warnings = append(plan.Warnings, existingPreRestoreWarnings(plan)...)
+	plan.Warnings = append(plan.Warnings, darwinSpecialModeWarnings(manifest, targetOS)...)
 	if manifest.Profile == ProfileConfig {
 		plan.Warnings = append(plan.Warnings, "config profile 仅恢复配置，不包含数据 root；storage_root/卷/cache/state_store 等绝对路径不会自动改写，请在启动前按新环境调整")
 	}
@@ -147,39 +158,109 @@ func validateRestorePathSafety(plan *RestorePlan) error {
 	return nil
 }
 
-// validateRestoreEntryPathsForPlatform 防跨平台恢复静默覆盖/非法路径：
-// Windows（大小写不敏感）上拒绝大小写折叠冲突与非法/保留设备名；机制 fail-closed。
-func validateRestoreEntryPathsForPlatform(manifest Manifest) error {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+func normalizeRestoreTargetOS(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" || v == "auto" {
+		return runtime.GOOS, nil
+	}
+	switch v {
+	case "linux", "darwin", "windows":
+		return v, nil
+	default:
+		return "", fmt.Errorf("databackup: 不支持的 --target-os %q（仅 linux|darwin|windows）", raw)
+	}
+}
+
+// validateRestoreEntryPathsForOS 防跨平台恢复静默覆盖/非法路径：
+// Windows/darwin 大小写不敏感冲突；darwin 额外检查 Unicode NFC 归一化冲突与路径长度。
+func validateRestoreEntryPathsForOS(manifest Manifest, goos string) error {
+	if goos != "windows" && goos != "darwin" {
 		return nil
 	}
 	type pathKey struct{ root, path string }
 	seenFold := make(map[string]pathKey, len(manifest.Entries))
+	var seenNorm map[string]pathKey
+	if goos == "darwin" {
+		seenNorm = make(map[string]pathKey, len(manifest.Entries))
+	}
 	for _, e := range manifest.Entries {
-		if err := validatePlatformEntryPath(e.Path); err != nil {
+		if err := validatePlatformEntryPathForOS(e.Path, goos); err != nil {
 			return fmt.Errorf("databackup: 条目 %s/%s 在目标平台不安全: %w", e.Root, e.Path, err)
 		}
-		fold := e.Root + "/" + strings.ToLower(e.Path)
 		cur := pathKey{root: e.Root, path: e.Path}
-		if prev, ok := seenFold[fold]; ok && prev != cur {
+		foldKey := e.Root + "/" + strings.ToLower(e.Path)
+		if prev, ok := seenFold[foldKey]; ok && prev != cur {
 			return fmt.Errorf("databackup: 条目 %s/%s 与 %s/%s 在当前平台大小写冲突（拒绝静默覆盖）",
 				e.Root, e.Path, prev.root, prev.path)
 		}
-		seenFold[fold] = cur
+		seenFold[foldKey] = cur
+		if seenNorm == nil {
+			continue
+		}
+		normKey := e.Root + "/" + strings.ToLower(norm.NFC.String(e.Path))
+		if prev, ok := seenNorm[normKey]; ok && prev != cur {
+			return fmt.Errorf("databackup: 条目 %s/%s 与 %s/%s 在当前平台 Unicode 归一化冲突（拒绝静默覆盖）",
+				e.Root, e.Path, prev.root, prev.path)
+		}
+		seenNorm[normKey] = cur
 	}
 	return nil
 }
 
-func validatePlatformEntryPath(rel string) error {
-	if runtime.GOOS != "windows" {
+func validatePlatformEntryPathForOS(rel, goos string) error {
+	switch goos {
+	case "windows":
+		for seg := range strings.SplitSeq(rel, "/") {
+			if err := validateWindowsPathSegment(seg); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "darwin":
+		return validateDarwinEntryPath(rel)
+	default:
 		return nil
 	}
+}
+
+func validateDarwinEntryPath(rel string) error {
+	const maxDarwinPathBytes = 1024
+	const maxDarwinComponentBytes = 255
+	if len(rel) > maxDarwinPathBytes {
+		return fmt.Errorf("路径总长度 %d 字节超过 macOS 上限 %d", len(rel), maxDarwinPathBytes)
+	}
 	for seg := range strings.SplitSeq(rel, "/") {
-		if err := validateWindowsPathSegment(seg); err != nil {
-			return err
+		if len(seg) > maxDarwinComponentBytes {
+			return fmt.Errorf("路径段 %q 长度 %d 字节超过 macOS 上限 %d", seg, len(seg), maxDarwinComponentBytes)
+		}
+		for _, r := range seg {
+			if r < 0x20 {
+				return fmt.Errorf("路径段 %q 含控制字符", seg)
+			}
 		}
 	}
 	return nil
+}
+
+func darwinSpecialModeWarnings(manifest Manifest, goos string) []string {
+	if goos != "darwin" {
+		return nil
+	}
+	var count int
+	var sample string
+	for _, e := range manifest.Entries {
+		if e.Mode&0o6000 == 0 {
+			continue
+		}
+		count++
+		if sample == "" {
+			sample = e.Root + "/" + e.Path
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("macOS 恢复：%d 个条目含 setuid/setgid 位（如 %s），非 root 用户可能无法保留该位", count, sample)}
 }
 
 func validateWindowsPathSegment(seg string) error {
