@@ -161,15 +161,17 @@ func listKeyPassesCursor(key string, q listObjectsQuery) bool {
 	if q.Prefix != "" && !strings.HasPrefix(key, q.Prefix) {
 		return false
 	}
-	if q.StartAfter != "" && key <= q.StartAfter {
+	itemKey := key
+	if cp, ok := commonPrefixOf(key, q.Prefix, q.Delimiter); ok {
+		itemKey = cp
+	}
+	// start-after 与 continuation-token/v1 marker 同口径：都按聚合后的项键比较，
+	// 否则 start-after=dir/ 时 dir/ 下的原始键仍通过过滤、CommonPrefix dir/ 被重复返回。
+	if q.StartAfter != "" && itemKey <= q.StartAfter {
 		return false
 	}
 	if q.Token == "" {
 		return true
-	}
-	itemKey := key
-	if cp, ok := commonPrefixOf(key, q.Prefix, q.Delimiter); ok {
-		itemKey = cp
 	}
 	return itemKey > q.Token
 }
