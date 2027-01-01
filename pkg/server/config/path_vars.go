@@ -104,12 +104,21 @@ func resolveConfigPaths(c *Config, opts PathLoadOptions) error {
 	if err != nil {
 		return err
 	}
+	usedVars := false
 	baseDir, err := resolveBaseDir(c.BaseDir, vars, opts)
 	if err != nil {
 		return err
 	}
 	c.BaseDir = baseDir
-	return resolveAllConfigPathFields(c, vars, baseDir)
+	if err := resolveAllConfigPathFields(c, vars, baseDir, &usedVars); err != nil {
+		return err
+	}
+	if usedVars {
+		c.resolvedPathVars = cloneStringMap(vars)
+	} else {
+		c.resolvedPathVars = nil
+	}
+	return nil
 }
 
 func collectPathVars(c *Config, opts PathLoadOptions) (map[string]string, error) {
@@ -340,20 +349,27 @@ func resolvePathField(raw, field string, vars map[string]string, baseDir string)
 	return expanded, nil
 }
 
-func resolveAllConfigPathFields(c *Config, vars map[string]string, baseDir string) error {
-	if err := resolveCorePathFields(c, vars, baseDir); err != nil {
+func resolveAllConfigPathFields(c *Config, vars map[string]string, baseDir string, usedVars *bool) error {
+	if err := resolveCorePathFields(c, vars, baseDir, usedVars); err != nil {
 		return err
 	}
-	if err := resolvePeerPathFields(c, vars, baseDir); err != nil {
+	if err := resolvePeerPathFields(c, vars, baseDir, usedVars); err != nil {
 		return err
 	}
-	if err := resolveVolumePathFields(c, vars, baseDir); err != nil {
+	if err := resolveVolumePathFields(c, vars, baseDir, usedVars); err != nil {
 		return err
 	}
-	return resolveCachePoolPathFields(c, vars, baseDir)
+	return resolveCachePoolPathFields(c, vars, baseDir, usedVars)
 }
 
-func resolveCorePathFields(c *Config, vars map[string]string, baseDir string) error {
+func resolveTrackedPathField(raw, field string, vars map[string]string, baseDir string, usedVars *bool) (string, error) {
+	if usedVars != nil && strings.Contains(raw, "${") {
+		*usedVars = true
+	}
+	return resolvePathField(raw, field, vars, baseDir)
+}
+
+func resolveCorePathFields(c *Config, vars map[string]string, baseDir string, usedVars *bool) error {
 	fields := []struct {
 		name string
 		ptr  *string
@@ -381,7 +397,7 @@ func resolveCorePathFields(c *Config, vars map[string]string, baseDir string) er
 		{"resolve_ffprobe_path", &c.ResolveFFProbePath},
 	}
 	for _, f := range fields {
-		val, err := resolvePathField(*f.ptr, f.name, vars, baseDir)
+		val, err := resolveTrackedPathField(*f.ptr, f.name, vars, baseDir, usedVars)
 		if err != nil {
 			return err
 		}
@@ -390,10 +406,10 @@ func resolveCorePathFields(c *Config, vars map[string]string, baseDir string) er
 	return nil
 }
 
-func resolvePeerPathFields(c *Config, vars map[string]string, baseDir string) error {
+func resolvePeerPathFields(c *Config, vars map[string]string, baseDir string, usedVars *bool) error {
 	for i := range c.Hub.Federation.Peers {
 		name := fmt.Sprintf("hub.federation.peers[%d].ca_file", i)
-		val, err := resolvePathField(c.Hub.Federation.Peers[i].CAFile, name, vars, baseDir)
+		val, err := resolveTrackedPathField(c.Hub.Federation.Peers[i].CAFile, name, vars, baseDir, usedVars)
 		if err != nil {
 			return err
 		}
@@ -402,22 +418,22 @@ func resolvePeerPathFields(c *Config, vars map[string]string, baseDir string) er
 	return nil
 }
 
-func resolveVolumePathFields(c *Config, vars map[string]string, baseDir string) error {
+func resolveVolumePathFields(c *Config, vars map[string]string, baseDir string, usedVars *bool) error {
 	for i := range c.Volumes {
 		vc := &c.Volumes[i]
-		val, err := resolvePathField(vc.Root, fmt.Sprintf("volumes[%d].root", i), vars, baseDir)
+		val, err := resolveTrackedPathField(vc.Root, fmt.Sprintf("volumes[%d].root", i), vars, baseDir, usedVars)
 		if err != nil {
 			return err
 		}
 		vc.Root = val
-		if err := resolveVolumeExtraPaths(vc, i, vars, baseDir); err != nil {
+		if err := resolveVolumeExtraPaths(vc, i, vars, baseDir, usedVars); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func resolveVolumeExtraPaths(vc *VolumeConfig, idx int, vars map[string]string, baseDir string) error {
+func resolveVolumeExtraPaths(vc *VolumeConfig, idx int, vars map[string]string, baseDir string, usedVars *bool) error {
 	if vc.Extra == nil {
 		return nil
 	}
@@ -433,7 +449,7 @@ func resolveVolumeExtraPaths(vc *VolumeConfig, idx int, vars map[string]string, 
 		if !ok {
 			continue
 		}
-		expanded, err := resolvePathField(raw, fmt.Sprintf("volumes[%d].extra.%s", idx, k), vars, baseDir)
+		expanded, err := resolveTrackedPathField(raw, fmt.Sprintf("volumes[%d].extra.%s", idx, k), vars, baseDir, usedVars)
 		if err != nil {
 			return err
 		}
@@ -442,11 +458,11 @@ func resolveVolumeExtraPaths(vc *VolumeConfig, idx int, vars map[string]string, 
 	return nil
 }
 
-func resolveCachePoolPathFields(c *Config, vars map[string]string, baseDir string) error {
+func resolveCachePoolPathFields(c *Config, vars map[string]string, baseDir string, usedVars *bool) error {
 	for pi := range c.CachePools {
 		for si := range c.CachePools[pi].Storages {
 			name := fmt.Sprintf("cache_pools[%d].storages[%d].path", pi, si)
-			val, err := resolvePathField(c.CachePools[pi].Storages[si].Path, name, vars, baseDir)
+			val, err := resolveTrackedPathField(c.CachePools[pi].Storages[si].Path, name, vars, baseDir, usedVars)
 			if err != nil {
 				return err
 			}
@@ -454,6 +470,36 @@ func resolveCachePoolPathFields(c *Config, vars map[string]string, baseDir strin
 		}
 	}
 	return nil
+}
+
+// PathResolveSnapshot 是加载期解析结果快照（供备份 manifest 记录，恢复时还原旧路径）。
+type PathResolveSnapshot struct {
+	BaseDir   string
+	Variables map[string]string
+}
+
+// PathResolveSnapshot 返回配置加载时使用的 base_dir 与路径变量值（副本）。
+func (c *Config) PathResolveSnapshot() PathResolveSnapshot {
+	if c == nil {
+		return PathResolveSnapshot{}
+	}
+	baseDir := c.BaseDir
+	return PathResolveSnapshot{BaseDir: baseDir, Variables: cloneStringMap(c.resolvedPathVars)}
+}
+
+// ResolvePathExpression 按配置加载同口径展开 ${VAR} 并相对 baseDir 规范化为绝对路径。
+// 供 restore 把归档中的原始路径表达式还原为旧绝对路径（再走 root 映射重写）。
+func ResolvePathExpression(raw, baseDir string, vars map[string]string) (string, error) {
+	return resolvePathField(raw, "path", vars, baseDir)
+}
+
+func cloneStringMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	maps.Copy(out, m)
+	return out
 }
 
 func isResolvableVolumeExtraPathKey(key string) bool {

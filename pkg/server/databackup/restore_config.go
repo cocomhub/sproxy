@@ -30,6 +30,9 @@ func rewriteRestoreConfig(raw []byte, plan *RestorePlan, keepUnknown bool) ([]by
 		return nil, nil, fmt.Errorf("databackup: 归档配置根不是映射")
 	}
 	root := doc.Content[0]
+	if err := materializeOldConfigPaths(root, plan); err != nil {
+		return nil, nil, err
+	}
 	warnings := rewriteConfigRootPaths(root, plan)
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -45,6 +48,205 @@ func rewriteRestoreConfig(raw []byte, plan *RestorePlan, keepUnknown bool) ([]by
 		return nil, warnings, fmt.Errorf("databackup: 恢复配置校验/迁移失败: %w", err)
 	}
 	return migrated, warnings, nil
+}
+
+// materializeOldConfigPaths 在路径变量/base_dir 配置恢复时，先把白名单路径字段还原成旧绝对路径，
+// 再交给既有 root 映射/重定位逻辑改写；同时移除已展开的 base_dir/path_vars，避免新环境缺变量启动失败。
+func materializeOldConfigPaths(root *yaml.Node, plan *RestorePlan) error {
+	if plan == nil || (plan.Manifest.PathBaseDir == "" && len(plan.Manifest.PathVariables) == 0) {
+		return nil
+	}
+	oldBase := plan.Manifest.PathBaseDir
+	if oldBase == "" {
+		oldBase = plan.Manifest.WorkDir
+	}
+	r := &oldConfigPathResolver{baseDir: oldBase, vars: plan.Manifest.PathVariables}
+	if err := r.resolveAll(root); err != nil {
+		return err
+	}
+	removeYAMLMapKey(root, "base_dir")
+	removeYAMLMapKey(root, "path_vars")
+	return nil
+}
+
+type oldConfigPathResolver struct {
+	baseDir string
+	vars    map[string]string
+}
+
+func (r *oldConfigPathResolver) resolveNode(label string, n *yaml.Node) error {
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return nil
+	}
+	raw := strings.TrimSpace(n.Value)
+	if raw == "" {
+		return nil
+	}
+	val, err := config.ResolvePathExpression(raw, r.baseDir, r.vars)
+	if err != nil {
+		return fmt.Errorf("databackup: 解析旧配置路径 %s 失败: %w", label, err)
+	}
+	n.Value = val
+	return nil
+}
+
+func (r *oldConfigPathResolver) resolveMapKeys(m *yaml.Node, prefix string, keys ...string) error {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for _, key := range keys {
+		if n, ok := findYamlMapValue(m, key); ok {
+			if err := r.resolveNode(prefix+"."+key, n); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *oldConfigPathResolver) resolveAll(root *yaml.Node) error {
+	if err := r.resolveMapKeys(root, "", "storage_root", "repair_auto_backup_dir", "resolve_ffprobe_path"); err != nil {
+		return err
+	}
+	nested := []struct {
+		key  string
+		keys []string
+	}{
+		{"logging", []string{"file"}},
+		{"tls", []string{"cert_file", "key_file", "client_ca"}},
+		{"credential_store", []string{"master_key_file"}},
+		{"hub", []string{"persist_file", "dht_persist_file", "xfer_identity_file"}},
+		{"state_store", []string{"dir"}},
+		{"audit", []string{"archive_dir"}},
+		{"archive", []string{"key_file"}},
+		{"pikpak", []string{"binary_path", "install_dir", "download_dir", "secrets_dir"}},
+	}
+	for _, item := range nested {
+		if m, ok := findYamlMapValue(root, item.key); ok {
+			if err := r.resolveMapKeys(m, item.key, item.keys...); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.resolveNestedMaps(root); err != nil {
+		return err
+	}
+	if err := r.resolveVolumes(root); err != nil {
+		return err
+	}
+	return r.resolveCachePools(root)
+}
+
+func (r *oldConfigPathResolver) resolveNestedMaps(root *yaml.Node) error {
+	if err := r.resolveCredentialVaultPaths(root); err != nil {
+		return err
+	}
+	return r.resolveHubFederationPaths(root)
+}
+
+func (r *oldConfigPathResolver) resolveCredentialVaultPaths(root *yaml.Node) error {
+	cs, ok := findYamlMapValue(root, "credential_store")
+	if !ok {
+		return nil
+	}
+	vault, ok := findYamlMapValue(cs, "vault")
+	if !ok {
+		return nil
+	}
+	return r.resolveMapKeys(vault, "credential_store.vault", "token_file", "ca_file")
+}
+
+func (r *oldConfigPathResolver) resolveHubFederationPaths(root *yaml.Node) error {
+	hub, ok := findYamlMapValue(root, "hub")
+	if !ok {
+		return nil
+	}
+	fed, ok := findYamlMapValue(hub, "federation")
+	if !ok {
+		return nil
+	}
+	if err := r.resolveMapKeys(fed, "hub.federation", "persist_file"); err != nil {
+		return err
+	}
+	return r.resolveFederationPeerPaths(fed)
+}
+
+func (r *oldConfigPathResolver) resolveFederationPeerPaths(fed *yaml.Node) error {
+	peers, pok := findYamlMapValue(fed, "peers")
+	if !pok || peers.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for i, peer := range peers.Content {
+		if err := r.resolveMapKeys(peer, fmt.Sprintf("hub.federation.peers[%d]", i), "ca_file"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *oldConfigPathResolver) resolveVolumes(root *yaml.Node) error {
+	vols, ok := findYamlMapValue(root, "volumes")
+	if !ok || vols.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for i, vc := range vols.Content {
+		label := fmt.Sprintf("volumes[%d]", i)
+		if err := r.resolveMapKeys(vc, label, "root"); err != nil {
+			return err
+		}
+		extra, ok := findYamlMapValue(vc, "extra")
+		if !ok || extra.Kind != yaml.MappingNode {
+			continue
+		}
+		for _, key := range []string{"root", "local_root", "index_snapshot_path", "meta_cache_dir", "encrypt_key_file", "binary_path"} {
+			if err := r.resolveMapKeys(extra, label+".extra", key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *oldConfigPathResolver) resolveCachePools(root *yaml.Node) error {
+	if err := r.resolveLocalVolumeRoots(root); err != nil {
+		return err
+	}
+	pools, ok := findYamlMapValue(root, "cache_pools")
+	if !ok || pools.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for i, pool := range pools.Content {
+		if err := r.resolveCachePoolStorages(pool, i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *oldConfigPathResolver) resolveLocalVolumeRoots(root *yaml.Node) error {
+	seq, ok := findYamlMapValue(root, "local_volume_roots")
+	if !ok || seq.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for i, item := range seq.Content {
+		if err := r.resolveNode(fmt.Sprintf("local_volume_roots[%d]", i), item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *oldConfigPathResolver) resolveCachePoolStorages(pool *yaml.Node, poolIdx int) error {
+	storages, ok := findYamlMapValue(pool, "storages")
+	if !ok || storages.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for j, st := range storages.Content {
+		if err := r.resolveMapKeys(st, fmt.Sprintf("cache_pools[%d].storages[%d]", poolIdx, j), "path"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func rewriteConfigRootPaths(root *yaml.Node, plan *RestorePlan) []string {

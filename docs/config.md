@@ -73,6 +73,7 @@ tls:
 
 - 未定义变量、非法变量名、循环引用、未闭合占位符均 fail-closed；变量值可嵌套引用变量（最大深度 16）。
 - 推荐跨平台做法：主配置只写 `base_dir` + 相对路径 + 外部挂载点变量；各机器仅维护自己的 `sproxy.paths.yaml` / `sproxy.paths.env` 或环境变量；外部挂载盘使用真实绝对路径，**不建议用 symlink 挂载缓存池/外部卷**。
+- 备份/恢复：`backup plan/create` 在路径表达式实际使用变量时把 `path_base_dir` / `path_variables` 快照写入 manifest；`restore plan/apply` 先按旧 `base_dir`+变量把配置路径还原为旧绝对路径，再按 root 映射/`--target-base` 改写为新绝对路径，并从输出配置移除 `base_dir`/`path_vars`（避免新环境缺变量启动失败）。无变量/base_dir 的旧配置行为保持不变。
 
 ## 服务端配置（`sproxy.yaml`）
 
