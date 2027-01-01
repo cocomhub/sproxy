@@ -296,6 +296,12 @@ func (b *SignalBroker) HandleSignalPoll(w http.ResponseWriter, r *http.Request) 
 	// 其余 kind 的消息保留在队列，交给对应 kind 的消费者（破坏性消费不再吞掉
 	// 其他 kind 的信令）。空串匹配任意 kind。
 	kind := hub.SignalKind(r.URL.Query().Get("kind"))
+	switch kind {
+	case "", hub.SignalOffer, hub.SignalAnswer, hub.SignalCandidate:
+	default:
+		http.Error(w, "未知的 kind 过滤值（合法值：offer|answer|candidate）", http.StatusBadRequest)
+		return
+	}
 
 	// I32：覆盖写 deadline 为 pollTimeout + 2s 余量，解耦 server_timeouts.write
 	// 对长轮询的掐断（per-handler 覆盖已实测有效，不依赖全局 WriteTimeout）。
