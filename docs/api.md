@@ -1534,6 +1534,9 @@ Hub 统计。
 ### GET /api/stats
 
 服务端统计信息（文件数/大小/存储用量等；隧道内层裸注册，隧道加密即认证）。
+- **租户隔离**：认证用户统计本租户；回环无认证兜底（actor 空且合成 user Principal）按
+  anonymous 租户隔离（不再误当管理员遍历全局根）；无 Principal（旧单用户直调）或 admin 角色
+  返回全局聚合。
 
 - **统计不完整必须显式**（`partial` + `partial_reasons`，2026-12-04 读面契约）：
   - 轻量遍历有路径读不到被跳过 ⇒ `disk_usage.total_files/total_size` **偏小**（未装配配额层时

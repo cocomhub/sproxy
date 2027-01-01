@@ -25,6 +25,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/internal/slogutil"
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -129,8 +130,9 @@ func (s *StatsView) defaultVolumeRoot(cfg *config.Config) string {
 	return s.d.DefaultVolumeRoot(cfg)
 }
 
-// statsRootFor 返回 stats 遍历的根目录：认证用户 → 租户根（<默认卷根>/<owner>/）；
-// admin（空 owner）→ 存储根（<默认卷根>/）。globalRoot 未装配时回退默认卷根
+// statsRootFor 返回 stats 遍历的根目录：认证用户/匿名 → 租户根（<默认卷根>/<owner>/）；
+// admin（owner 空）→ 存储根（<默认卷根>/）。
+// globalRoot 未装配时回退默认卷根
 // （显式 volumes[0].root ≠ storage_root 分叉时，stats 必须遍历默认卷而非 cfg.StorageRoot）。
 //
 // 排除面边界（F3 review 成文）：stats 聚合属默认卷 ACL 排除面的**设计内例外**——默认卷被排除时
@@ -165,14 +167,28 @@ func (s *StatsView) statsRootFor(owner string) string {
 
 // HandleStats 处理 GET /api/stats。
 // 文件数/总大小通过轻量 WalkDir 遍历获取（仅统计 user 桶用户文件，跳过内部桶）。
-// 存储分类用量：认证用户（owner 非空）→ 本租户 quota Scope 的 Usage()/UsageByBucket()
+// 存储分类用量：认证用户/匿名（owner 非空）→ 本租户 quota Scope 的 Usage()/UsageByBucket()
 // （防跨租户泄露）；空 owner（admin）→ GlobalPool.Usage() + UsageByBucket() 聚合
 // （运维指标）。未装配 quota/globalPool 时回退磁盘遍历分类（旧测试/旧装配兼容）。
+// statsOwnerFor 解析 stats 的 owner 维度：actor 非空用 actor；空 actor 且 Principal 为
+// 非 admin 角色（无认证兜底合成的 user）⇒ anonymous 租户隔离；无 Principal / admin 角色 ⇒ 全局。
+func statsOwnerFor(r *http.Request) string {
+	if actor := authn.ActorFrom(r.Context()); actor != "" {
+		return actor
+	}
+	// 回环无认证兜底（handleNoCredentials）会合成 Principal{Role:user}：按匿名租户隔离。
+	// 无 Principal（旧单用户/admin 直调测试）或显式 admin 角色：保留全局聚合（零回归）。
+	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role != string(accesskey.RoleAdmin) {
+		return storage.AnonymousOwner
+	}
+	return ""
+}
+
 func (s *StatsView) HandleStats(w http.ResponseWriter, r *http.Request) {
 	cfg := s.config()
 	m := s.metrics()
 
-	owner := authn.ActorFrom(r.Context())
+	owner := statsOwnerFor(r)
 	root := s.statsRootFor(owner)
 	totalFiles, totalSize, skipped := WalkUploadStats(root, s.logger())
 
