@@ -26,6 +26,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/internal/textx"
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -209,8 +210,7 @@ func (s *HTTPHandlers) HandleQuota(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := authn.ActorFrom(r.Context())
 	if o := r.URL.Query().Get("owner"); o != "" && owner != "" {
-		// 管理员越权查询：仅当请求已认证且非 anonymous 才允许（简化：同 owner 隔离语义）
-		if o != owner && owner != "admin" {
+		if o != owner && !aiIsAdmin(authn.PrincipalFrom(r.Context())) {
 			writeAIError(w, http.StatusForbidden, "无权查看他人配额")
 			return
 		}
@@ -220,6 +220,18 @@ func (s *HTTPHandlers) HandleQuota(w http.ResponseWriter, r *http.Request) {
 		"owner": owner,
 		"usage": ins.Quota().Usage(owner),
 	})
+}
+
+// aiIsAdmin 判定主体角色是否为 admin（与全仓 requireRole 同口径；空角色视为 user）。
+func aiIsAdmin(p *authn.Principal) bool {
+	if p == nil {
+		return false
+	}
+	role := p.Role
+	if role == "" {
+		role = string(accesskey.RoleUser)
+	}
+	return role == string(accesskey.RoleAdmin)
 }
 
 // HandlePrivacy 处理 `GET /api/ai/privacy`（AI 派生数据可见性清单）。
