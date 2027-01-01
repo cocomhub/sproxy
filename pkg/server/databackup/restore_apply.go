@@ -337,6 +337,10 @@ func removePreRestoreEntry(path string) error {
 		}
 		return os.RemoveAll(path)
 	}
+	// Windows 下只读属性文件（如旧配置备份）会阻止 os.Remove；删除前先解除只读（Unix 无副作用）。
+	if fi.Mode().Perm()&0o200 == 0 {
+		_ = os.Chmod(path, 0o600)
+	}
 	return os.Remove(path)
 }
 

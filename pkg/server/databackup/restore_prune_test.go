@@ -132,3 +132,31 @@ func TestBuildRestorePlan_RejectsNegativePreRestoreKeep(t *testing.T) {
 		t.Fatal("负数 --pre-restore-keep 应拒绝")
 	}
 }
+
+func TestPruneOldPreRestoreBackups_DeletesReadOnlyFile(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	cfgTarget := filepath.Join(parent, "sproxy.yaml")
+	oldCfg := filepath.Join(parent, "sproxy.yaml.pre-restore-20200101-000000.000000000")
+	newCfg := filepath.Join(parent, "sproxy.yaml.pre-restore-20210101-000000.000000000")
+	mustWrite(t, oldCfg, []byte("old config"))
+	mustWrite(t, newCfg, []byte("new config"))
+	// Windows 只读属性会阻止普通 os.Remove；Unix 下 chmod 0444 也可验证不回归。
+	if err := os.Chmod(oldCfg, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	plan := &RestorePlan{ConfigOut: cfgTarget, PreRestoreKeep: 1}
+	pruned, warnings := pruneOldPreRestoreBackups(plan, 1)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if len(pruned) != 1 || canonicalRootPath(pruned[0]) != canonicalRootPath(oldCfg) {
+		t.Fatalf("pruned=%v want [%s]", pruned, oldCfg)
+	}
+	if _, err := os.Lstat(oldCfg); !os.IsNotExist(err) {
+		t.Fatalf("只读旧配置备份应删除: %v", err)
+	}
+	if _, err := os.Lstat(newCfg); err != nil {
+		t.Fatalf("新配置备份应保留: %v", err)
+	}
+}
