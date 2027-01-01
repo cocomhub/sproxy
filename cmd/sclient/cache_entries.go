@@ -63,6 +63,10 @@ func newCmdCacheEntries(factory clientfactory.Factory, ios cli.IOStreams) *cobra
   sclient cache entries mydisk-cipher --volume mydisk --prefix s/pEvN --limit 200 --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateCachePageFlags(cmd); err != nil {
+				ios.WriteErrLine("%v", err)
+				return err
+			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
 				ios.WriteErrLine(errFmtInitClientPrint, err)

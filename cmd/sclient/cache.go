@@ -84,6 +84,20 @@ func NewCmdCache(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comman
 	return cmd
 }
 
+// validateCachePageFlags 校验 cache files/entries 的显式分页 flag：
+// 负数/非正上限会改变分页语义（旧实现拼进 query 由服务端静默回落默认）。
+func validateCachePageFlags(cmd *cobra.Command) error {
+	offset, _ := cmd.Flags().GetInt("offset")
+	if offset < 0 {
+		return fmt.Errorf("--offset 不能为负数（收到 %d）", offset)
+	}
+	limit, _ := cmd.Flags().GetInt("limit")
+	if limit <= 0 {
+		return fmt.Errorf("--limit 必须大于 0（收到 %d）", limit)
+	}
+	return nil
+}
+
 // newCmdCacheFiles 创建 `cache files <pool>`。
 func newCmdCacheFiles(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
 	var (
@@ -101,6 +115,10 @@ func newCmdCacheFiles(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 		Short:         "按原始文件聚合的缓存列表（判断解析器是否已装配）",
 		Args:          cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateCachePageFlags(cmd); err != nil {
+				ios.WriteErrLine("%v", err)
+				return err
+			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
 				ios.WriteErrLine(errFmtInitClientPrint, err)

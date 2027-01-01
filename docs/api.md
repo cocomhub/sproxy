@@ -2524,6 +2524,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 列出池内条目（**admin**）。查询参数：`volume`、`state`（`clean|awaiting_upload|unverified`）、
 `prefix`、`limit`（默认 50，上限 200）、`offset`；按 `volume,path` 排序。
+显式 `limit`/`offset` 非法（非整数 / `limit<=0` / `offset<0`）⇒ `400`，不静默回落默认值。
 
 `state` 是**闭集**：非法值 ⇒ `400` 并在 message 里回显合法值。**不要**静默返回 `total=0`
 （2026-12-04 生产实测：那样与「确实没该状态的条目」完全同形，参数拼错会被误判成「缓存是空的」）。
@@ -2554,6 +2555,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 **按原始文件聚合**缓存条目（admin）。secretdata 卷的条目是密文 blob；本端点经装配期登记的
 `BlobToLogicalResolver` 把它们映射回原始明文文件（**纯算术，不解密**）。查询参数：
 `volume`（物理卷）、`prefix`（物理路径前缀）、`limit`（默认 50，上限 200）、`offset`。
+显式 `limit`/`offset` 非法（非整数 / `limit<=0` / `offset<0`）⇒ `400`，不静默回落默认值。
 
 ```json
 {"pool": "mydisk-cipher", "total": 2, "offset": 0, "limit": 50, "files": [

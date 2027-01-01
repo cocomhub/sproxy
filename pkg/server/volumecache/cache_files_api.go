@@ -113,7 +113,11 @@ func (s *Service) CacheFilesHandler(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	volume := strings.TrimSpace(q.Get("volume"))
 	prefix := strings.Trim(strings.TrimSpace(q.Get("prefix")), "/")
-	limit, offset := parseCachePage(q)
+	limit, offset, perr := parseCachePage(q)
+	if perr != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": perr.Error()}, http.StatusBadRequest)
+		return
+	}
 	aggs, unresolved := s.aggregateCacheFiles(r.Context(), pool, volume, prefix)
 	files := make([]cacheFileView, 0, len(aggs))
 	for _, a := range aggs {
