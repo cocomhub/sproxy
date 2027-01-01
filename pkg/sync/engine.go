@@ -5,9 +5,11 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -271,15 +273,21 @@ func (e *Engine) deletePropagated(ctx context.Context, dst FS, job *Job, d *Diff
 	// 枚举与删除之间目标可能被修改——删除前二次 stat 目标，mtime 与枚举
 	// 时不一致（期间被改）→ **保留目标不删**（删除不覆盖本地修改），
 	// 记 ActionSkippedConflict；一致才删（幂等）。
-	if cur, serr := dst.Stat(ctx, dstPath); serr == nil {
-		if cur.MTime != d.Dst.MTime {
-			rec(FileResult{Path: dstPath, Action: ActionSkippedConflict, MTime: cur.MTime})
-			return
-		}
-	} else {
-		// 目标已不存在（并发删除/上一轮已删）：视为删除已完成（幂等成功）。
+	cur, serr := dst.Stat(ctx, dstPath)
+	switch {
+	case serr != nil && !errors.Is(serr, os.ErrNotExist):
+		// Stat 真实失败（权限/网络/超时）：**不得**当成「已删除」——否则虚增删除计数且残留文件
+		// 无人察觉（静默分歧）。记失败结果，不删。
+		rec(failResult(dstPath, "删除前目标校验失败", serr))
+		return
+	case serr != nil || cur == nil:
+		// 目标已不存在（并发删除/上一轮已删）：FS 契约「不存在」= `(nil, nil)`，
+		// 部分实现以 os.ErrNotExist 报错同义处理；视为删除已完成（幂等成功）。
 		rec(FileResult{Path: dstPath, Action: ActionDeleted})
 		job.Stats.FilesDeleted++
+		return
+	case cur.MTime != d.Dst.MTime:
+		rec(FileResult{Path: dstPath, Action: ActionSkippedConflict, MTime: cur.MTime})
 		return
 	}
 	if err := dst.Delete(ctx, dstPath); err != nil {
@@ -526,6 +534,9 @@ func (e *Engine) pruneBackups(ctx context.Context, dst FS, dstPath string) {
 		return
 	}
 	dir := path.Dir(dstPath)
+	if dir == "." {
+		dir = "" // 根目录条目：避免拼接出 `./<backup>`（键精确匹配的 FS 上 Delete 会 404 ⇒ 永不修剪）
+	}
 	name := path.Base(dstPath)
 	entries, err := dst.ListDir(ctx, dir)
 	if err != nil {
