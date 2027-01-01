@@ -498,21 +498,22 @@ func (h *Handlers) uploadStoreFor(owner string) *files.UploadStore {
 	return us
 }
 
-// dedupStoreFor 返回 owner 的 per-tenant 去重台账（懒创建，缓存到 map，与 checksumStoreFor 同构）。
-// 台账路径 = <tenant meta>/dedup.json；dedup 未启用或获取不到租户返回 nil。
-// 缓存复用同一实例：台账内存态增量保存回磁盘，避免高频上传每次磁盘 Load（#424 残余优化）。
-// stateStore 非 nil（集群模式装配）时返回 StateStore 后端（读旧 meta 回退 + 首写迁新路径，
-// 双读单写零回归，见 state_ledger.go）。
-// dedupView 返回重复文件报告的 HTTP 面载体（Phase 6 归域 pkg/server/dedupview）。
-//
-// 注入窄能力：台账（nil = 去重未启用）、指标（nil 安全：不把 typed-nil 传进接口）、
-// 租户解析、外部卷 FS、按名查卷。
+// dedupStoreFor 返回 owner 的 per-tenant 去重台账（懒创建缓存；未启用/无租户 nil）。
+// 缓存复用同一实例；stateStore 非 nil 时返回 StateStore 后端（见 state_ledger.go）。
+// dedupView 返回重复文件报告 HTTP 面载体（Phase 6 归域 pkg/server/dedupview）。
 func (h *Handlers) dedupView() *dedupview.Service {
 	d := dedupview.Deps{
 		Store:      h.dedupStoreFor,
 		Logger:     h.logger,
 		TenantFor:  h.tenantFor,
 		ExternalFS: h.externalFSFor,
+		ExternalFSFor: func(owner, name string) (syncpkg.FS, bool) {
+			if h.volSet == nil {
+				return nil, false
+			}
+			fs, ok := h.volSet.VolumeViewFor(owner, name, registry.ViewUser)
+			return fs, ok && fs != nil
+		},
 		VolumeByName: func(owner, name string) (volume.Volume, bool) {
 			if h.volSet == nil {
 				return volume.Volume{}, false
