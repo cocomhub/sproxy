@@ -248,6 +248,13 @@ func (s *Service) HandlePut(w http.ResponseWriter, r *http.Request) {
 	s.EnsureStoreInjectedFor(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name, acc.be) // 运行期新建卷：首次保存前补注入
 	if section == volumecache.CacheSettingsSection {
 		// 缓存开关是**装配层**分区（策略/池/装饰器都在缓存装配里），不分派给后端。
+		// nil 守卫（判据 16）：缓存未装配时 `cacheWiring` 可能为 nil 接口 ⇒ 直接调用会 panic；
+		// 语义与 `volumecache.Service` 的 nil 接收者分支一致（405 + 同一条文案）。
+		if s.cacheWiring == nil {
+			httpjson.Send(w, http.StatusMethodNotAllowed,
+				map[string]any{"success": false, "message": "该卷不支持缓存设置（缓存未装配）"})
+			return
+		}
 		s.cacheWiring.HandleCacheSettingsPut(w, r, name, section)
 		return
 	}
