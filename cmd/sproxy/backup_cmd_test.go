@@ -618,3 +618,50 @@ func TestBackupCLI_SummaryStatsCreateVerifyRestore(t *testing.T) {
 		t.Fatalf("restore stats=%+v want %+v", restored.Stats, created.Stats)
 	}
 }
+
+func TestBackupCLI_CreateReportsWarnings(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	logFile := filepath.Join(base, "external.log")
+	cfgData, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgData = append(cfgData, []byte("logging:\n  file: "+logFile+"\n")...)
+	if err := os.WriteFile(cfgPath, cfgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(base, "warn.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true, IncludeExternalFiles: true, JSON: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var created struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, w := range created.Warnings {
+		if strings.Contains(w, "logging.file") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("create --json 应输出 logging.file 排除告警: %v", created.Warnings)
+	}
+	archive2 := filepath.Join(base, "warn-text.tar.gz")
+	out.Reset()
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive2, Offline: true, AllowPlaintext: true, IncludeExternalFiles: true,
+	}, &out); err != nil {
+		t.Fatalf("create text: %v", err)
+	}
+	if !strings.Contains(out.String(), "warning:") || !strings.Contains(out.String(), "logging.file") {
+		t.Fatalf("create 文本输出应包含 warning: %s", out.String())
+	}
+}
