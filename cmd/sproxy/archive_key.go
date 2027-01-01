@@ -24,7 +24,7 @@ func loadArchiveKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("加密密钥文件必须是普通文件: %s", path)
 	}
 	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("加密密钥文件 %s 权限过宽（要求 0600）", path)
+		return nil, fmt.Errorf("加密密钥文件 %s 权限过宽（要求 0600；请先执行 chmod 600 %s）", path, path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
