@@ -58,6 +58,8 @@ type DuDeps struct {
 	HasLocalRoot func(owner, name string) bool
 	// ExternalFS 返回外部卷的 FS（ok=false ⇒ 视为不存在）。
 	ExternalFS func(volName string) (syncpkg.FS, bool)
+	// ExternalFSFor 按 (owner, name) 返回外部卷 FS（同名用户卷必须按 owner 区分）。
+	ExternalFSFor func(owner, name string) (syncpkg.FS, bool)
 	// Logger 是业务日志器（nil → slog.Default）。
 	Logger *slog.Logger
 }
@@ -150,7 +152,7 @@ func (d *Du) HandleDu(w http.ResponseWriter, r *http.Request) {
 // 把用户可见路径翻译为卷内键（与 ListDirView/ExternalStat 同一解析），再递归列举统计。
 // 语义与本地 `WalkRoot` 对齐（跳过 .__ 魔法目录与 checksums.json/LAYOUT_VERSION 元数据）。
 func (d *Du) duExternalVolume(w http.ResponseWriter, r *http.Request, owner string, v volume.Volume, remotePath string) {
-	fsys, ok := d.externalFS(v.Name)
+	fsys, ok := d.externalFSFor(owner, v.Name)
 	if !ok || !v.Authorize(owner) {
 		httpjson.Send(w, http.StatusNotFound, DuResponse{Success: false, Message: duMsgFileNotFound})
 		return
@@ -170,6 +172,17 @@ func (d *Du) duExternalVolume(w http.ResponseWriter, r *http.Request, owner stri
 	}
 	data.Path = "/" + strings.TrimPrefix(remotePath, "/")
 	httpjson.Send(w, http.StatusOK, DuResponse{Success: true, Data: data})
+}
+
+// externalFSFor 按 (owner, name) 取外部 FS；未注入 owner 维度时回落旧卷名接口。
+func (d *Du) externalFSFor(owner, name string) (syncpkg.FS, bool) {
+	if d == nil {
+		return nil, false
+	}
+	if d.d.ExternalFSFor != nil {
+		return d.d.ExternalFSFor(owner, name)
+	}
+	return d.externalFS(name)
 }
 
 // 以下是 nil 安全访问器（Deps 字段是函数类型，未注入即 nil）。
