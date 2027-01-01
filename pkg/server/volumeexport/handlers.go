@@ -493,8 +493,12 @@ func (s *Service) importVolumeAllowed(owner, name string) bool {
 	return ok && v.Authorize(owner)
 }
 
-// maxImportEntryBytes 是导入单条目上限（超过拒绝，不截断）。
+// maxImportEntryBytes 是导入单条目上限（超过拒绝，不截断；内容流式落 spool 磁盘）。
 const maxImportEntryBytes int64 = 1 << 30
+
+// maxImportManifestBytes 是 manifest.json 独立上限（解析前整段读入内存，不能沿用 1GiB
+// 条目上限——恶意 tar 声明 1GiB manifest 可直接耗尽内存）。
+const maxImportManifestBytes int64 = 64 << 20
 
 // importBlob 是导入条目在临时目录中的落盘内容（流式校验/写盘时按需重开）。
 type importBlob struct {
@@ -572,10 +576,10 @@ func scanImportEntry(tr *tar.Reader, hdr *tar.Header, spoolDir string) ([]byte, 
 	return nil, &importPendingEntry{name: hdr.Name, blob: blob, mtime: mtime}, nil
 }
 
-// readImportManifest 读取 manifest.json 原始字节（单文件上限同条目上限，不静默截断）。
+// readImportManifest 读取 manifest.json 原始字节（独立 64MiB 内存上限，不静默截断）。
 func readImportManifest(tr *tar.Reader, size int64) ([]byte, error) {
-	if size < 0 || size > maxImportEntryBytes {
-		return nil, fmt.Errorf("条目大小 %d 超过单文件上限 %d 字节", size, maxImportEntryBytes)
+	if size < 0 || size > maxImportManifestBytes {
+		return nil, fmt.Errorf("manifest.json 大小 %d 超过上限 %d 字节", size, maxImportManifestBytes)
 	}
 	data, err := io.ReadAll(io.LimitReader(tr, size))
 	if err != nil {
