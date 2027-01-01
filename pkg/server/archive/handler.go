@@ -273,20 +273,18 @@ func parseArchiveCompression(name string, w http.ResponseWriter) (compressx.Algo
 // setArchiveContentDisposition 根据请求文件列表推导归档名并设置 Content-Disposition
 // 头：单文件保留原文件名（加密时追加 .aes 后缀），多文件用公共前缀目录名。
 func setArchiveContentDisposition(w http.ResponseWriter, validated []string, req Request, compAlgo compressx.Algorithm) {
+	name := commonArchiveName(validated)
 	if len(validated) == 1 {
-		baseName := filepath.Base(validated[0])
-		if baseName == "" || baseName == "." {
-			baseName = "file"
-		}
-		suffix := ".tar." + compAlgo.Ext()
-		if req.Encrypt {
-			suffix += ".aes"
-		}
-		w.Header().Set(httpx.HeaderContentDisposition, httpx.ContentDisposition(baseName+suffix))
-	} else {
-		name := commonArchiveName(validated)
-		w.Header().Set(httpx.HeaderContentDisposition, httpx.ContentDisposition(name+".tar."+compAlgo.Ext()))
+		name = filepath.Base(validated[0])
 	}
+	if name == "" || name == "." {
+		name = "file"
+	}
+	suffix := ".tar." + compAlgo.Ext()
+	if req.Encrypt {
+		suffix += ".aes"
+	}
+	w.Header().Set(httpx.HeaderContentDisposition, httpx.ContentDisposition(name+suffix))
 }
 
 // archiveCipherInvalid 校验双层加密选型 fail-closed：未注册算法在响应头前拦截（pipe
