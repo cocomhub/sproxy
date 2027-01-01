@@ -181,6 +181,8 @@ type CreateOptions struct {
 	CreatedAt     time.Time
 	// AcceptExternalState 显式确认外部 StateStore/cluster 状态已独立快照（仅豁免 plan.Blockers）。
 	AcceptExternalState bool
+	// Progress 可选：每写入一个归档条目回调一次（回调实现方负责节流；错误不影响归档）。
+	Progress func(Progress)
 }
 
 // VerifyReport 是归档校验结果。

@@ -180,7 +180,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		JournalPath: plan.JournalPath, ArchivePath: archivePath, Profile: plan.Profile,
 		Roots: plan.Roots, ConfigOut: plan.ConfigOut, Stats: SummarizeManifest(plan.Manifest), Warnings: plan.Warnings,
 	}
-	configRaw, err := extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, opts.EncryptKey, hooks)
+	configRaw, err := extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, opts.EncryptKey, hooks, opts.Progress)
 	if err != nil {
 		return nil, err
 	}
@@ -478,10 +478,10 @@ func failRestoreWithRollback(journalPath string, j *RestoreJournal, cause error,
 }
 
 func extractRestoreArchive(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte) ([]byte, error) {
-	return extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, key, restoreHooks{})
+	return extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, key, restoreHooks{}, nil)
 }
 
-func extractRestoreArchiveWithHooks(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte, hooks restoreHooks) ([]byte, error) {
+func extractRestoreArchiveWithHooks(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte, hooks restoreHooks, progressFn func(Progress)) ([]byte, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
@@ -501,7 +501,7 @@ func extractRestoreArchiveWithHooks(ctx context.Context, archivePath string, pla
 		return nil, err
 	}
 	defer closeRootMap(roots)
-	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots, &plan.Manifest, hooks)
+	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots, &plan.Manifest, hooks, progressFn)
 	if rerr != nil {
 		return nil, rerr
 	}

@@ -52,6 +52,8 @@ type RestoreOptions struct {
 	// PreRestoreKeep 是成功恢复后每个目标旁保留的最新 .pre-restore-* 备份数；
 	// 0（默认）=不清理保留全部；必须 >=0。
 	PreRestoreKeep int `json:"-"`
+	// Progress 可选：每恢复一个归档条目回调一次（回调实现方负责节流；错误不影响恢复）。
+	Progress func(Progress) `json:"-"`
 }
 
 // RestoreRoot 是恢复计划中的一条 root 映射。

@@ -40,6 +40,8 @@ type backupCreateOptions struct {
 	EncryptKeyFile        string
 	IncludeExternalFiles  bool
 	JSON                  bool
+	Progress              bool
+	ProgressOut           io.Writer
 }
 
 type backupVerifyOptions struct {
@@ -88,6 +90,9 @@ func newCmdBackupCreate() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.Progress && opts.ProgressOut == nil {
+				opts.ProgressOut = cmd.ErrOrStderr()
+			}
 			return runBackupCreate(cmd.Context(), cfgFile, opts, cmd.OutOrStdout())
 		},
 	}
@@ -100,6 +105,7 @@ func newCmdBackupCreate() *cobra.Command {
 	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "32B 原始 AES-256 归档加密密钥文件（0600，须在备份 root 外；替代 --allow-plaintext）")
 	cmd.Flags().StringVar(&opts.CacheScope, "cache-scope", string(databackup.CacheScopeFull), "缓存池归档范围：full（全部）|pending（仅 awaiting_upload 唯一副本）|config（仅配置/状态）")
 	cmd.Flags().BoolVar(&opts.IncludeExternalFiles, "include-external-files", false, "将 TLS/密钥/Hub/卷密钥等外部文件复制纳入归档（恢复需映射 external_files root）")
+	cmd.Flags().BoolVar(&opts.Progress, "progress", false, "向 stderr 输出进度（节流约 1s；不污染 --json stdout）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
 	return cmd
 }
@@ -258,7 +264,11 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 		}
 	}
 	defer cleanupExternal()
-	archivePath, digest, manifest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState, key)
+	var progressFn func(databackup.Progress)
+	if opts.Progress {
+		progressFn = newProgressReporter(opts.ProgressOut).report
+	}
+	archivePath, digest, manifest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState, key, progressFn)
 	if err != nil {
 		return err
 	}
@@ -331,7 +341,7 @@ func prepareExternalFilesForBackup(plan *databackup.Plan, cfg *config.Config, ou
 	return cleanup, nil
 }
 
-func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte) (string, string, databackup.Manifest, error) {
+func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte, progressFn func(databackup.Progress)) (string, string, databackup.Manifest, error) {
 	output = filepath.Clean(output)
 	if oerr := ensureBackupOutputAbsent(output); oerr != nil {
 		return "", "", databackup.Manifest{}, oerr
@@ -364,7 +374,7 @@ func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, c
 	}
 	manifest, err := databackup.Create(ctx, plan, databackup.CreateOptions{
 		ToolVersion: Version, WorkDir: workDir, ConfigVersion: cfg.ConfigVersion, ConfigPath: configPath, ConfigData: rawCfg,
-		AcceptExternalState: acceptExternal,
+		AcceptExternalState: acceptExternal, Progress: progressFn,
 	}, dst)
 	if err != nil {
 		_ = tmp.Close()
