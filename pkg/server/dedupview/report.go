@@ -187,7 +187,7 @@ func (s *Service) reportScan(w http.ResponseWriter, r *http.Request, owner strin
 // 单测/调用点已覆盖），外部卷没有本地 Root、只能走 FS 抽象。
 func (s *Service) runScan(ctx context.Context, owner string, req Query) (*files.Report, error) {
 	if req.Volume != "" {
-		if fsys, ok := s.externalFS(req.Volume); ok {
+		if fsys, ok := s.externalFSFor(owner, req.Volume); ok {
 			root, relPrefix, rerr := s.ResolveScanRoot(req.Volume, owner, req.Subdir)
 			if rerr != nil {
 				return nil, rerr

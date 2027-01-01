@@ -40,6 +40,8 @@ type Deps struct {
 	TenantFor func(owner string) *storage.Tenant
 	// ExternalFS 返回外部卷的 FS（ok=false ⇒ 走本地路径/404）。
 	ExternalFS func(volName string) (syncpkg.FS, bool)
+	// ExternalFSFor 按 (owner, name) 返回外部卷 FS（同名用户卷按 owner 区分）。
+	ExternalFSFor func(owner, name string) (syncpkg.FS, bool)
 	// VolumeByName 按名字查卷（owner ACL 由 ResolveUserLocation 判定）。
 	VolumeByName func(owner, name string) (volume.Volume, bool)
 }
@@ -83,6 +85,17 @@ func (s *Service) externalFS(volName string) (syncpkg.FS, bool) {
 		return nil, false
 	}
 	return s.d.ExternalFS(volName)
+}
+
+// externalFSFor 按 (owner, name) 取外部 FS；未注入 owner 维度时回落旧卷名接口。
+func (s *Service) externalFSFor(owner, name string) (syncpkg.FS, bool) {
+	if s == nil {
+		return nil, false
+	}
+	if s.d.ExternalFSFor != nil {
+		return s.d.ExternalFSFor(owner, name)
+	}
+	return s.externalFS(name)
 }
 
 func (s *Service) volumeByName(owner, name string) (volume.Volume, bool) {
