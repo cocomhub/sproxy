@@ -707,7 +707,16 @@ func (s *Service) parseTagsBody(w http.ResponseWriter, r *http.Request) (rels, t
 	}
 	var req TagsRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)) // 1MB
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err == nil {
+		if terr := dec.Decode(&struct{}{}); terr != io.EOF {
+			s.sendJSON(w, UploadResponse{Success: false, Message: "请求体含多余内容"}, http.StatusBadRequest)
+			return nil, nil, true
+		}
+		if verr := httpx.DrainAndVerifyBody(r); verr != nil {
+			s.sendJSON(w, UploadResponse{Success: false, Message: "请求体校验失败"}, http.StatusBadRequest)
+			return nil, nil, true
+		}
 		// body 解析成功且 files 非空 → 批量形态。
 		if len(req.Files) > 0 {
 			return req.Files, req.Tags, false
