@@ -26,6 +26,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/internal/textx"
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -161,7 +162,7 @@ func (s *HTTPHandlers) insightEndpoint(w http.ResponseWriter, r *http.Request, k
 		writeAIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	owner := authn.ActorFrom(r.Context())
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
 	volName := r.URL.Query().Get("volume")
 	cacheKey := filename
 	if volName != "" {
@@ -200,6 +201,13 @@ func (s *HTTPHandlers) insightEndpoint(w http.ResponseWriter, r *http.Request, k
 	httpjson.WriteBody(w, http.StatusOK, body)
 }
 
+// isAdminRequest 判定主体是否具备 admin 角色（与 requireRole(_, RoleAdmin) 同口径：
+// Principal.Role；不能用 actor 字面量 "admin"，否则普通用户同名可越权且真实管理员被拒）。
+func isAdminRequest(r *http.Request) bool {
+	p := authn.PrincipalFrom(r.Context())
+	return p != nil && p.Role == string(accesskey.RoleAdmin)
+}
+
 // HandleQuota 处理 `GET /api/ai/quota`（配额未启用 → 400；管理员可查他人）。
 func (s *HTTPHandlers) HandleQuota(w http.ResponseWriter, r *http.Request) {
 	ins := s.insight()
@@ -207,10 +215,10 @@ func (s *HTTPHandlers) HandleQuota(w http.ResponseWriter, r *http.Request) {
 		writeAIError(w, http.StatusBadRequest, "AI 配额未启用")
 		return
 	}
-	owner := authn.ActorFrom(r.Context())
-	if o := r.URL.Query().Get("owner"); o != "" && owner != "" {
-		// 管理员越权查询：仅当请求已认证且非 anonymous 才允许（简化：同 owner 隔离语义）
-		if o != owner && owner != "admin" {
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	if o := r.URL.Query().Get("owner"); o != "" {
+		o = storage.NormalizeOwner(o)
+		if o != owner && !isAdminRequest(r) {
 			writeAIError(w, http.StatusForbidden, "无权查看他人配额")
 			return
 		}
