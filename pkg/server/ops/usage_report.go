@@ -24,6 +24,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/internal/httpx"
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -101,16 +102,25 @@ func (u *UsageReport) listTenantIDs() []string {
 func (u *UsageReport) allowedOwner(r *http.Request) (owner string, all, ok bool) {
 	actor := authn.ActorFrom(r.Context())
 	reqOwner := strings.TrimSpace(r.URL.Query().Get("owner"))
+	admin := u.isAdminRequest(r, actor)
 	if reqOwner != "" {
-		if reqOwner == actor || u.isAdmin(actor) {
+		if reqOwner == actor || admin {
 			return storage.NormalizeOwner(reqOwner), false, true
 		}
 		return "", false, false
 	}
-	if u.isAdmin(actor) {
+	if admin {
 		return "", true, true
 	}
 	return "", false, false
+}
+
+// isAdminRequest 判定请求主体管理员：Principal.Role=admin 权威优先，回落凭据环角色查询。
+func (u *UsageReport) isAdminRequest(r *http.Request, actor string) bool {
+	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role == string(accesskey.RoleAdmin) {
+		return true
+	}
+	return u.isAdmin(actor)
 }
 
 // HandleReport 处理 GET /api/usage/report（主 mux 经 authMiddleware 保护；
