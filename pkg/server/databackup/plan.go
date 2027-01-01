@@ -41,11 +41,20 @@ func BuildPlanWithOptions(cfg *config.Config, profile Profile, opts PlanOptions)
 	if err != nil {
 		return nil, err
 	}
+	var uiPools []config.CachePoolConfig
 	switch profile {
 	case ProfileFull:
 		dyn, warnings := discoverDynamicLocalVolumeRoots(cfg)
 		candidates = append(candidates, dyn...)
 		plan.Warnings = append(plan.Warnings, warnings...)
+		pools, uerr := discoverUICachePools(cfg)
+		if uerr != nil {
+			return nil, uerr
+		}
+		uiPools = pools
+		uiRoots, uiWarnings := discoverUICacheRoots(cfg, uiPools)
+		candidates = append(candidates, uiRoots...)
+		plan.Warnings = append(plan.Warnings, uiWarnings...)
 	case ProfileMeta:
 		dyn, warnings := discoverDynamicLocalVolumeRoots(cfg)
 		plan.Warnings = append(plan.Warnings, warnings...)
@@ -55,7 +64,7 @@ func BuildPlanWithOptions(cfg *config.Config, profile Profile, opts PlanOptions)
 	plan.Excluded = append(plan.Excluded, planExcludedRules(profile)...)
 	plan.ExternalDependencies = discoverExternalDependencies(cfg)
 	plan.Warnings = append(plan.Warnings, planRootWarnings(plan)...)
-	appendProfilePlanDetails(plan, cfg, profile, opts)
+	appendProfilePlanDetails(plan, cfg, profile, opts, uiPools)
 	return plan, nil
 }
 
@@ -108,7 +117,7 @@ func planExcludedRules(profile Profile) []ExcludedRule {
 	return out
 }
 
-func appendProfilePlanDetails(plan *Plan, cfg *config.Config, profile Profile, opts PlanOptions) {
+func appendProfilePlanDetails(plan *Plan, cfg *config.Config, profile Profile, opts PlanOptions, uiPools []config.CachePoolConfig) {
 	if profile == ProfileMeta {
 		layout := MetaProfileLayoutSpec()
 		plan.MetaLayout = &layout
@@ -118,7 +127,7 @@ func appendProfilePlanDetails(plan *Plan, cfg *config.Config, profile Profile, o
 		return
 	}
 	plan.Blockers = append(plan.Blockers, discoverExternalBlockers(cfg, strings.TrimSpace(opts.ExternalStateSnapshot) != "")...)
-	pending, warnings := scanCachePending(cfg)
+	pending, warnings := scanCachePending(cfg, uiPools)
 	plan.CachePending = pending
 	plan.Warnings = append(plan.Warnings, warnings...)
 }
@@ -501,12 +510,13 @@ func discoverExternalBlockers(cfg *config.Config, hasExternalSnapshot bool) []st
 
 // scanCachePending 只读汇总各缓存池 awaiting_upload 条目（唯一本地副本）。
 // 当前 full 归档保守包含整个缓存 root（含等待条目），因此该扫描只提供可见性，不阻断备份。
-func scanCachePending(cfg *config.Config) ([]CachePendingSummary, []string) {
+func scanCachePending(cfg *config.Config, uiPools []config.CachePoolConfig) ([]CachePendingSummary, []string) {
 	var pending []CachePendingSummary
 	var warnings []string
 	stateDir := filepath.Join(cfg.StorageRoot, "meta", "cache")
-	for i := range cfg.CachePools {
-		pool := &cfg.CachePools[i]
+	pools := append(append([]config.CachePoolConfig(nil), cfg.CachePools...), uiPools...)
+	for i := range pools {
+		pool := &pools[i]
 		summary, warn := scanPoolPending(stateDir, pool.Name)
 		if warn != "" {
 			warnings = append(warnings, warn)
