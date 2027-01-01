@@ -1016,7 +1016,8 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 - 动作覆盖：`upload`/`rename`/`delete`/`mkdir`/`rmdir`（文件写路径）、`version`
   （版本恢复/删除，restore 时 `size`=恢复后文件大小，delete 时 `size`=0）、
   `share`（分享链接创建，`size`=分享文件大小；载荷**不含 token/password**）。
-- `owner` 参数可选：缺省取请求认证 actor（隧道模式需显式传）。
+- `owner` 参数可选：缺省取请求认证 actor（隧道模式需显式传）；已认证 actor 指定他人 owner ⇒ `403`
+  （admin / actor 为空的隧道桥接除外）
 - `Last-Event-ID` 头：从指定游标之后回放（游标单调递增，缓冲容量 1000 条/owner，
   落后过多滚出缓冲则回放失败——客户端应全量刷新兜底）。
 - 认证：主 mux 经 `authMiddleware`（直连需验签）；隧道内层裸注册（隧道加密即认证）。
