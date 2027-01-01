@@ -69,14 +69,19 @@ func New(opts Options) *Prober {
 	return &Prober{opts: opts, entries: make(map[string]entry), refreshing: make(map[string]bool)}
 }
 
-// State 返回卷状态：TTL 内直接返回；过期但未超 StaleTTL ⇒ 旧值 + 后台单飞刷新；
-// 超期或无缓存 ⇒ 同步探测。探测不在持锁状态下执行。
+// State 返回卷状态（缓存键与告警卷名同为 name）。
 func (p *Prober) State(name string, probe Probe) string {
+	return p.StateFor(name, name, probe)
+}
+
+// StateFor 按独立缓存键 key 缓存状态，告警回调使用展示名 label（同名用户卷按
+// owner+卷名为 key，避免跨 owner 共享健康缓存）。
+func (p *Prober) StateFor(key, label string, probe Probe) string {
 	if p == nil || probe == nil {
 		return Unknown
 	}
 	p.mu.Lock()
-	e, hit := p.entries[name]
+	e, hit := p.entries[key]
 	p.mu.Unlock()
 	if hit {
 		age := time.Since(e.at)
@@ -84,32 +89,32 @@ func (p *Prober) State(name string, probe Probe) string {
 			return e.state
 		}
 		if age < p.opts.StaleTTL {
-			p.refresh(name, probe)
+			p.refresh(key, label, probe)
 			return e.state
 		}
 	}
-	return p.probe(name, probe)
+	return p.probe(key, label, probe)
 }
 
-func (p *Prober) refresh(name string, probe Probe) {
+func (p *Prober) refresh(key, label string, probe Probe) {
 	p.mu.Lock()
-	if p.refreshing[name] {
+	if p.refreshing[key] {
 		p.mu.Unlock()
 		return
 	}
-	p.refreshing[name] = true
+	p.refreshing[key] = true
 	p.mu.Unlock()
 	go func() {
 		defer func() {
 			p.mu.Lock()
-			delete(p.refreshing, name)
+			delete(p.refreshing, key)
 			p.mu.Unlock()
 		}()
-		_ = p.probe(name, probe)
+		_ = p.probe(key, label, probe)
 	}()
 }
 
-func (p *Prober) probe(name string, probe Probe) string {
+func (p *Prober) probe(key, label string, probe Probe) string {
 	ctx, cancel := context.WithTimeout(context.Background(), p.opts.Timeout)
 	defer cancel()
 	state := Healthy
@@ -122,14 +127,14 @@ func (p *Prober) probe(name string, probe Probe) string {
 		} else {
 			state = Degraded
 			if p.opts.OnDegraded != nil {
-				p.opts.OnDegraded(ctx, name, err.Error())
+				p.opts.OnDegraded(ctx, label, err.Error())
 			}
 		}
 	} else if p.opts.OnRecovered != nil {
-		p.opts.OnRecovered(ctx, name)
+		p.opts.OnRecovered(ctx, label)
 	}
 	p.mu.Lock()
-	p.entries[name] = entry{state: state, at: time.Now()}
+	p.entries[key] = entry{state: state, at: time.Now()}
 	p.mu.Unlock()
 	return state
 }
