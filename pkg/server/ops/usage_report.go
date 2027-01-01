@@ -223,11 +223,15 @@ func RenderUsageCSV(reports []UsageSummary) string {
 		if _, ok := rep.Kinds[usageKindDownload]; ok {
 			kindOrder = append(kindOrder, usageKindDownload)
 		}
+		// 其余 kind 按名排序：map 迭代顺序随机，不排序会让导出 CSV 每次不同（无法 diff/对账）。
+		var extras []string
 		for k := range rep.Kinds {
 			if k != usageKindUpload && k != usageKindDownload {
-				kindOrder = append(kindOrder, k)
+				extras = append(extras, k)
 			}
 		}
+		slices.Sort(extras)
+		kindOrder = append(kindOrder, extras...)
 		for _, k := range kindOrder {
 			fmt.Fprintf(&b, "%s,%s,%s,%d,%s,%d\r\n",
 				UsageCSVEscape(rep.Owner), UsageCSVEscape(rep.From), UsageCSVEscape(rep.To),
