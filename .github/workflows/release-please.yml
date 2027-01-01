@@ -38,7 +38,7 @@ jobs:
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           # 有 RELEASE_PLEASE_TOKEN 时用它（其创建的事件能触发 CI，release PR 才会跑必检项）；
           # 未配置则回落仓库 GITHUB_TOKEN（可用，但 release PR 的 CI 不会自动触发）。
