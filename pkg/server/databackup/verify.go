@@ -77,7 +77,7 @@ func VerifyArchive(r io.Reader) (Manifest, VerifyReport, error) {
 	}
 	report = VerifyReport{
 		Format: v.manifest.Format, Profile: v.manifest.Profile, Entries: len(v.manifest.Entries),
-		Roots: len(v.manifest.Roots), Warnings: v.manifest.Warnings,
+		Roots: len(v.manifest.Roots), Stats: SummarizeManifest(*v.manifest), Warnings: v.manifest.Warnings,
 	}
 	if v.manifest.Config != nil {
 		report.ConfigSHA256 = v.manifest.Config.SHA256
