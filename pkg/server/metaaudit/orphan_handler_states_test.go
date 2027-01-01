@@ -46,6 +46,14 @@ func (f *orphanFS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, erro
 	return f.rep, f.err
 }
 
+// setBlock 设置（或清空）阻塞通道：驱动「明确观察到 running 态」的确定性用例
+// （立即完成的审计可能在 handler 取 Snapshot 前就结束，202/200 由时序决定）。
+func (f *orphanFS) setBlock(ch chan struct{}) {
+	f.mu.Lock()
+	f.block = ch
+	f.mu.Unlock()
+}
+
 func (f *orphanFS) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -71,15 +79,17 @@ func waitOrphanCalls(t *testing.T, f *orphanFS, want int) {
 // TestOrphansHandler_UnsupportedIs501Not503：卷不支持孤儿审计必须 501（不是 503「失败」）。
 func TestOrphansHandler_UnsupportedIs501Not503(t *testing.T) {
 	t.Parallel()
-	f := &orphanFS{err: syncpkg.ErrUnsupported}
+	block := make(chan struct{})
+	f := &orphanFS{err: syncpkg.ErrUnsupported, block: block}
 	s := newAuditSvc(t, "v1", f)
 
-	// 首次触发 ⇒ 202（异步启动）。
+	// 首次触发（审计阻塞中）⇒ 确定性 202（异步启动）。
 	rec := orphansReq(s, "v1", "")
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("首次应 202，got %d（%s）", rec.Code, rec.Body.String())
 	}
 	waitOrphanCalls(t, f, 1)
+	close(block)
 	// 等任务结束后再请求 ⇒ 必须 501（unsupported），不是 503。
 	var rec2 *httptest.ResponseRecorder
 	ok := testutil.WaitForBool(testutil.ScaleTimeout(5*time.Second), func() bool {
@@ -140,18 +150,24 @@ func TestOrphansHandler_RunningDoneFailedRefresh(t *testing.T) {
 		t.Fatalf("结果缓存命中不得重跑审计: calls %d → %d", callsBefore, f.callCount())
 	}
 	// refresh=1 ⇒ 强制重跑（202），完成后审计次数 +1。
+	// 用新的阻塞通道确保观察到 202（立即返回的审计可能在 handler 取 Snapshot 前已结束 ⇒ 200）。
+	nextBlock := make(chan struct{})
+	f.setBlock(nextBlock)
 	if r := orphansReq(s, "v1", "refresh=1"); r.Code != http.StatusAccepted {
 		t.Fatalf("refresh=1 应重新启动 202，got %d", r.Code)
 	}
+	close(nextBlock)
 	waitOrphanCalls(t, f, callsBefore+1)
 
-	// ② 失败 ⇒ 503 failed + message。
-	f2 := &orphanFS{err: errors.New("索引未就绪")}
+	// ② 失败 ⇒ 503 failed + message（先阻塞确保首次 202 确定性）。
+	failBlock := make(chan struct{})
+	f2 := &orphanFS{err: errors.New("索引未就绪"), block: failBlock}
 	s2 := newAuditSvc(t, "v2", f2)
 	if rec := orphansReq(s2, "v2", ""); rec.Code != http.StatusAccepted {
 		t.Fatalf("首次应 202，got %d", rec.Code)
 	}
 	waitOrphanCalls(t, f2, 1)
+	close(failBlock)
 	var failRec *httptest.ResponseRecorder
 	if !testutil.WaitForBool(testutil.ScaleTimeout(5*time.Second), func() bool {
 		failRec = orphansReq(s2, "v2", "")
