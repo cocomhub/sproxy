@@ -28,6 +28,7 @@ type restorePlanOptions struct {
 	ConfigOut      string
 	Journal        string
 	Force          bool
+	PreRestoreKeep int
 	SHA256         string
 	AllowNoSHA256  bool
 	EncryptKeyFile string
@@ -44,6 +45,7 @@ type restoreApplyOptions struct {
 	ConfigOut      string
 	Journal        string
 	Force          bool
+	PreRestoreKeep int
 	Offline        bool
 	KeepUnknown    bool
 	SHA256         string
@@ -88,6 +90,7 @@ func newCmdRestorePlan() *cobra.Command {
 	flags.StringVar(&opts.ConfigOut, "config-out", "", "恢复配置输出路径（归档含配置时必填）")
 	flags.StringVar(&opts.Journal, "journal", "", "恢复 journal 路径（默认目标父目录 .sproxy-restore-journal.json）")
 	flags.BoolVar(&opts.Force, "force", false, "允许覆盖已存在目标/配置（先备份为 .pre-restore-*）")
+	flags.IntVar(&opts.PreRestoreKeep, "pre-restore-keep", 0, "成功恢复后每个目标保留最新 N 份 .pre-restore-* 备份（0=保留全部不清理）")
 	flags.StringVar(&opts.SHA256, "sha256", "", "显式期望归档 sha256")
 	flags.BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/摘要时允许仅校验归档内容")
 	flags.StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
@@ -116,6 +119,7 @@ func newCmdRestoreApply() *cobra.Command {
 	flags.StringVar(&opts.ConfigOut, "config-out", "", "恢复配置输出路径（归档含配置时必填）")
 	flags.StringVar(&opts.Journal, "journal", "", "恢复 journal 路径")
 	flags.BoolVar(&opts.Force, "force", false, "允许覆盖已存在目标/配置（先备份为 .pre-restore-*）")
+	flags.IntVar(&opts.PreRestoreKeep, "pre-restore-keep", 0, "成功恢复后每个目标保留最新 N 份 .pre-restore-* 备份（0=保留全部不清理）")
 	flags.BoolVar(&opts.Offline, "offline", false, "确认服务已停止（必需）")
 	flags.BoolVar(&opts.KeepUnknown, "keep-unknown", false, "恢复配置时保留未知键（默认拒绝）")
 	flags.StringVar(&opts.SHA256, "sha256", "", "显式期望归档 sha256")
@@ -184,6 +188,7 @@ func buildCLIRestorePlanWithDigest(opts restorePlanOptions) (*databackup.Restore
 		TargetMap: targets, TargetBase: opts.TargetBase, TargetOS: opts.TargetOS,
 		PortableConfig: opts.PortableConfig, PathsOut: opts.PathsOut,
 		ConfigOut: opts.ConfigOut, JournalPath: opts.Journal, Force: opts.Force,
+		PreRestoreKeep: opts.PreRestoreKeep,
 	})
 	if err != nil {
 		return nil, "", err
@@ -218,6 +223,7 @@ func applyPreparedRestore(ctx context.Context, opts restoreApplyOptions, plan *d
 		PortableConfig: opts.PortableConfig, PathsOut: opts.PathsOut,
 		ConfigOut: opts.ConfigOut, JournalPath: opts.Journal,
 		Force: opts.Force, KeepUnknown: opts.KeepUnknown, EncryptKey: key, ArchiveSHA256: expectedSHA,
+		PreRestoreKeep: opts.PreRestoreKeep,
 	})
 	if err != nil {
 		return err
@@ -237,7 +243,7 @@ func prepareRestoreApply(opts restoreApplyOptions) (*databackup.RestorePlan, str
 	return buildCLIRestorePlanWithDigest(restorePlanOptions{
 		Archive: opts.Archive, TargetMap: opts.TargetMap, TargetBase: opts.TargetBase, TargetOS: opts.TargetOS,
 		PortableConfig: opts.PortableConfig, PathsOut: opts.PathsOut, ConfigOut: opts.ConfigOut,
-		Journal: opts.Journal, Force: opts.Force, SHA256: opts.SHA256,
+		Journal: opts.Journal, Force: opts.Force, PreRestoreKeep: opts.PreRestoreKeep, SHA256: opts.SHA256,
 		AllowNoSHA256: opts.AllowNoSHA256, EncryptKeyFile: opts.EncryptKeyFile,
 	})
 }
@@ -275,6 +281,9 @@ func emitRestoreReport(out io.Writer, jsonOut bool, report *databackup.RestoreRe
 	}
 	for _, b := range report.PreRestoreBackups {
 		fmt.Fprintf(out, "  pre-restore 备份：%s\n", b)
+	}
+	for _, b := range report.PrunedPreRestore {
+		fmt.Fprintf(out, "  已清理旧 pre-restore 备份：%s\n", b)
 	}
 	for _, w := range report.Warnings {
 		fmt.Fprintf(out, "  warning: %s\n", w)
@@ -367,6 +376,9 @@ func printRestorePlan(out io.Writer, plan *databackup.RestorePlan) {
 		fmt.Fprintf(out, "  config -> %s\n", plan.ConfigOut)
 	}
 	fmt.Fprintf(out, "  journal -> %s\n", plan.JournalPath)
+	if plan.PreRestoreKeep > 0 {
+		fmt.Fprintf(out, "  pre-restore-keep -> %d\n", plan.PreRestoreKeep)
+	}
 	for _, d := range plan.External {
 		fmt.Fprintf(out, "  external %s %s required=%v %s\n", d.Type, d.Name, d.Required, d.Detail)
 	}

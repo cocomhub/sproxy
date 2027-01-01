@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -226,7 +227,117 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	if err := removeRestorePath(plan.JournalPath, hooks); err != nil && !os.IsNotExist(err) {
 		report.Warnings = append(report.Warnings, "清理 restore journal 失败: "+err.Error())
 	}
+	if opts.PreRestoreKeep > 0 {
+		pruned, pw := pruneOldPreRestoreBackups(plan, opts.PreRestoreKeep)
+		report.PrunedPreRestore = pruned
+		report.Warnings = append(report.Warnings, pw...)
+	}
 	return report, nil
+}
+
+const preRestoreTimestampLayout = "20060102-150405.000000000"
+
+// pruneOldPreRestoreBackups 在恢复成功后按目标/配置分别保留最新 keep 份 .pre-restore-* 备份；
+// 只删除同一父目录下严格 base+".pre-restore-<timestamp>" 命名的条目，解析失败的一律不删除。
+func pruneOldPreRestoreBackups(plan *RestorePlan, keep int) ([]string, []string) {
+	if plan == nil || keep <= 0 {
+		return nil, nil
+	}
+	var pruned, warnings []string
+	seen := map[string]struct{}{}
+	for _, target := range restorePreRestoreScanTargets(plan) {
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		p, ws := prunePreRestoreForTarget(target, keep)
+		pruned = append(pruned, p...)
+		warnings = append(warnings, ws...)
+	}
+	sort.Strings(pruned)
+	return pruned, warnings
+}
+
+type preRestoreCandidate struct {
+	path string
+	ts   string
+	seq  int
+}
+
+func parsePreRestoreCandidate(parent, name, prefix string) (preRestoreCandidate, bool) {
+	if !strings.HasPrefix(name, prefix) {
+		return preRestoreCandidate{}, false
+	}
+	rest := strings.TrimPrefix(name, prefix)
+	if len(rest) < len(preRestoreTimestampLayout) {
+		return preRestoreCandidate{}, false
+	}
+	ts := rest[:len(preRestoreTimestampLayout)]
+	if _, err := time.Parse(preRestoreTimestampLayout, ts); err != nil {
+		return preRestoreCandidate{}, false
+	}
+	seq := 0
+	if tail := rest[len(preRestoreTimestampLayout):]; tail != "" {
+		if !strings.HasPrefix(tail, "-") {
+			return preRestoreCandidate{}, false
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(tail, "-"))
+		if err != nil || n < 1 {
+			return preRestoreCandidate{}, false
+		}
+		seq = n
+	}
+	return preRestoreCandidate{path: filepath.Join(parent, name), ts: ts, seq: seq}, true
+}
+
+func prunePreRestoreForTarget(target string, keep int) ([]string, []string) {
+	parent := filepath.Dir(target)
+	prefix := filepath.Base(target) + ".pre-restore-"
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("扫描 pre-restore 备份目录 %q 失败: %v", parent, err)}
+	}
+	var cands []preRestoreCandidate
+	for _, e := range entries {
+		if c, ok := parsePreRestoreCandidate(parent, e.Name(), prefix); ok {
+			cands = append(cands, c)
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].ts != cands[j].ts {
+			return cands[i].ts > cands[j].ts
+		}
+		return cands[i].seq > cands[j].seq
+	})
+	if len(cands) <= keep {
+		return nil, nil
+	}
+	var pruned, warnings []string
+	for _, c := range cands[keep:] {
+		if rerr := removePreRestoreEntry(c.path); rerr != nil {
+			warnings = append(warnings, fmt.Sprintf("清理旧 pre-restore 备份 %q 失败: %v", c.path, rerr))
+			continue
+		}
+		pruned = append(pruned, c.path)
+	}
+	return pruned, warnings
+}
+
+func removePreRestoreEntry(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.IsDir() {
+		if werr := makeTreeWritable(path); werr != nil && !os.IsNotExist(werr) {
+			return werr
+		}
+		return os.RemoveAll(path)
+	}
+	return os.Remove(path)
 }
 
 // syncRestoreStaging 在切换前对 staging 目录树与配置 staging 父目录做目录 fsync（Unix），
