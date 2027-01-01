@@ -21,6 +21,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/internal/httpx"
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -31,10 +32,24 @@ const maxVerifyBodyBytes = 4096
 // msgBadRequestBody 是请求体校验失败的统一文案（与装配根同源语义）。
 const msgBadRequestBody = "请求体解析失败"
 
+// verifyOwnerFor 解析巡检 owner：actor 非空用 actor；空 actor 且 Principal 为非 admin
+// 角色（回环无认证兜底合成的 user）⇒ anonymous 租户，不能当「空 owner=admin 全租户」
+// 扫描/隔离他人文件；仅显式 admin 角色或无 Principal（旧直调）保留全租户语义。
+func verifyOwnerFor(r *http.Request) string {
+	if actor := authn.ActorFrom(r.Context()); actor != "" {
+		return actor
+	}
+	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role != string(accesskey.RoleAdmin) {
+		return storage.AnonymousOwner
+	}
+	return ""
+}
+
 // HandleVerify 处理 `POST /api/verify`。
 // 请求体 JSON：`{"volume":"","force":true}`（volume 空 = 全部卷视图；force 保留给
 // 客户端语义扩展，当前 busy 恒返回 Concurrent 报告不堆叠）。
-// owner 从认证上下文派生（未认证 → anonymous）；空 owner（admin）→ 全租户。
+// owner 从认证上下文派生：认证用户核本租户；回环无认证兜底（Principal 非 admin 且
+// actor 空）→ anonymous 租户；仅 admin 角色（或无 Principal 旧直调）→ 全租户。
 func (s *Service) HandleVerify(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxVerifyBodyBytes)
 	var req struct {
@@ -57,7 +72,7 @@ func (s *Service) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	owner := authn.ActorFrom(r.Context())
+	owner := verifyOwnerFor(r)
 	rep := s.VerifyOnce(r.Context(), req.Volume, owner)
 
 	// 结果写审计（定时巡检同款；detail 汇总计数）。
