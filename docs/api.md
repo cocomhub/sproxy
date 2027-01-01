@@ -653,7 +653,8 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
 | `filename` | 打标文件名（单文件形态） |
 | `tags` | 逗号分隔标签列表（如 `a,b,c`） |
 
-JSON body 批量形态（body 存在且 `files` 非空时优先）：
+JSON body 批量形态（body 存在且 `files` 非空时优先；严格 JSON：未知字段 / 尾部多余内容 ⇒ 400，
+并读至 EOF 触发 SproxySig 哈希校验）：
 
 ```json
 {"files": ["a.txt", "dir/b.txt"], "tags": ["work", "重要"]}
