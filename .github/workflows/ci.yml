@@ -96,7 +96,7 @@ jobs:
       # v2.14.0 已支持 v5。**升级此 pin 前须以 CI 同款 Go 全量验证**：
       # `make lint lint-all lint-web-e2e lint-e2e` 均 0 issues（新 linter 版本可能引入新 findings）。
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.14.0
           args: --timeout=5m ./...
@@ -493,7 +493,7 @@ jobs:
       # Windows 仍跑真二进制 e2e（测试本身跨平台）。
       - name: golangci-lint (e2e build tag)
         if: runner.os == 'Linux'
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.14.0
           args: --timeout=5m --build-tags=e2e ./test/...
@@ -728,7 +728,7 @@ jobs:
       # 恢复 Go 构建缓存（见 .github/actions/go-build-cache 头的实测数据）。
       - uses: ./.github/actions/go-build-cache
       - name: Lint web/e2e module
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         env:
           GOWORK: "off"
         with:
