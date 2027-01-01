@@ -910,6 +910,7 @@ sproxy backup verify --archive /backup/sproxy.tar.gz [--encrypt-key-file /secure
   `07777`，恢复时保留 setuid/setgid/sticky；Windows 仅恢复 `os.Chmod` 支持的属性；兼容旧归档仅含 `0777` 的 manifest）；
   `sproxy backup verify` 逐条复核 manifest 与内容哈希。
 - `full` 枚举 `storage_root`、静态本地卷 root（兼容旧 `extra.root`）、静态 `type: secrets` 卷 root（`secrets_root`，包含 `secrets/**` 密钥文件）、`<storage_root>/<owner>/meta/volume/*.json` 中 `type=local` 的动态本地用户卷 root（逻辑 ID `user:<owner>:<name>`，嵌套于 storage_root 内的自动由外层覆盖）、本地自定义 `state_store.dir`、缓存池 storages；用户卷元数据解析失败会进入 `warnings`；嵌套 root 由外层覆盖并记录
+  - 动态 UI 缓存池（`<storage_root>/meta/cache-pools.ui.yaml`）的外部盘路径同样纳入 `full` 备份 root（逻辑 ID `cache:<pool>:<index>`；同名 YAML 池优先；覆盖文件损坏 fail-closed）；另有待上传条目扫描汇总。
   `covered_by` 供后续恢复映射；内部运行锁目录 `.__locks` 不进入归档。archive 内 root 路径段对含 `:` 等字符的逻辑 ID
   （如 `volume:<name>`、`cache:<pool>:<i>`）使用 `~base64url` 安全编码，恢复时还原。
 - `meta` profile 只打包配置 + 小体积权威元数据（各 root 的 `<owner>/meta/**`、顶层 `meta/**`/`state/**`、 权威布局在 `backup plan --profile meta` 的 `meta_layout` 输出（`layout_version_file`/`top_level_roots`/`owner_meta_subdir`/`excluded_reserved_buckets`），由 `MetaProfileLayoutSpec` 单一事实源生成。
