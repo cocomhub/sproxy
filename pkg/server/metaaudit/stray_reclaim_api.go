@@ -45,14 +45,16 @@ func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	be := s.externalBackend(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name)
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	key := s.volumeJobKey(owner, name)
+	be := s.externalBackend(owner, name)
 	rc, ok := any(be).(registry.StrayMetaReclaimer)
 	if !ok || rc == nil {
 		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
 			"error": "该卷后端不支持回收索引外 meta（501）"})
 		return
 	}
-	job := s.strayReclaimJobFor(name)
+	job := s.strayReclaimJobFor(key)
 	run := func(ctx context.Context) (registry.StrayReclaimReport, error) {
 		rep, err := rc.ReclaimStrayMetas(ctx, req.BackupDir, dry)
 		if err == nil && s.d.RecordAudit != nil {
@@ -63,8 +65,8 @@ func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 		return rep, err
 	}
 	runReclaimJob(w, r, job, s.d.Logger, "回收索引外 meta",
-		func() error { return s.maint.begin(name, "reclaim-stray") },
-		wrapMaintenance(&s.maint, name, run),
+		func() error { return s.maint.begin(key, "reclaim-stray") },
+		wrapMaintenance(&s.maint, key, run),
 		func(rep registry.StrayReclaimReport) any { return rep })
 }
 
@@ -79,14 +81,16 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	be := s.externalBackend(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name)
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	key := s.volumeJobKey(owner, name)
+	be := s.externalBackend(owner, name)
 	rc, ok := any(be).(registry.OrphanChunkReclaimer)
 	if !ok || rc == nil {
 		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
 			"error": "该卷后端不支持回收孤儿块（501）"})
 		return
 	}
-	job := s.orphanReclaimJobFor(name)
+	job := s.orphanReclaimJobFor(key)
 	run := func(ctx context.Context) (registry.OrphanReclaimReport, error) {
 		rep, err := rc.ReclaimOrphanChunks(ctx, req.BackupDir, dry)
 		if err == nil && s.d.RecordAudit != nil {
@@ -97,8 +101,8 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 		return rep, err
 	}
 	runReclaimJob(w, r, job, s.d.Logger, "回收孤儿块",
-		func() error { return s.maint.begin(name, "reclaim-orphans") },
-		wrapMaintenance(&s.maint, name, run),
+		func() error { return s.maint.begin(key, "reclaim-orphans") },
+		wrapMaintenance(&s.maint, key, run),
 		func(rep registry.OrphanReclaimReport) any { return rep })
 }
 
@@ -186,22 +190,24 @@ func (s *Service) GCHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	be := s.externalBackend(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name)
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	key := s.volumeJobKey(owner, name)
+	be := s.externalBackend(owner, name)
 	gc, ok := any(be).(registry.GarbageCollector)
 	if !ok || gc == nil {
 		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
 			"error": "该卷后端不支持 GC（501）"})
 		return
 	}
-	job := s.gcJobFor(name)
+	job := s.gcJobFor(key)
 	st := job.Snapshot()
 	refresh := r.URL.Query().Get("refresh") == "1"
 	if refresh || (!st.Running && st.StartedAt.IsZero()) {
-		if berr := s.maint.begin(name, "gc"); berr != nil {
+		if berr := s.maint.begin(key, "gc"); berr != nil {
 			httpjson.Send(w, http.StatusConflict, map[string]any{"success": false, "message": berr.Error()})
 			return
 		}
-		job.Start("卷 GC", wrapMaintenance(&s.maint, name, func(ctx context.Context) (int, error) {
+		job.Start("卷 GC", wrapMaintenance(&s.maint, key, func(ctx context.Context) (int, error) {
 			n, err := gc.RunGC(ctx)
 			if err == nil && s.d.RecordAudit != nil {
 				s.d.RecordAudit(ctx, "volume_gc", name, fmt.Sprintf("deleted=%d", n))

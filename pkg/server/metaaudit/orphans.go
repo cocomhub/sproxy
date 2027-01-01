@@ -28,7 +28,8 @@ func (s *Service) OrphansHandler(w http.ResponseWriter, r *http.Request) {
 		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "缺少卷名"})
 		return
 	}
-	fsys, ok := s.volSet().VolumeView(name, registry.ViewUser)
+	owner := requestOwner(r)
+	fsys, ok := s.volSet().VolumeViewFor(owner, name, registry.ViewUser)
 	if !ok || fsys == nil {
 		httpjson.Send(w, http.StatusNotFound, map[string]any{"success": false, "message": "卷不存在或视图不可用"})
 		return
@@ -39,7 +40,7 @@ func (s *Service) OrphansHandler(w http.ResponseWriter, r *http.Request) {
 			"message": "该卷不支持孤儿审计（不支持，非无孤儿）"})
 		return
 	}
-	job := s.orphanAuditJobFor(name)
+	job := s.orphanAuditJobFor(s.volumeJobKey(owner, name))
 	if job == nil {
 		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "审计任务未装配"})
 		return

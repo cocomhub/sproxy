@@ -15,11 +15,15 @@ package metaaudit
 import (
 	"context"
 	"log/slog"
+	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/jobreg"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
+	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -75,6 +79,22 @@ func (s *Service) volSet() *registry.Set {
 		return nil
 	}
 	return s.d.VolSet()
+}
+
+// requestOwner 返回请求者归一化 owner。
+func requestOwner(r *http.Request) string {
+	return storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+}
+
+// volumeJobKey 返回卷级作业/维护锁键：全局卷用卷名（同卷全局单飞），用户卷用
+// (owner, 卷名) 实例键（跨 owner 同名用户卷互不共享任务/报告/互斥）。
+func (s *Service) volumeJobKey(owner, name string) string {
+	if set := s.volSet(); set != nil {
+		if v, ok := set.ByNameFor(owner, name); ok {
+			return volume.VolumeInstanceKey(v.Owner, v.Name)
+		}
+	}
+	return volume.VolumeInstanceKey(owner, name)
 }
 
 func (s *Service) scheduler() *scheduler.Scheduler {

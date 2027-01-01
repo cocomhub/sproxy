@@ -38,7 +38,8 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "缺少卷名"})
 		return
 	}
-	fsys, ok := s.volSet().VolumeView(name, registry.ViewUser)
+	owner := requestOwner(r)
+	fsys, ok := s.volSet().VolumeViewFor(owner, name, registry.ViewUser)
 	if !ok || fsys == nil {
 		httpjson.Send(w, http.StatusNotFound, map[string]any{"success": false, "message": "卷不存在或视图不可用"})
 		return
@@ -49,7 +50,7 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 			"message": "该卷不支持元数据审计（不支持，非无异常）"})
 		return
 	}
-	job := s.metaAuditJobFor(name)
+	job := s.metaAuditJobFor(s.volumeJobKey(owner, name))
 	refresh := r.URL.Query().Get("refresh") == "1"
 	st := job.Snapshot()
 	started := refresh || (!st.Running && st.StartedAt.IsZero())
