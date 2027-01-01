@@ -113,7 +113,7 @@ func TestAccessors_NilSafe(t *testing.T) {
 	if qv.FederatedUserQuota("alice").Owner != "alice" {
 		t.Error("nil QuotaView 应返回带 owner 的空视图")
 	}
-	if qv.quotaLayer("v") != nil {
+	if qv.quotaLayer("alice", "v") != nil {
 		t.Error("nil QuotaView.quotaLayer 应 nil")
 	}
 

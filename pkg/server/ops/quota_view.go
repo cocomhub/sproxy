@@ -89,8 +89,10 @@ func addWaitStats(dst *QuotaWaitView, q *registry.QuotaVolume) {
 type QuotaViewDeps struct {
 	// Volumes 返回卷集合；nil = 未装配（返回空视图）。
 	Volumes func() *registry.Set
-	// QuotaLayer 返回指定卷的配额层（nil = 该卷无每用户权威）。
-	QuotaLayer func(name string) *registry.QuotaVolume
+	// QuotaLayer 按 (owner, 卷名) 返回配额层（nil = 该卷无每用户权威）。
+	// 必须带 owner：不同 owner 可有同名用户卷（key = owner\x00name），只按卷名查会
+	// 漏掉用户卷（恒 Partial/用量漏记）或错配同名全局卷。
+	QuotaLayer func(owner, name string) *registry.QuotaVolume
 }
 
 // QuotaView 是跨卷配额视图的载体（含 `GET /api/quota` 的 HTTP 面）。
@@ -123,7 +125,7 @@ func (qv *QuotaView) FederatedUserQuota(owner string) FederatedQuotaResponse {
 	}
 	for _, v := range volume.AllowedVolumes(set.All(), owner) {
 		view := VolumeQuotaView{Volume: v.Name, Kind: registry.KindOf(v).String()}
-		q := qv.quotaLayer(v.Name)
+		q := qv.quotaLayer(owner, v.Name)
 		if q == nil {
 			// 该卷无配额层 ⇒ 无每用户权威（**未知**，不是 0 ✗）。
 			resp.Partial = true
@@ -159,9 +161,9 @@ func (qv *QuotaView) FederatedUserQuota(owner string) FederatedQuotaResponse {
 }
 
 // quotaLayer 是 nil 安全访问器（Deps 字段是函数类型）。
-func (qv *QuotaView) quotaLayer(name string) *registry.QuotaVolume {
+func (qv *QuotaView) quotaLayer(owner, name string) *registry.QuotaVolume {
 	if qv == nil || qv.d.QuotaLayer == nil {
 		return nil
 	}
-	return qv.d.QuotaLayer(name)
+	return qv.d.QuotaLayer(owner, name)
 }

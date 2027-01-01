@@ -43,7 +43,7 @@ func federatedFixture(t *testing.T, vols []volume.Volume, withQuota int, default
 	t.Cleanup(func() { _ = vs.Close() })
 	h := NewQuotaView(QuotaViewDeps{
 		Volumes:    func() *registry.Set { return vs },
-		QuotaLayer: func(name string) *registry.QuotaVolume { return vs.QuotaVolumeFor("", name) },
+		QuotaLayer: func(owner, name string) *registry.QuotaVolume { return vs.QuotaVolumeFor(owner, name) },
 	})
 
 	scopes := map[string]*quota.Scope{}
@@ -170,7 +170,7 @@ func TestFederatedUserQuota_UnlimitedVolumeMakesTotalUnlimited(t *testing.T) {
 	t.Cleanup(func() { _ = vs.Close() })
 	h := NewQuotaView(QuotaViewDeps{
 		Volumes:    func() *registry.Set { return vs },
-		QuotaLayer: func(name string) *registry.QuotaVolume { return vs.QuotaVolumeFor("", name) },
+		QuotaLayer: func(owner, name string) *registry.QuotaVolume { return vs.QuotaVolumeFor(owner, name) },
 	})
 	for _, item := range []struct {
 		name  string
