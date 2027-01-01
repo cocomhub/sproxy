@@ -148,9 +148,9 @@ func (l *PartLedger) removePartReleasing(root *storage.Root, partRel string) boo
 //
 // 用量取自目录项（e.Info().Size()）——与上传时提交的大小同源（均为 part 文件字节数）。
 // 任一 Remove 失败只跳过（best-effort，与清理语义一致）：不释放该 part 的记账。
-func (l *PartLedger) removeSessionParts(root *storage.Root, entries []os.DirEntry, uploadID string) (int, int64) {
+func (l *PartLedger) removeSessionParts(root *storage.Root, entries []os.DirEntry, uploadID string) (int, int64, int) {
 	prefix := MultipartPartPrefix + uploadID + storage.PartSuffix
-	deleted, bytes := 0, int64(0)
+	deleted, bytes, failed := 0, int64(0), 0
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasPrefix(name, prefix) {
@@ -161,11 +161,12 @@ func (l *PartLedger) removeSessionParts(root *storage.Root, entries []os.DirEntr
 			size = info.Size()
 		}
 		if err := root.Remove(storage.ChunkPrefix + name); err != nil {
+			failed++
 			continue
 		}
 		l.ReleaseCommitted(size)
 		deleted++
 		bytes += size
 	}
-	return deleted, bytes
+	return deleted, bytes, failed
 }
