@@ -5,6 +5,7 @@ package metaaudit
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -57,6 +58,15 @@ func (s *Service) OrphansHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.Err != "" {
+		// 「不支持」与「审计失败」必须区分（与 `Handler` 元数据审计同一判据）：
+		// `VolumeView` 恒套装饰链、装饰器**静态声明** `OrphanChunks`（转发），内层后端没实现时
+		// 调用返回 `sync.ErrUnsupported` ⇒ 这里映射 501（否则上面 `a == nil` 的 501 分支是死代码，
+		// 不支持的卷会被当 503 故障反复重试）。
+		if errors.Is(st.ErrValue, syncpkg.ErrUnsupported) {
+			httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false, "state": "failed",
+				"message": "该卷不支持孤儿审计（不支持，非无孤儿）"})
+			return
+		}
 		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "state": "failed", "message": st.Err})
 		return
 	}
