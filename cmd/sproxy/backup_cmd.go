@@ -280,11 +280,17 @@ func emitBackupCreateSummary(out io.Writer, jsonOut bool, archivePath, digest st
 			"source_os": manifest.SourceOS, "created_at": manifest.CreatedAt,
 			"archive_bytes": archiveBytes, "stats": stats,
 		}
+		if len(manifest.Warnings) > 0 {
+			m["warnings"] = manifest.Warnings
+		}
 		return json.NewEncoder(out).Encode(m)
 	}
 	fmt.Fprintf(out, "备份完成：%s\nsha256：%s\n", archivePath, digest)
 	fmt.Fprintf(out, "统计：entries=%d files=%d dirs=%d symlinks=%d hardlinks=%d total_bytes=%d archive_bytes=%d\n",
 		stats.Entries, stats.Files, stats.Dirs, stats.Symlinks, stats.Hardlinks, stats.TotalBytes, archiveBytes)
+	for _, w := range manifest.Warnings {
+		fmt.Fprintf(out, "  warning: %s\n", w)
+	}
 	return nil
 }
 
