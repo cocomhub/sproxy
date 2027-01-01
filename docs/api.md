@@ -2787,6 +2787,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   封装/加密卷的内部索引键含 owner/bucket 前缀，调用方无需也不应自行拼接）；`disk=1`（可选，默认 0 = 只读索引）
 - `mode` 三态：`index`（默认）/ `disk`（`disk=1`）/ **`uploading`**（该路径正在本进程上传：meta 未提交，
   `upload` 字段给出进度；**不是 404**）
+- 5s 短时缓存按 `(owner, 卷名, path, mode, depth)` 隔离（同名用户卷跨 owner 不共享缓存条目）
 - 响应 `{"trace": {...}}`（`schema_version=1`）：
   ```json
   {"trace": {
