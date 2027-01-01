@@ -38,9 +38,6 @@ func TestBuildRestorePlan_PreflightChecksVolumeMountAndSpace(t *testing.T) {
 			t.Fatalf("darwin /Volumes 未挂载应拒绝: %v", err)
 		}
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows 无 Unix 文件系统空间探测")
-	}
 	big := manifest
 	big.Entries = []Entry{{Root: "cache:pool:0", Path: "vol/file.bin", Type: "file", Size: int64(1) << 60, SHA256: "aa"}}
 	_, err := BuildRestorePlan("a.tar.gz", big, RestoreOptions{
@@ -48,5 +45,24 @@ func TestBuildRestorePlan_PreflightChecksVolumeMountAndSpace(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "剩余空间不足") {
 		t.Fatalf("空间不足应拒绝, got %v", err)
+	}
+}
+
+func TestDiskFreeBytes_PositiveAndKnown(t *testing.T) {
+	t.Parallel()
+	free, known, err := diskFreeBytes(t.TempDir())
+	if err != nil {
+		t.Fatalf("diskFreeBytes: %v", err)
+	}
+	if !known || free == 0 {
+		t.Fatalf("available free bytes should be known and >0: known=%v free=%d", known, free)
+	}
+}
+
+func TestDiskFreeBytes_NonExistentPathErrors(t *testing.T) {
+	t.Parallel()
+	_, _, err := diskFreeBytes(filepath.Join(t.TempDir(), "no-such-dir"))
+	if err == nil {
+		t.Fatal("不存在的目录应返回错误")
 	}
 }
