@@ -38,6 +38,7 @@ func newRestoreExtractVerifier(manifest *Manifest) *restoreExtractVerifier {
 func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Root, manifest *Manifest, hooks restoreHooks) ([]byte, error) {
 	v := newRestoreExtractVerifier(manifest)
 	v.hooks = hooks
+	normalizeLegacyModes := detectManifestOldPathFlavor(*manifest) == oldPathWindows && runtime.GOOS != "windows"
 	var configRaw []byte
 	for {
 		hdr, terr := tr.Next()
@@ -50,7 +51,7 @@ func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Ro
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
 		}
-		data, cfg, err := v.handleEntry(tr, roots, hdr)
+		data, cfg, err := v.handleEntry(tr, roots, hdr, normalizeLegacyModes)
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +77,7 @@ func (v *restoreExtractVerifier) finish(configRaw []byte) ([]byte, error) {
 	return configRaw, nil
 }
 
-func (v *restoreExtractVerifier) handleEntry(tr io.Reader, roots map[string]*os.Root, hdr *tar.Header) ([]byte, bool, error) {
+func (v *restoreExtractVerifier) handleEntry(tr io.Reader, roots map[string]*os.Root, hdr *tar.Header, normalizeLegacyModes bool) ([]byte, bool, error) {
 	if v.manifestSeen {
 		return nil, false, fmt.Errorf("databackup: manifest.json 后存在多余条目 %q", hdr.Name)
 	}
@@ -95,7 +96,7 @@ func (v *restoreExtractVerifier) handleEntry(tr io.Reader, roots map[string]*os.
 	case ConfigArchivePath:
 		return v.handleConfig(tr, hdr)
 	default:
-		return nil, false, v.handleRootEntry(tr, roots, name, hdr)
+		return nil, false, v.handleRootEntry(tr, roots, name, hdr, normalizeLegacyModes)
 	}
 }
 
@@ -167,7 +168,7 @@ func (v *restoreExtractVerifier) handleConfig(tr io.Reader, hdr *tar.Header) ([]
 	return payload, true, nil
 }
 
-func (v *restoreExtractVerifier) handleRootEntry(tr io.Reader, roots map[string]*os.Root, name string, hdr *tar.Header) error {
+func (v *restoreExtractVerifier) handleRootEntry(tr io.Reader, roots map[string]*os.Root, name string, hdr *tar.Header, normalizeLegacyModes bool) error {
 	rootID, rel, err := parseRootArchivePath(name)
 	if err != nil {
 		return err
@@ -188,7 +189,7 @@ func (v *restoreExtractVerifier) handleRootEntry(tr io.Reader, roots map[string]
 	if !ok {
 		return fmt.Errorf("databackup: 归档条目 %s/%s 无对应 staging root", rootID, rel)
 	}
-	return extractOneRootEntry(root, rootID, filepath.FromSlash(rel), hdr, tr, exp, v.hooks)
+	return extractOneRootEntry(root, rootID, filepath.FromSlash(rel), hdr, tr, exp, v.hooks, normalizeLegacyModes)
 }
 
 func closeRootMap(roots map[string]*os.Root) {
@@ -197,18 +198,28 @@ func closeRootMap(roots map[string]*os.Root) {
 	}
 }
 
-func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, tr io.Reader, exp Entry, hooks restoreHooks) error {
+func effectiveRestoreHeader(hdr *tar.Header, exp Entry, normalizeLegacyWindowsMode bool) *tar.Header {
+	if !normalizeLegacyWindowsMode {
+		return hdr
+	}
+	eff := *hdr
+	eff.Mode = int64(normalizeLegacyWindowsModeForEntry(exp.Mode, exp.Type))
+	return &eff
+}
+
+func extractOneRootEntry(root *os.Root, rootID, relOS string, hdr *tar.Header, tr io.Reader, exp Entry, hooks restoreHooks, normalizeLegacyWindowsMode bool) error {
+	effHdr := effectiveRestoreHeader(hdr, exp, normalizeLegacyWindowsMode)
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		if exp.Type != EntryTypeDir || hdr.Size != 0 || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
 			return fmt.Errorf("databackup: 目录条目 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
-		return extractDir(root, relOS, hdr)
+		return extractDir(root, relOS, effHdr)
 	case tar.TypeReg:
 		if exp.Type != EntryTypeFile || hdr.Size != exp.Size || !modeCompatible(exp.Mode, uint32(hdr.Mode&0o7777)) {
 			return fmt.Errorf("databackup: 文件条目 %s/%s 与 manifest 不一致", rootID, filepath.ToSlash(relOS))
 		}
-		return extractFile(root, relOS, hdr, tr, exp, hooks)
+		return extractFile(root, relOS, effHdr, tr, exp, hooks)
 	case tar.TypeSymlink:
 		target := normalizeArchiveSymlinkTarget(hdr.Linkname)
 		if exp.Type != EntryTypeSymlink || target != exp.Target {

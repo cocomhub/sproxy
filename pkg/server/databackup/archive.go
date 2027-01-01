@@ -352,6 +352,7 @@ func (aw *archiveWriter) addDir(root RootSpec, rel string, info os.FileInfo) err
 	}
 	hdr.Format = tar.FormatPAX
 	hdr.Name = arcName
+	hdr.Mode = int64(canonicalArchiveModeForOS(info.Mode(), EntryTypeDir, runtime.GOOS))
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写目录头 %s: %w", rel, werr)
 	}
@@ -377,6 +378,7 @@ func (aw *archiveWriter) addSymlink(root RootSpec, fullPath, rel string, info os
 	hdr.Format = tar.FormatPAX
 	hdr.Name = archiveRootPath(root.ID, rel)
 	hdr.Linkname = target
+	hdr.Mode = int64(canonicalArchiveModeForOS(info.Mode(), EntryTypeSymlink, runtime.GOOS))
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写符号链接头 %s: %w", rel, werr)
 	}
@@ -400,6 +402,7 @@ func (aw *archiveWriter) addRegular(root RootSpec, fullPath, rel string, info os
 	}
 	hdr.Format = tar.FormatPAX
 	hdr.Name = archiveRootPath(root.ID, rel)
+	hdr.Mode = int64(canonicalArchiveModeForOS(info.Mode(), EntryTypeFile, runtime.GOOS))
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写文件头 %s: %w", rel, werr)
 	}
@@ -437,6 +440,7 @@ func (aw *archiveWriter) addHardlink(root RootSpec, rel, targetRel string, info 
 	hdr.Name = archiveRootPath(root.ID, rel)
 	hdr.Typeflag = tar.TypeLink
 	hdr.Linkname = archiveRootPath(root.ID, targetRel)
+	hdr.Mode = int64(canonicalArchiveModeForOS(info.Mode(), EntryTypeHardlink, runtime.GOOS))
 	hdr.Size = 0
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写硬链接头 %s: %w", rel, werr)
@@ -465,7 +469,7 @@ func entryFromInfo(rootID, rel, typ string, info os.FileInfo, sum string) Entry 
 		size = 0
 	}
 	return Entry{
-		Root: rootID, Path: rel, Type: typ, Size: size, Mode: entryModeFromFileMode(info.Mode()),
+		Root: rootID, Path: rel, Type: typ, Size: size, Mode: canonicalArchiveModeForOS(info.Mode(), typ, runtime.GOOS),
 		MtimeNS: info.ModTime().UnixNano(), SHA256: sum,
 	}
 }

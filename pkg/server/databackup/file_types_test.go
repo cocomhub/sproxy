@@ -58,10 +58,11 @@ func TestWindowsFileTypeWarnings(t *testing.T) {
 		{Root: "storage", Path: "link", Type: EntryTypeSymlink, Target: "a", Mode: 0o777},
 		{Root: "storage", Path: "hard", Type: EntryTypeHardlink, Target: "a", Mode: 0o644},
 		{Root: "storage", Path: "suid", Type: EntryTypeFile, Mode: 0o4755},
+		{Root: "storage", Path: "dir", Type: EntryTypeDir, Mode: 0o755},
 	}}
 	warnings := windowsFileTypeWarnings(m, "windows")
 	joined := strings.Join(warnings, "\n")
-	for _, want := range []string{"1 个符号链接", "1 个硬链接", "setuid/setgid/sticky"} {
+	for _, want := range []string{"1 个符号链接", "1 个硬链接", "setuid/setgid/sticky", "1 个条目含可执行位"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Windows 文件类型告警缺少 %q: %v", want, warnings)
 		}
@@ -142,7 +143,7 @@ func TestArchiveSymlinkTargetCanonicalSlashAndRestore(t *testing.T) {
 	defer func() { _ = rootFS.Close() }()
 	hdr := &tar.Header{Typeflag: tar.TypeSymlink, Linkname: `sub\file.txt`, Mode: 0o777}
 	exp := Entry{Root: "storage", Path: "link", Type: EntryTypeSymlink, Target: "sub/file.txt", Mode: 0o777}
-	if xerr := extractOneRootEntry(rootFS, "storage", "link", hdr, strings.NewReader(""), exp, restoreHooks{}); xerr != nil {
+	if xerr := extractOneRootEntry(rootFS, "storage", "link", hdr, strings.NewReader(""), exp, restoreHooks{}, false); xerr != nil {
 		t.Fatalf("extract legacy backslash symlink: %v", xerr)
 	}
 	gotTarget, err := os.Readlink(filepath.Join(outRoot, "link"))
@@ -184,5 +185,104 @@ func TestBuildRestorePlan_WindowsFileTypeWarningsWired(t *testing.T) {
 	joined := strings.Join(plan.Warnings, "\n")
 	if !strings.Contains(joined, "符号链接") || !strings.Contains(joined, "硬链接") {
 		t.Fatalf("plan warnings 未接入 Windows 文件类型告警: %v", plan.Warnings)
+	}
+}
+
+func TestCanonicalArchiveModeForOS(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name            string
+		info            os.FileMode
+		entryType, goos string
+		want            uint32
+	}{
+		{"windows_file", 0o666, EntryTypeFile, "windows", 0o644},
+		{"windows_readonly_file", 0o444, EntryTypeFile, "windows", 0o444},
+		{"windows_dir", 0o777, EntryTypeDir, "windows", 0o755},
+		{"windows_readonly_dir", 0o555, EntryTypeDir, "windows", 0o555},
+		{"windows_symlink", os.ModeSymlink | 0o777, EntryTypeSymlink, "windows", 0o777},
+		{"linux_setuid", os.ModeSetuid | 0o755, EntryTypeFile, "linux", 0o4755},
+		{"linux_regular", 0o640, EntryTypeFile, "linux", 0o640},
+	}
+	for _, tc := range cases {
+		if got := canonicalArchiveModeForOS(tc.info, tc.entryType, tc.goos); got != tc.want {
+			t.Fatalf("%s: got %o want %o", tc.name, got, tc.want)
+		}
+	}
+	if got := normalizeLegacyWindowsModeForEntry(0o666, EntryTypeFile); got != 0o644 {
+		t.Fatalf("legacy windows file mode=%o", got)
+	}
+	if got := normalizeLegacyWindowsModeForEntry(0o777, EntryTypeDir); got != 0o755 {
+		t.Fatalf("legacy windows dir mode=%o", got)
+	}
+	if got := normalizeLegacyWindowsModeForEntry(0o444, EntryTypeFile); got != 0o444 {
+		t.Fatalf("legacy windows readonly mode=%o", got)
+	}
+}
+
+func TestWindowsSourceModeWarnings(t *testing.T) {
+	t.Parallel()
+	oldWin := Manifest{SourceOS: "windows", Entries: []Entry{
+		{Root: "storage", Path: "f", Type: EntryTypeFile, Mode: 0o666},
+		{Root: "storage", Path: "d", Type: EntryTypeDir, Mode: 0o777},
+	}}
+	warnings := windowsSourceModeWarnings(oldWin, "linux")
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "2 个条目") {
+		t.Fatalf("旧 Windows 权限位应给出归一化告警: %v", warnings)
+	}
+	if got := windowsSourceModeWarnings(oldWin, "windows"); len(got) != 0 {
+		t.Fatalf("Windows 目标不应告警: %v", got)
+	}
+	newWin := Manifest{SourceOS: "windows", Entries: []Entry{
+		{Root: "storage", Path: "f", Type: EntryTypeFile, Mode: 0o644},
+		{Root: "storage", Path: "d", Type: EntryTypeDir, Mode: 0o755},
+	}}
+	if got := windowsSourceModeWarnings(newWin, "linux"); len(got) != 0 {
+		t.Fatalf("新标准化 Windows 归档不应告警: %v", got)
+	}
+}
+
+func TestRestoreLegacyWindowsModesNormalizedOnPOSIX(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX 权限断言仅 Unix")
+	}
+	outRoot := t.TempDir()
+	rootFS, err := os.OpenRoot(outRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rootFS.Close() }()
+	fileHdr := &tar.Header{Name: "f.txt", Typeflag: tar.TypeReg, Mode: 0o666, Size: 4}
+	fileExp := Entry{Root: "storage", Path: "f.txt", Type: EntryTypeFile, Mode: 0o666, Size: 4, SHA256: sha256Hex([]byte("mode"))}
+	if xerr := extractOneRootEntry(rootFS, "storage", "f.txt", fileHdr, strings.NewReader("mode"), fileExp, restoreHooks{}, true); xerr != nil {
+		t.Fatalf("extract normalized file: %v", xerr)
+	}
+	fi, err := os.Stat(filepath.Join(outRoot, "f.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o644 {
+		t.Fatalf("legacy Windows 文件恢复权限=%o want 644", fi.Mode().Perm())
+	}
+	staging := t.TempDir()
+	dirPath := filepath.Join(staging, "d")
+	if merr := os.Mkdir(dirPath, 0o777); merr != nil {
+		t.Fatal(merr)
+	}
+	if cerr := os.Chmod(dirPath, 0o777); cerr != nil {
+		t.Fatal(cerr)
+	}
+	journal := &RestoreJournal{Targets: []JournalTarget{{RootID: "storage", Staging: staging}}}
+	winManifest := &Manifest{SourceOS: "windows", Entries: []Entry{{Root: "storage", Path: "d", Type: EntryTypeDir, Mode: 0o777}}}
+	if derr := restoreStagingDirMetadata(journal, winManifest); derr != nil {
+		t.Fatalf("restoreStagingDirMetadata: %v", derr)
+	}
+	di, err := os.Stat(dirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if di.Mode().Perm() != 0o755 {
+		t.Fatalf("legacy Windows 目录恢复权限=%o want 755", di.Mode().Perm())
 	}
 }
