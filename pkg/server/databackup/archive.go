@@ -337,7 +337,8 @@ func (aw *archiveWriter) addEntry(root RootSpec, fullPath, rel string) error {
 	case mode.IsRegular():
 		return aw.addRegular(root, fullPath, rel, info)
 	default:
-		return fmt.Errorf("databackup: 不支持的条目类型（特殊文件 mode=%s）: %s", mode.String(), fullPath)
+		return fmt.Errorf("databackup: 不支持的条目类型（%s；不支持归档，请移除或替换为普通文件/目录，mode=%s）: %s",
+			describeUnsupportedEntry(fullPath, mode), mode.String(), fullPath)
 	}
 }
 
@@ -369,6 +370,9 @@ func (aw *archiveWriter) addSymlink(root RootSpec, fullPath, rel string, info os
 	// 跨系统恢复时据此还原目标分隔符，避免把反斜杠当字面文件名字符）。
 	target = normalizeArchiveSymlinkTarget(target)
 	if terr := validateSymlinkTarget(rel, target); terr != nil {
+		if runtime.GOOS == "windows" && isAbsArchivedLinkTarget(target) {
+			return fmt.Errorf("databackup: Windows 符号链接/目录联接（junction）%s 目标 %q 为绝对路径，不安全且不支持归档（请移除或替换为普通目录/相对符号链接）: %w", rel, target, terr)
+		}
 		return fmt.Errorf("databackup: 符号链接 %s 目标 %q 不安全: %w", rel, target, terr)
 	}
 	hdr, err := tar.FileInfoHeader(info, target)
@@ -557,6 +561,17 @@ func validateSymlinkTarget(rel, target string) error {
 		return fmt.Errorf("目标逃逸 root")
 	}
 	return nil
+}
+
+func isAbsArchivedLinkTarget(target string) bool {
+	t := normalizeArchiveSymlinkTarget(target)
+	if strings.HasPrefix(t, "/") || isWindowsDriveAbsolutePath(t) {
+		return true
+	}
+	if strings.HasPrefix(t, "?/") {
+		return true
+	}
+	return filepath.IsAbs(target)
 }
 
 func isWindowsDriveAbsolutePath(p string) bool {
