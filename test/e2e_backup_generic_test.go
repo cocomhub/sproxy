@@ -234,7 +234,7 @@ func TestE2E_BackupPathEnvFileAndEnvPrecedence(t *testing.T) {
 		"--offline", "--allow-plaintext")
 	newBase := filepath.Join(base, "restored base")
 	newConfig := filepath.Join(newBase, "sproxy.yaml")
-	newPaths := filepath.Join(newBase, "sproxy.paths.yaml")
+	newPaths := filepath.Join(newBase, "sproxy.paths.env")
 	runBackupCLI(t, bin, "restore", "apply", "--archive", archive,
 		"--target-base", newBase, "--portable-config", "--paths-out", newPaths,
 		"--config-out", newConfig, "--journal", filepath.Join(newBase, "journal.json"), "--offline")

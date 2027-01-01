@@ -192,3 +192,116 @@ func TestLoadConfig_DefaultsVolumeRootToStorageRootUnderBaseDir(t *testing.T) {
 		t.Fatalf("默认卷应跟随 storage_root（解析后）：%+v", cfg.Volumes)
 	}
 }
+
+func TestParsePathVarsDotEnv_CrossPlatformSyntax(t *testing.T) {
+	t.Parallel()
+	body := "\xef\xbb\xbf# comment\r\n" +
+		"BASE_DIR=C:\\Users\\Alice Smith\\sproxy\r\n" +
+		"export CACHE_ROOT='D:\\cache dir\\'\r\n" +
+		"QUOTED=\"C:\\Program Files\\sproxy\"\r\n" +
+		"HASH=value#not-comment\r\n" +
+		"EQ=a=b=c\r\n" +
+		"EXPORTED_OK=FALSE\r\n"
+	got, err := parsePathVarsDotEnv([]byte(body))
+	if err != nil {
+		t.Fatalf("parsePathVarsDotEnv: %v", err)
+	}
+	want := map[string]string{
+		"BASE_DIR":    `C:\Users\Alice Smith\sproxy`,
+		"CACHE_ROOT":  `D:\cache dir\`,
+		"QUOTED":      `C:\Program Files\sproxy`,
+		"HASH":        "value#not-comment",
+		"EQ":          "a=b=c",
+		"EXPORTED_OK": "FALSE",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("变量数量不符: got=%v want=%v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("%s=%q want %q", k, got[k], v)
+		}
+	}
+}
+
+func TestParsePathVarsDotEnv_InvalidLines(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		body string
+		want string
+	}{
+		{"NO_EQUALS\n", "格式非法"},
+		{"lower_case=/tmp\n", "非法路径变量名"},
+		{"1BAD=/tmp\n", "非法路径变量名"},
+		{"BAD-NAME=/tmp\n", "非法路径变量名"},
+	}
+	for _, tc := range cases {
+		if _, err := parsePathVarsDotEnv([]byte(tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("body=%q 错误应包含 %q, got %v", tc.body, tc.want, err)
+		}
+	}
+}
+
+func TestLoadConfig_PathVarSourcePrecedence(t *testing.T) {
+	dir := t.TempDir()
+	configBase := filepath.Join(dir, "config-base")
+	autoBase := filepath.Join(dir, "auto-base")
+	fileBase := filepath.Join(dir, "file-base")
+	envBase := filepath.Join(dir, "env-base")
+	cfgPath := filepath.Join(dir, "sproxy.yaml")
+	writeFileTest(t, cfgPath, "path_vars:\n  BASE_DIR: "+configBase+"\nbase_dir: ${BASE_DIR}\nstorage_root: data\n")
+	assertBase := func(stage, want string) {
+		t.Helper()
+		cfg, err := LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatalf("%s: LoadConfig: %v", stage, err)
+		}
+		if cfg.BaseDir != want || cfg.StorageRoot != filepath.Join(want, "data") {
+			t.Fatalf("%s: base=%q storage=%q want base=%q", stage, cfg.BaseDir, cfg.StorageRoot, want)
+		}
+	}
+	assertBase("config path_vars", configBase)
+	writeFileTest(t, filepath.Join(dir, "sproxy.paths.yaml"), "variables:\n  BASE_DIR: "+autoBase+"\n")
+	assertBase("auto paths file", autoBase)
+	explicit := filepath.Join(dir, "explicit.paths.yaml")
+	writeFileTest(t, explicit, "variables:\n  BASE_DIR: "+fileBase+"\n")
+	t.Setenv("SPROXY_PATHS_FILE", explicit)
+	assertBase("SPROXY_PATHS_FILE", fileBase)
+	t.Setenv("SPROXY_PATH_BASE_DIR", envBase)
+	assertBase("SPROXY_PATH_BASE_DIR", envBase)
+	t.Setenv("SPROXY_PATHS_FILE", filepath.Join(dir, "missing.paths.yaml"))
+	if _, err := LoadConfig(cfgPath); err == nil || !strings.Contains(err.Error(), "读取路径变量文件") {
+		t.Fatalf("显式 SPROXY_PATHS_FILE 缺失应 fail-closed, got %v", err)
+	}
+}
+
+func TestMigrateRawYAML_PathTemplateSyntaxValidation(t *testing.T) {
+	t.Parallel()
+	valid := []byte("config_version: 1\nbase_dir: ${BASE_DIR}\nstorage_root: data\ntls:\n  cert_file: ${CERTS_ROOT}/cert.pem\n")
+	out, _, err := MigrateRawYAML(valid, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("无本机变量时合法模板应通过语法校验: %v", err)
+	}
+	if !strings.Contains(string(out), "base_dir: ${BASE_DIR}") || !strings.Contains(string(out), "cert_file: ${CERTS_ROOT}/cert.pem") {
+		t.Fatalf("迁移不应展开/丢弃模板: %s", out)
+	}
+	badCases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"invalid_name", "storage_root: ${bad-name}\n", "非法路径变量名"},
+		{"unclosed", "storage_root: ${NOPE\n", "未闭合"},
+		{"path_vars_invalid_name", "path_vars:\n  A: ${bad-name}\nstorage_root: data\n", "非法路径变量名"},
+		{"volume_extra_unclosed", "storage_root: data\nvolumes:\n  - name: v\n    extra:\n      root: ${BROKEN\n", "未闭合"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, merr := MigrateRawYAML([]byte(tc.body), MigrateOptions{})
+			if merr == nil || !strings.Contains(merr.Error(), tc.want) {
+				t.Fatalf("错误应包含 %q, got %v", tc.want, merr)
+			}
+		})
+	}
+}

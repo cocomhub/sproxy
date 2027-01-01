@@ -47,6 +47,24 @@ func precheckPortablePathsOut(path string, force bool) error {
 	return nil
 }
 
+func appendDotEnvAssignment(b *strings.Builder, key, val string) error {
+	if strings.ContainsAny(val, "\r\n") {
+		return fmt.Errorf("路径变量 %s 含换行，无法安全写入 .env 格式（请改用 .yaml/.yml）", key)
+	}
+	switch {
+	case !strings.Contains(val, "\""):
+		fmt.Fprintf(b, "%s=\"%s\"\n", key, val)
+	case !strings.Contains(val, "'"):
+		fmt.Fprintf(b, "%s='%s'\n", key, val)
+	case val != strings.TrimSpace(val) || strings.HasPrefix(val, "\"") || strings.HasPrefix(val, "'") ||
+		strings.HasSuffix(val, "\"") || strings.HasSuffix(val, "'"):
+		return fmt.Errorf("路径变量 %s 同时包含单双引号且边界无法安全写入 .env 格式（请改用 .yaml/.yml）", key)
+	default:
+		fmt.Fprintf(b, "%s=%s\n", key, val)
+	}
+	return nil
+}
+
 func writePortablePathsOut(path string, vars map[string]string, force bool) error {
 	if err := precheckPortablePathsOut(path, force); err != nil {
 		return err
@@ -67,16 +85,8 @@ func writePortablePathsOut(path string, vars map[string]string, force bool) erro
 		}
 	} else {
 		for _, k := range keys {
-			v := vars[k]
-			switch {
-			case strings.ContainsAny(v, "\"\n"):
-				if strings.Contains(v, "'") {
-					fmt.Fprintf(&b, "%s=%s\n", k, v)
-				} else {
-					fmt.Fprintf(&b, "%s='%s'\n", k, v)
-				}
-			default:
-				fmt.Fprintf(&b, "%s=\"%s\"\n", k, v)
+			if err := appendDotEnvAssignment(&b, k, vars[k]); err != nil {
+				return err
 			}
 		}
 	}

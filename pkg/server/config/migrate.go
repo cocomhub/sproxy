@@ -310,6 +310,8 @@ func validateMigratedBytes(out []byte, pathVars map[string]string) error {
 		if err := resolveConfigPaths(cfg, PathLoadOptions{Vars: pathVars}); err != nil {
 			return fmt.Errorf("路径变量解析失败: %w", err)
 		}
+	} else if err := validateConfigPathTemplateSyntax(cfg); err != nil {
+		return fmt.Errorf("路径变量模板语法错误: %w", err)
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
