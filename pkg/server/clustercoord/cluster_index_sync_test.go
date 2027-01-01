@@ -6,6 +6,7 @@ package clustercoord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -175,3 +176,135 @@ func TestResyncLoop_CatchesUp(t *testing.T) {
 		t.Fatal("resync 后 ReloadIndex 未被调用")
 	}
 }
+
+// errListStore 是只在 List/Get 上出错的 StateStore + Watcher（覆盖 resyncOnce / handleChange
+// 的失败分支）。
+type errListStore struct {
+	state.StateStore
+	state.Watcher
+	listErr error
+	getErr  error
+}
+
+func (e *errListStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if e.listErr != nil {
+		return nil, e.listErr
+	}
+	return e.StateStore.List(ctx, prefix)
+}
+
+func (e *errListStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if e.getErr != nil {
+		return nil, e.getErr
+	}
+	return e.StateStore.Get(ctx, key)
+}
+
+// TestIndexSyncLoop_StopIdempotent 锁定 Stop 幂等且能停掉 goroutine（此前 0 覆盖）。
+func TestIndexSyncLoop_StopIdempotent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st := state.NewLocalStateStore(dir, slog.Default(), state.WithPollInterval(50*time.Millisecond))
+	svc := &fakeIndexService{applyRev: true}
+	ctx := t.Context()
+	loop := newIndexSyncLoop(ctx, st, svc, "index/", slog.Default())
+	loop.Start()
+	loop.Stop()
+	loop.Stop() // 幂等（stopOnce）
+}
+
+// TestIndexSyncLoop_HandleChange_InvalidatesOnLoadError 锁定 Load 失败 ⇒ InvalidateIndex（fail-safe 全量重建）。
+func TestIndexSyncLoop_HandleChange_InvalidatesOnLoadError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	base := state.NewLocalStateStore(dir, slog.Default())
+	st := &errListStore{StateStore: base, Watcher: base, getErr: errors.New("store boom")}
+	svc := &fakeIndexService{applyRev: true}
+	loop := newIndexSyncLoop(context.Background(), st, svc, "index/", slog.Default())
+	// 手工触发 handleChange（不启 Watch 循环）。
+	loop.handleChange("ownerA")
+	if svc.invalidatedCount() != 1 {
+		t.Fatalf("Load 失败必须 InvalidateIndex（fail-safe），got %d", svc.invalidatedCount())
+	}
+}
+
+// TestResyncLoop_ResyncOnce_SkipsOnListAndLoadErrors 锁定 resyncOnce 的两条失败路径：
+// List 失败 ⇒ 整轮放弃（不 panic）；单条 Load 失败 ⇒ 跳过该 owner 继续其余。
+func TestResyncLoop_ResyncOnce_SkipsOnListAndLoadErrors(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	base := state.NewLocalStateStore(dir, slog.Default())
+	env := files.NewIndexEnvelope(1, "node-1", map[string]*files.IndexSnapshotEntry{
+		"a.txt": {Name: "a.txt", Base: "a"},
+	})
+	data, _ := json.Marshal(env)
+	if err := base.Put(context.Background(), "index/ownerA", data); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	svc := &fakeIndexService{applyRev: true}
+	// List 失败 ⇒ 不重载任何 owner。
+	st1 := &errListStore{StateStore: base, listErr: errors.New("list boom")}
+	newResyncLoop(context.Background(), st1, svc, "index/", time.Hour, slog.Default()).resyncOnce()
+	if svc.reloaded.Load() != 0 {
+		t.Fatalf("List 失败不得重载，got %d", svc.reloaded.Load())
+	}
+	// Get 失败 ⇒ 跳过该 owner（不 InvalidateIndex —— resync 的 Load 失败按「跳过」处理）。
+	st2 := &errListStore{StateStore: base, getErr: errors.New("get boom")}
+	newResyncLoop(context.Background(), st2, svc, "index/", time.Hour, slog.Default()).resyncOnce()
+	if svc.reloaded.Load() != 0 || svc.invalidatedCount() != 0 {
+		t.Fatalf("Load 失败应跳过该 owner，got reloaded=%d invalidated=%d", svc.reloaded.Load(), svc.invalidatedCount())
+	}
+}
+
+// TestResyncLoop_ResyncOnce_InvalidatesWhenReloadRejected 锁定 ReloadIndex 返回 false ⇒
+// InvalidateIndex（旧 rev/损坏 ⇒ 全量重建）。
+func TestResyncLoop_ResyncOnce_InvalidatesWhenReloadRejected(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st := state.NewLocalStateStore(dir, slog.Default())
+	env := files.NewIndexEnvelope(1, "node-1", map[string]*files.IndexSnapshotEntry{"a.txt": {Name: "a.txt"}})
+	data, _ := json.Marshal(env)
+	if err := st.Put(context.Background(), "index/ownerA", data); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	svc := &fakeIndexService{applyRev: false} // ReloadIndex 恒 false ⇒ 应触发 InvalidateIndex
+	newResyncLoop(context.Background(), st, svc, "index/", time.Hour, slog.Default()).resyncOnce()
+	if svc.invalidatedCount() != 1 {
+		t.Fatalf("ReloadIndex=false 必须 InvalidateIndex，got %d", svc.invalidatedCount())
+	}
+}
+
+// TestStartClusterIndexSync_Wiring 锁定唯一装配入口的四条分支：
+// nil StateStore/nil Service ⇒ no-op；不支持 Watch ⇒ 只启 resync（Warn 降级）；
+// interval < 0 ⇒ 显式关闭 resync；正常路径返回可调用的 stop。
+func TestStartClusterIndexSync_Wiring(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st := state.NewLocalStateStore(dir, slog.Default(), state.WithPollInterval(50*time.Millisecond))
+	logger := slog.Default()
+
+	// ① nil 入参 ⇒ no-op（返回可调用的 stop）。
+	StartClusterIndexSync(ctx, nil, &files.Service{}, time.Hour, logger)()
+	StartClusterIndexSync(ctx, st, nil, time.Hour, logger)()
+
+	// ② 正常路径（StateStore 支持 Watch）⇒ 启 watch + resync，stop 必须可调用（幂等）。
+	stop := StartClusterIndexSync(ctx, st, &files.Service{}, time.Hour, logger)
+	stop()
+	stop2 := StartClusterIndexSync(ctx, st, &files.Service{}, time.Hour, logger)
+	stop2()
+
+	// ③ 不支持 Watch ⇒ 降级仅 resync（Warn 日志），仍可正常 stop。
+	//    noWatchStore 只嵌 StateStore（**不**暴露 Watch）。
+	noWatch := &noWatchStore{StateStore: st}
+	stop3 := StartClusterIndexSync(ctx, noWatch, &files.Service{}, 20*time.Millisecond, logger)
+	stop3()
+
+	// ④ resyncInterval < 0 ⇒ 显式关闭 resync（仅 watch）；不 panic 且 stop 可调用。
+	stop4 := StartClusterIndexSync(ctx, st, &files.Service{}, -1, logger)
+	stop4()
+}
+
+// noWatchStore 只暴露 StateStore 接口方法（**不**实现 Watcher）：用于走「不支持 Watch」分支。
+type noWatchStore struct{ state.StateStore }
