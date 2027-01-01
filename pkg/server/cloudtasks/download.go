@@ -425,29 +425,13 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 // ListTasks 处理 GET /api/cloud/tasks。
 // 返回 {tasks, total} 容器；total 为按 status 过滤后的任务总数（不受分页影响）。
 func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string) {
-	status := r.URL.Query().Get("status")
-	// q：全量文本搜索（2026-12-05）。此前 UI 只在已加载的前 200 条里过滤 —— 更早的任务
-	// 搜不到却显示「检索」。搜索必须由服务端在全量上做（过滤 → 排序 → 分页）。
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	offset, limit := ParseOffsetLimit(r)
-	// 卷 / 大小筛选同样必须在**全量**上做（2026-12-05）：此前它们只在已取回的前 N 条里生效，
-	// 数据一多筛选结论就不是全量结论（"假筛选"），分页计数也随之低估。
-	qv := r.URL.Query()
-	filter := cloud.TaskFilter{
-		Q:           q,
-		Status:      status,
-		Volume:      strings.TrimSpace(qv.Get("vol")),
-		MinSize:     parseInt64Param(qv.Get("min_size")),
-		MaxSize:     parseInt64Param(qv.Get("max_size")),
-		UnknownSize: qv.Get("unknown_size") == "1" || strings.EqualFold(qv.Get("unknown_size"), "true"),
-		// since：只保留 UpdatedAt >= 该时刻的任务（KPI 用；unix 秒）。缺省 ⇒ 零值（不过滤）。
-		Since: parseSinceParam(qv.Get("since")),
-		// 排序也在服务端：客户端只能对已取回的一页排序（那只是"这一页的排序"）。
-		Sort:   strings.TrimSpace(qv.Get("sort")),
-		Order:  strings.TrimSpace(qv.Get("order")),
-		Offset: offset,
-		Limit:  limit,
+	filter, ferr := parseTaskListFilter(r)
+	if ferr != nil {
+		s.writeError(w, http.StatusBadRequest, ferr.Error())
+		return
 	}
+	status, q := filter.Status, filter.Q
+	offset, limit := filter.Offset, filter.Limit
 	var tasks []*cloud.CloudTask
 	var total int
 	var counts map[string]int
@@ -488,6 +472,34 @@ func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string
 	s.writeJSON(w, body, http.StatusOK)
 }
 
+// parseTaskListFilter 解析 GET /api/cloud/tasks 的过滤/排序/分页参数：
+// 非法体积区间参数显式报错（不静默回落不过滤造成假筛选）。
+func parseTaskListFilter(r *http.Request) (cloud.TaskFilter, error) {
+	q := r.URL.Query()
+	minSize, minErr := parseSizeFilterParam("min_size", q.Get("min_size"))
+	if minErr != nil {
+		return cloud.TaskFilter{}, minErr
+	}
+	maxSize, maxErr := parseSizeFilterParam("max_size", q.Get("max_size"))
+	if maxErr != nil {
+		return cloud.TaskFilter{}, maxErr
+	}
+	offset, limit := ParseOffsetLimit(r)
+	return cloud.TaskFilter{
+		Q:           strings.TrimSpace(q.Get("q")),
+		Status:      q.Get("status"),
+		Volume:      strings.TrimSpace(q.Get("vol")),
+		MinSize:     minSize,
+		MaxSize:     maxSize,
+		UnknownSize: q.Get("unknown_size") == "1" || strings.EqualFold(q.Get("unknown_size"), "true"),
+		Since:       parseSinceParam(q.Get("since")),
+		Sort:        strings.TrimSpace(q.Get("sort")),
+		Order:       strings.TrimSpace(q.Get("order")),
+		Offset:      offset,
+		Limit:       limit,
+	}, nil
+}
+
 // parseSinceParam 解析 since（unix 秒）：缺失/非法/非正 ⇒ 零值 time.Time（不设时间过滤，
 // 与 TaskFilter「Since 非零时才过滤」契约一致；不能返回 1970，否则零 UpdatedAt 记录会被滤掉）。
 func parseSinceParam(raw string) time.Time {
@@ -496,6 +508,21 @@ func parseSinceParam(raw string) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(sec, 0).UTC()
+}
+
+// parseSizeFilterParam 解析体积区间过滤参数：空 = 0（不过滤）；显式非法/负数报错。
+// 不能像 parseInt64Param 那样静默回落 0——调用方会以为 min_size/max_size 已生效，
+// 实际拿到未过滤结果（假筛选）。
+func parseSizeFilterParam(name, raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("%s 必须为非负整数（收到 %q）", name, raw)
+	}
+	return v, nil
 }
 
 // parseInt64Param 解析可选的 int64 查询参数（空/非法 ⇒ 0，由调用方按"未设置"处理）。
