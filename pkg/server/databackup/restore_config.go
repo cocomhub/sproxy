@@ -321,7 +321,47 @@ func portableizeRestoreConfig(root *yaml.Node, plan *RestorePlan, mat *oldConfig
 	for _, orig := range mat.originals {
 		ctx.portableizeNode(orig)
 	}
+	sanitizePortablePathVars(root, ctx.bindings)
 	return ctx.warnings, ctx.bindings, nil
+}
+
+// sanitizePortablePathVars 清理 portable 配置里机器相关的 path_vars 默认值：
+// 已被 paths-out 绑定接管的变量与绝对路径默认值一律移除，避免把旧主机路径带入新配置。
+func sanitizePortablePathVars(root *yaml.Node, bindings map[string]string) {
+	n, ok := findYamlMapValue(root, "path_vars")
+	if !ok || n.Kind != yaml.MappingNode {
+		return
+	}
+	out := make([]*yaml.Node, 0, len(n.Content))
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key := strings.ToUpper(strings.TrimSpace(n.Content[i].Value))
+		valNode := n.Content[i+1]
+		raw := ""
+		if valNode != nil && valNode.Kind == yaml.ScalarNode {
+			raw = strings.TrimSpace(valNode.Value)
+		}
+		_, bound := bindings[key]
+		if bound || isAbsolutePortablePathValue(raw) {
+			continue
+		}
+		out = append(out, n.Content[i], valNode)
+	}
+	if len(out) == 0 {
+		removeYAMLMapKey(root, "path_vars")
+		return
+	}
+	n.Content = out
+}
+
+func isAbsolutePortablePathValue(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\\`) {
+		return true
+	}
+	return len(raw) >= 3 && ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) &&
+		raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')
 }
 
 func (c *portableConfigContext) portableizeNode(orig pathNodeOriginal) {
@@ -332,7 +372,7 @@ func (c *portableConfigContext) portableizeNode(orig pathNodeOriginal) {
 		portableizeVarNode(orig, c.plan, c.oldBaseRes, c.bind, &c.warnings)
 		return
 	}
-	if !filepath.IsAbs(orig.raw) && c.newBase != "" {
+	if c.newBase != "" {
 		portableizeRelativeNode(orig, c.newBase)
 	}
 }

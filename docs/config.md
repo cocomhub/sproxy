@@ -47,7 +47,8 @@ tls:
 ```
 
 - `base_dir`：路径锚点（绝对路径，或相对配置文件目录解析）；**不调用 `chdir`**，启动时一次性把白名单路径字段解析为绝对规范路径。未配置 `base_dir` 时保持旧相对路径语义（相对进程工作目录）。
-- 变量语法：仅支持 `${NAME}`（`NAME` 须匹配 `[A-Z][A-Z0-9_]*`）与字面量转义 `$$`；不支持 shell/命令替换。
+- 变量语法：仅支持 `${NAME}`（`NAME` 须匹配 `[A-Z][A-Z0-9_]*`）与字面量转义 `$$`；不支持 shell/命令替换、`~` 家目录缩写或 Windows `%NAME%` 语法。操作系统环境变量（如 `HOME`/`USERPROFILE`）不会自动暴露为路径变量，需要以 `SPROXY_PATH_HOME=...` 形式提供或写入 paths 文件（避免无意展开敏感环境变量）。
+- 相对值解析：`base_dir` 本身若为相对路径，相对**配置文件所在目录**解析；其他路径字段（以及路径变量展开后的相对值）在设置 `base_dir` 时相对 `base_dir` 解析，未设置 `base_dir` 时保持旧语义（相对进程工作目录）。`base_dir` 解析为绝对规范路径，不调用 `chdir`。
 - 变量只展开**已知路径字段**：`storage_root`、`logging.file`、TLS 证书/私钥/CA、凭据 master key / Vault token/CA、Hub / federation 持久化文件与 peer CA、`state_store.dir`、`audit.archive_dir`、`archive.key_file`、`pikpak.*` 目录/路径、`repair_auto_backup_dir`、`resolve_ffprobe_path`、卷 `root` 与 `extra` 中 `root`/`local_root`/`index_snapshot_path`/`meta_cache_dir`/`encrypt_key_file`/`binary_path`、`cache_pools[].storages[].path`。**非路径字段（密钥、token、`secret_url`、未知 extra 等）不展开**。
 - 变量来源与优先级（低 → 高）：
   1. 配置文件 `path_vars`（键大小写归一为大写）；
@@ -64,16 +65,28 @@ tls:
     CACHE_ROOT: /Volumes/ExternalSSD/sproxy-cache
   ```
 
-- `sproxy.paths.env` 格式（UTF-8、无 BOM；支持 `#` 整行注释、`export ` 前缀、单/双引号去除；不做 shell 展开）：
+- `sproxy.paths.env` 格式（UTF-8、无 BOM；支持 `#` 整行注释、`export ` 前缀、单/双引号去除；不做 shell 展开；兼容 CRLF；引号内 Windows 反斜杠按字面保留，不当作转义符；仅支持整行注释，值中的 `#` 保留）：
 
   ```dotenv
-  BASE_DIR=/Users/me/sproxy
-  CACHE_ROOT=/Volumes/ExternalSSD/sproxy-cache
+  # Linux
+  BASE_DIR=/home/alice/sproxy
+  CACHE_ROOT=/mnt/external/sproxy-cache
+
+  # macOS
+  # BASE_DIR=/Users/alice/sproxy
+  # CACHE_ROOT=/Volumes/ExternalSSD/sproxy-cache
+
+  # Windows
+  # BASE_DIR=C:\Users\alice\sproxy
+  # CACHE_ROOT=E:\sproxy-cache
   ```
+
+  推荐把仓库/主配置中的 `sproxy.yaml` 只保留逻辑结构，把每台机器不同的 `sproxy.paths.yaml` / `sproxy.paths.env` 放在配置同目录（不提交到共享仓库，权限建议 0600）；也可用 `SPROXY_PATHS_FILE=/abs/path/to/file` 显式指定，或用 `SPROXY_PATH_<NAME>` 环境变量覆盖单个值。路径含空格/中文时 `.env` 建议用双引号包裹；Windows 路径可写 `C:\Users\...` 或 `C:/Users/...`，两者在 Windows 均可解析。
 
 - 未定义变量、非法变量名、循环引用、未闭合占位符均 fail-closed；变量值可嵌套引用变量（最大深度 16）。
 - 推荐跨平台做法：主配置只写 `base_dir` + 相对路径 + 外部挂载点变量；各机器仅维护自己的 `sproxy.paths.yaml` / `sproxy.paths.env` 或环境变量；外部挂载盘使用真实绝对路径，**不建议用 symlink 挂载缓存池/外部卷**。
-- 备份/恢复：`backup plan/create` 在路径表达式实际使用变量时把 `path_base_dir` / `path_variables` 快照写入 manifest；`restore plan/apply` 先按旧 `base_dir`+变量把配置路径还原为旧绝对路径，再按 root 映射/`--target-base` 改写为新绝对路径，并从输出配置移除 `base_dir`/`path_vars`（避免新环境缺变量启动失败）。无变量/base_dir 的旧配置行为保持不变。
+- 备份/恢复：`backup plan/create` 在路径表达式实际使用变量时把 `path_base_dir` / `path_variables` 快照写入 manifest；`restore plan/apply` 先按旧 `base_dir`+变量把配置路径还原为旧绝对路径，再按 root 映射/`--target-base` 改写为新绝对路径，并从输出配置移除 `base_dir`/`path_vars`（避免新环境缺变量启动失败）。使用 `--portable-config --paths-out` 时保留 `base_dir: ${BASE_DIR}` 与相对字段/单变量模板；映射后落在新 `base_dir` 内的绝对路径字段会改写为相对路径，已被 paths-out 接管的变量以及 `path_vars` 中的绝对旧路径默认值会被移除并写入 paths-out，避免旧主机绝对路径残留。无变量/base_dir 的旧配置行为保持不变。
+- `config migrate` 对原始 YAML 做模板语法校验（占位符闭合/变量名）但不要求本机已提供路径变量值，因此可在生成/分发跨平台主配置时安全使用；启动/备份仍 fail-closed 解析所有被引用的变量。
 
 ## 服务端配置（`sproxy.yaml`）
 

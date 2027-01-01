@@ -369,11 +369,13 @@ func resolveTrackedPathField(raw, field string, vars map[string]string, baseDir 
 	return resolvePathField(raw, field, vars, baseDir)
 }
 
-func resolveCorePathFields(c *Config, vars map[string]string, baseDir string, usedVars *bool) error {
-	fields := []struct {
-		name string
-		ptr  *string
-	}{
+type configPathField struct {
+	name string
+	ptr  *string
+}
+
+func coreConfigPathFields(c *Config) []configPathField {
+	return []configPathField{
 		{"storage_root", &c.StorageRoot},
 		{"logging.file", &c.Logging.File},
 		{"tls.cert_file", &c.TLS.CertFile},
@@ -396,7 +398,10 @@ func resolveCorePathFields(c *Config, vars map[string]string, baseDir string, us
 		{"repair_auto_backup_dir", &c.RepairAutoBackupDir},
 		{"resolve_ffprobe_path", &c.ResolveFFProbePath},
 	}
-	for _, f := range fields {
+}
+
+func resolveCorePathFields(c *Config, vars map[string]string, baseDir string, usedVars *bool) error {
+	for _, f := range coreConfigPathFields(c) {
 		val, err := resolveTrackedPathField(*f.ptr, f.name, vars, baseDir, usedVars)
 		if err != nil {
 			return err
@@ -467,6 +472,123 @@ func resolveCachePoolPathFields(c *Config, vars map[string]string, baseDir strin
 				return err
 			}
 			c.CachePools[pi].Storages[si].Path = val
+		}
+	}
+	return nil
+}
+
+// validatePathTemplateSyntax 只校验路径表达式语法（${NAME} 名称与闭合、$$ 转义），
+// 不要求变量有定义；用于 config migrate 等不依赖本机 variables 文件的场景。
+func validatePathTemplateSyntax(raw string) error {
+	for i := 0; i < len(raw); {
+		if raw[i] != '$' || i+1 >= len(raw) {
+			i++
+			continue
+		}
+		switch raw[i+1] {
+		case '$':
+			i += 2
+		case '{':
+			end := strings.IndexByte(raw[i+2:], '}')
+			if end < 0 {
+				return fmt.Errorf("未闭合的路径变量占位符: %q", raw)
+			}
+			name := raw[i+2 : i+2+end]
+			if !pathVarNameRE.MatchString(name) {
+				return fmt.Errorf("非法路径变量名 %q", name)
+			}
+			i = i + 2 + end + 1
+		default:
+			i++
+		}
+	}
+	return nil
+}
+
+func validatePathTemplateField(raw, label string) error {
+	if raw == "" {
+		return nil
+	}
+	if err := validatePathTemplateSyntax(raw); err != nil {
+		return fmt.Errorf("路径字段 %s: %w", label, err)
+	}
+	return nil
+}
+
+// validateConfigPathTemplateSyntax 在不解析变量值的前提下校验所有白名单路径字段的占位符语法。
+func validateConfigPathTemplateSyntax(c *Config) error {
+	if err := validatePathTemplateField(c.BaseDir, "base_dir"); err != nil {
+		return err
+	}
+	if err := validatePathVarsTemplateSyntax(c.PathVars); err != nil {
+		return err
+	}
+	for _, f := range coreConfigPathFields(c) {
+		if err := validatePathTemplateField(*f.ptr, f.name); err != nil {
+			return err
+		}
+	}
+	if err := validatePeerPathTemplateSyntax(c); err != nil {
+		return err
+	}
+	if err := validateVolumePathTemplateSyntax(c); err != nil {
+		return err
+	}
+	return validateCachePoolPathTemplateSyntax(c)
+}
+
+func validatePathVarsTemplateSyntax(pathVars map[string]string) error {
+	normVars, err := normalizeConfigPathVars(pathVars)
+	if err != nil {
+		return err
+	}
+	for name, val := range normVars {
+		if err := validatePathTemplateField(val, "path_vars."+name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePeerPathTemplateSyntax(c *Config) error {
+	for i := range c.Hub.Federation.Peers {
+		label := fmt.Sprintf("hub.federation.peers[%d].ca_file", i)
+		if err := validatePathTemplateField(c.Hub.Federation.Peers[i].CAFile, label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateVolumePathTemplateSyntax(c *Config) error {
+	for i := range c.Volumes {
+		vc := &c.Volumes[i]
+		if err := validatePathTemplateField(vc.Root, fmt.Sprintf("volumes[%d].root", i)); err != nil {
+			return err
+		}
+		for k, v := range vc.Extra {
+			if !isResolvableVolumeExtraPathKey(k) {
+				continue
+			}
+			raw, ok := v.(string)
+			if !ok {
+				continue
+			}
+			if err := validatePathTemplateField(raw, fmt.Sprintf("volumes[%d].extra.%s", i, k)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateCachePoolPathTemplateSyntax(c *Config) error {
+	for pi := range c.CachePools {
+		for si := range c.CachePools[pi].Storages {
+			label := fmt.Sprintf("cache_pools[%d].storages[%d].path", pi, si)
+			if err := validatePathTemplateField(c.CachePools[pi].Storages[si].Path, label); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
