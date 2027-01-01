@@ -24,6 +24,7 @@ import (
 type backupPlanOptions struct {
 	Profile               string
 	ExternalStateSnapshot string
+	CacheScope            string
 	IncludeExternalFiles  bool
 	JSON                  bool
 }
@@ -31,6 +32,7 @@ type backupPlanOptions struct {
 type backupCreateOptions struct {
 	Profile               string
 	Output                string
+	CacheScope            string
 	Offline               bool
 	AllowPlaintext        bool
 	AcceptExternalState   bool
@@ -72,6 +74,7 @@ func newCmdBackupPlan() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&opts.Profile, "profile", string(databackup.ProfileFull), "备份范围：full|meta|config")
 	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（如 mongodump 输出目录；纳入归档并豁免 state_store 阻断项）")
+	cmd.Flags().StringVar(&opts.CacheScope, "cache-scope", string(databackup.CacheScopeFull), "缓存池归档范围：full（全部）|pending（仅 awaiting_upload 唯一副本）|config（仅配置/状态）")
 	cmd.Flags().BoolVar(&opts.IncludeExternalFiles, "include-external-files", false, "在计划中列出将纳入的外部文件（与 backup create 对齐）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
@@ -127,6 +130,7 @@ func runBackupPlan(configPath string, opts backupPlanOptions, out io.Writer) (re
 	}
 	plan, err := databackup.BuildPlanWithOptions(cfg, databackup.Profile(opts.Profile), databackup.PlanOptions{
 		ExternalStateSnapshot: opts.ExternalStateSnapshot,
+		CacheScope:            databackup.CacheScope(opts.CacheScope),
 	})
 	if err != nil {
 		return err
@@ -233,6 +237,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	}
 	plan, err := databackup.BuildPlanWithOptions(cfg, databackup.Profile(opts.Profile), databackup.PlanOptions{
 		ExternalStateSnapshot: opts.ExternalStateSnapshot,
+		CacheScope:            databackup.CacheScope(opts.CacheScope),
 	})
 	if err != nil {
 		return err
@@ -260,7 +265,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 		return err
 	}
 	if opts.JSON {
-		m := map[string]any{"archive": archivePath, "sha256": digest, "profile": plan.Profile}
+		m := map[string]any{"archive": archivePath, "sha256": digest, "profile": plan.Profile, "cache_scope": plan.CacheScope}
 		return json.NewEncoder(out).Encode(m)
 	}
 	fmt.Fprintf(out, "备份完成：%s\nsha256：%s\n", archivePath, digest)

@@ -191,6 +191,12 @@ func (r EntryRef) legacyLocalName() string {
 		"-" + strconv.FormatInt(r.Part.End, 10)
 }
 
+// LocalPaths 返回条目在本地缓存盘可能存在的相对物理路径（新布局在前；LegacyPath 时附带旧布局路径）。
+// 供备份按 awaiting_upload 状态精确筛选缓存文件（不暴露内部布局细节给调用方自行拼接）。
+func (e Entry) LocalPaths() []string {
+	return entryLocalNames(e)
+}
+
 // entryLocalNames 返回条目在盘上可能存在的物理名，**新布局在前**。
 //
 // 常态只有新布局名；`LegacyPath=true` 的条目（旧布局迁移时 rename 失败而特意保留的

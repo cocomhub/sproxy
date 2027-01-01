@@ -23,6 +23,15 @@ const (
 )
 
 // Profile 是备份范围档位。
+// CacheScope 控制 full 备份中缓存池物理内容的归档范围。
+type CacheScope string
+
+const (
+	CacheScopeFull    CacheScope = "full"    // 归档全部缓存物理文件（默认兼容）
+	CacheScopePending CacheScope = "pending" // 仅归档 awaiting_upload 唯一副本物理文件
+	CacheScopeConfig  CacheScope = "config"  // 仅迁移缓存配置/状态，不归档缓存物理文件
+)
+
 type Profile string
 
 const (
@@ -98,6 +107,7 @@ type Plan struct {
 	ExternalFiles        []ExternalFileSpec    `json:"external_files,omitempty"`
 	Warnings             []string              `json:"warnings,omitempty"`
 	MetaLayout           *MetaProfileLayout    `json:"meta_layout,omitempty"`
+	CacheScope           CacheScope            `json:"cache_scope,omitempty"`
 	PathBaseDir          string                `json:"path_base_dir,omitempty"`
 	PathVariables        map[string]string     `json:"path_variables,omitempty"`
 }
@@ -118,6 +128,7 @@ type Manifest struct {
 	ExternalFiles        []ExternalFileSpec    `json:"external_files,omitempty"`
 	CachePending         []CachePendingSummary `json:"cache_pending,omitempty"`
 	Warnings             []string              `json:"warnings,omitempty"`
+	CacheScope           CacheScope            `json:"cache_scope,omitempty"`
 	PathBaseDir          string                `json:"path_base_dir,omitempty"`
 	PathVariables        map[string]string     `json:"path_variables,omitempty"`
 }
