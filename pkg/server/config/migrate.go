@@ -23,6 +23,9 @@ type MigrateOptions struct {
 	// KeepUnknown 允许保留当前 Config 模型未识别的键（默认 false：未知键 fail-closed，
 	// 防迁移写回时静默丢配置）。
 	KeepUnknown bool
+	// PathVars 可选：非空时校验迁移结果前用这些路径变量解析 base_dir/${VAR}
+	// （供 restore --portable-config 校验保留模板的配置；不写回文件）。
+	PathVars map[string]string
 }
 
 // ConfigMigrationReport 是配置迁移报告（CLI --json 可直接输出）。
@@ -85,7 +88,7 @@ func MigrateRawYAML(data []byte, opts MigrateOptions) ([]byte, ConfigMigrationRe
 		return nil, report, merr
 	}
 	ensureConfigVersion(root, versionNode, existing, from, &report)
-	out, eerr := encodeAndValidateConfig(doc)
+	out, eerr := encodeAndValidateConfig(doc, opts.PathVars)
 	if eerr != nil {
 		return nil, report, eerr
 	}
@@ -155,7 +158,7 @@ func ensureConfigVersion(root, versionNode *yaml.Node, existing bool, from int, 
 	report.Changes = append(report.Changes, fmt.Sprintf("补充 config_version=%d", ConfigVersionCurrent))
 }
 
-func encodeAndValidateConfig(doc *yaml.Node) ([]byte, error) {
+func encodeAndValidateConfig(doc *yaml.Node, pathVars map[string]string) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -166,7 +169,7 @@ func encodeAndValidateConfig(doc *yaml.Node) ([]byte, error) {
 		return nil, fmt.Errorf("关闭配置编码器失败: %w", err)
 	}
 	out := buf.Bytes()
-	if err := validateMigratedBytes(out); err != nil {
+	if err := validateMigratedBytes(out, pathVars); err != nil {
 		return nil, fmt.Errorf("迁移结果校验失败: %w", err)
 	}
 	return out, nil
@@ -294,7 +297,7 @@ func checkKnownConfigFields(data []byte) error {
 	}
 }
 
-func validateMigratedBytes(out []byte) error {
+func validateMigratedBytes(out []byte, pathVars map[string]string) error {
 	cfg := Default()
 	if err := yaml.Unmarshal(out, cfg); err != nil {
 		return err
@@ -303,6 +306,11 @@ func validateMigratedBytes(out []byte) error {
 		return err
 	}
 	cfg.SetDefaults()
+	if len(pathVars) > 0 {
+		if err := resolveConfigPaths(cfg, PathLoadOptions{Vars: pathVars}); err != nil {
+			return fmt.Errorf("路径变量解析失败: %w", err)
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}

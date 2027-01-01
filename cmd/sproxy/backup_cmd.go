@@ -220,7 +220,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	if err != nil {
 		return fmt.Errorf("读取配置 %q 失败（full/config 归档须包含配置）: %w", configPath, err)
 	}
-	cfg, err := config.LoadConfigBytes(rawCfg)
+	cfg, err := config.LoadConfigBytesWithOptions(rawCfg, config.PathLoadOptions{ConfigDir: filepath.Dir(configPath)})
 	if err != nil {
 		return err
 	}

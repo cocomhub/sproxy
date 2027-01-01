@@ -198,11 +198,14 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		return nil, err
 	}
 	report.Warnings = append(report.Warnings, uiWarnings...)
-	cfgWarnings, serr := stageRestoreConfig(plan, journal, configRaw, opts, hooks)
+	cfgWarnings, pathBindings, serr := stageRestoreConfig(plan, journal, configRaw, opts, hooks)
 	if serr != nil {
 		return nil, serr
 	}
 	report.Warnings = append(report.Warnings, cfgWarnings...)
+	if len(pathBindings) > 0 {
+		report.PathVariables = pathBindings
+	}
 	if synErr := syncRestoreStaging(journal, hooks); synErr != nil {
 		return nil, synErr
 	}
@@ -402,27 +405,27 @@ func openStagingRoots(journal *RestoreJournal) (map[string]*os.Root, error) {
 	return roots, nil
 }
 
-func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, opts RestoreOptions, hooks restoreHooks) ([]string, error) {
+func stageRestoreConfig(plan *RestorePlan, journal *RestoreJournal, raw []byte, opts RestoreOptions, hooks restoreHooks) ([]string, map[string]string, error) {
 	if plan.ConfigOut == "" {
 		if journal.Config != nil {
-			return nil, errors.New("databackup: 内部错误：配置 staging 存在但 ConfigOut 为空")
+			return nil, nil, errors.New("databackup: 内部错误：配置 staging 存在但 ConfigOut 为空")
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	if journal.Config == nil {
-		return nil, errors.New("databackup: 缺少配置 journal 条目")
+		return nil, nil, errors.New("databackup: 缺少配置 journal 条目")
 	}
 	if raw == nil {
-		return nil, errors.New("databackup: 归档 manifest 声明配置但未读取到配置内容")
+		return nil, nil, errors.New("databackup: 归档 manifest 声明配置但未读取到配置内容")
 	}
-	rewritten, warnings, err := rewriteRestoreConfig(raw, plan, opts.KeepUnknown)
+	rewritten, warnings, bindings, err := rewriteRestoreConfig(raw, plan, opts.KeepUnknown)
 	if err != nil {
-		return nil, err
+		return nil, bindings, err
 	}
 	if err := writeRestoreFileWithHooks(journal.Config.Staging, rewritten, 0o600, hooks); err != nil {
-		return nil, fmt.Errorf("databackup: 写配置 staging 失败: %w", err)
+		return nil, bindings, fmt.Errorf("databackup: 写配置 staging 失败: %w", err)
 	}
-	return warnings, nil
+	return warnings, bindings, nil
 }
 
 func promoteRestore(journalPath string, j *RestoreJournal, hooks restoreHooks) ([]string, error) {
