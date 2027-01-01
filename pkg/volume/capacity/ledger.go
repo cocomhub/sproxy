@@ -1335,8 +1335,13 @@ func (c *LedgerCounter) Used() int64 {
 	return total
 }
 
-// Capacity 返回上限（0 = 不限）。
-func (c *LedgerCounter) Capacity() int64 { return c.max }
+// Capacity 返回上限（0 = 不限）。nil 接收者返回 0（与 Used/Degraded/Flush 等同口径）。
+func (c *LedgerCounter) Capacity() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.max
+}
 
 // Degraded 报告底层账本是否降级（写路径应据此 fail-closed 并告警）。
 func (c *LedgerCounter) Degraded() bool {
