@@ -1095,7 +1095,8 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 列出指定文件的历史版本（`{versions: [{filename, version_id, size, created_at, checksum?}], total, offset, limit, truncated}`）。
 
 - `size` 为用户可见（明文）长度（加密卷版本文件按明文计，不是密文物理长度）。
-- 分页：`limit`（默认 **200**，上限 1000）+ `offset`；`versions` **最近在前**。
+- 分页：`limit`（默认 **200**，上限 1000）+ `offset`；`versions` **最近在前**；
+  显式 `limit`/`offset` 非法（非整数 / `limit<=0` / `offset<0`）⇒ `400`，不静默回落默认值。
 - `total` = 快照总量；`truncated=true` 表示**还有更早的版本没返回**（`versioning.max_versions=0`
   不限量时列表可以很长）——UI 必须提示，否则用户会以为「历史只有这些」。
 

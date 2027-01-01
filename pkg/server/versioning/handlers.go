@@ -69,10 +69,32 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 	// 但**配置为 0（不限）时**可以无限增长；此前整个列表一次返回，既不限流也不标注。
 	// 现在：`limit`（默认 200）截取最近 N 个，`total` 给快照总量，`truncated` 明确「还有更早的」
 	// ——「只给了 N 个」不得被读成「只有 N 个」。
-	page, total, truncated, offset := pageVersions(versions, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
+	rawLimit, rawOffset := r.URL.Query().Get("limit"), r.URL.Query().Get("offset")
+	if msg, ok := validateVersionPaging(rawLimit, rawOffset); !ok {
+		sendJSON(w, map[string]any{"success": false, "message": msg}, http.StatusBadRequest)
+		return
+	}
+	page, total, truncated, offset := pageVersions(versions, rawLimit, rawOffset)
 	sendJSON(w, map[string]any{
 		"versions": page, "total": total, "offset": offset, "limit": len(page), "truncated": truncated,
 	}, http.StatusOK)
+}
+
+// validateVersionPaging 校验显式 limit/offset（非整数 / limit<=0 / offset<0 ⇒ 400）。
+func validateVersionPaging(rawLimit, rawOffset string) (string, bool) {
+	if v := strings.TrimSpace(rawLimit); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Sprintf("limit 必须为正整数（收到 %q）", v), false
+		}
+	}
+	if v := strings.TrimSpace(rawOffset); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Sprintf("offset 必须为非负整数（收到 %q）", v), false
+		}
+	}
+	return "", true
 }
 
 // defaultVersionsLimit 是版本列表的默认页大小（可用 `limit` 覆盖，上限 1000）。
