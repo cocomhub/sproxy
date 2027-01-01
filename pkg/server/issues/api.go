@@ -166,8 +166,12 @@ func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
 		stats[string(st)] = n
 	}
 	// 分页在**过滤之后**做（与 `/api/cloud/tasks?q=` 同一语义）：`total` 是匹配总数，
-	// `has_more` 供分页 UI 判断。`limit<=0` ⇒ 全部（向后兼容；CLI 的 `--limit` 是打印侧限制）。
-	offset, limit := parseOffsetLimit(q.Get("offset"), q.Get("limit"))
+	// `has_more` 供分页 UI 判断。`limit=0` ⇒ 全部（向后兼容；CLI 的 `--limit` 是打印侧限制）。
+	offset, limit, perr := parseOffsetLimit(q.Get("offset"), q.Get("limit"))
+	if perr != nil {
+		httpjson.SendError(w, http.StatusBadRequest, perr.Error())
+		return
+	}
 	page := matched
 	if offset > 0 || limit > 0 {
 		start := min(offset, len(matched))
@@ -188,18 +192,27 @@ func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// parseOffsetLimit 解析分页参数（非法/负数按 0 处理；limit 上界防滥用）。
+// parseOffsetLimit 解析分页参数（空 = 0；显式非法/负数报错；limit 上界防滥用）。
 //
 // 上界 1000：单次响应不该无界增长（事项 Detail 可能较长）。需要更多请翻页。
-func parseOffsetLimit(rawOffset, rawLimit string) (offset, limit int) {
+// `limit=0` 保留「全部」向后兼容语义（Web UI 导出全量显式发送 limit=0）。
+func parseOffsetLimit(rawOffset, rawLimit string) (offset, limit int, err error) {
 	const maxLimit = 1000
-	if v, err := strconv.Atoi(strings.TrimSpace(rawOffset)); err == nil && v > 0 {
+	if raw := strings.TrimSpace(rawOffset); raw != "" {
+		v, perr := strconv.Atoi(raw)
+		if perr != nil || v < 0 {
+			return 0, 0, fmt.Errorf("offset 必须为非负整数（收到 %q）", rawOffset)
+		}
 		offset = v
 	}
-	if v, err := strconv.Atoi(strings.TrimSpace(rawLimit)); err == nil && v > 0 {
+	if raw := strings.TrimSpace(rawLimit); raw != "" {
+		v, perr := strconv.Atoi(raw)
+		if perr != nil || v < 0 {
+			return 0, 0, fmt.Errorf("limit 必须为非负整数（收到 %q）", rawLimit)
+		}
 		limit = min(v, maxLimit)
 	}
-	return offset, limit
+	return offset, limit, nil
 }
 
 // handleStats 返回事项状态计数（供概览卡片）。
