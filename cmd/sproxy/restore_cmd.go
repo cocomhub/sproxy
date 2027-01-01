@@ -52,6 +52,8 @@ type restoreApplyOptions struct {
 	AllowNoSHA256  bool
 	EncryptKeyFile string
 	JSON           bool
+	Progress       bool
+	ProgressOut    io.Writer
 }
 
 type restoreRecoverOptions struct {
@@ -107,6 +109,9 @@ func newCmdRestoreApply() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.Progress && opts.ProgressOut == nil {
+				opts.ProgressOut = cmd.ErrOrStderr()
+			}
 			return runRestoreApply(cmd.Context(), opts, cmd.OutOrStdout())
 		},
 	}
@@ -126,6 +131,7 @@ func newCmdRestoreApply() *cobra.Command {
 	flags.StringVar(&opts.SHA256, "sha256", "", "显式期望归档 sha256")
 	flags.BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/摘要时允许仅校验归档内容")
 	flags.StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
+	flags.BoolVar(&opts.Progress, "progress", false, "向 stderr 输出进度（节流约 1s；不污染 --json stdout）")
 	flags.BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -220,12 +226,16 @@ func applyPreparedRestore(ctx context.Context, opts restoreApplyOptions, plan *d
 			return perr
 		}
 	}
+	var progressFn func(databackup.Progress)
+	if opts.Progress {
+		progressFn = newProgressReporter(opts.ProgressOut).report
+	}
 	report, err := databackup.ApplyRestore(ctx, filepath.Clean(opts.Archive), databackup.RestoreOptions{
 		TargetMap: planTargetMap(plan), TargetBase: opts.TargetBase, TargetOS: opts.TargetOS,
 		PortableConfig: opts.PortableConfig, PathsOut: opts.PathsOut,
 		ConfigOut: opts.ConfigOut, JournalPath: opts.Journal,
 		Force: opts.Force, KeepUnknown: opts.KeepUnknown, EncryptKey: key, ArchiveSHA256: expectedSHA,
-		PreRestoreKeep: opts.PreRestoreKeep,
+		PreRestoreKeep: opts.PreRestoreKeep, Progress: progressFn,
 	})
 	if err != nil {
 		return err

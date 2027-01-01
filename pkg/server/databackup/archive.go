@@ -28,6 +28,16 @@ type archiveWriter struct {
 	hardLinks        map[string]map[string]string // rootID -> file identity -> first rel
 	cacheScope       CacheScope
 	pendingCacheFile map[string]map[string]struct{} // rootID -> allowed rel paths (pending scope)
+	progress         Progress
+	progressFn       func(Progress)
+}
+
+func (aw *archiveWriter) recordEntry(e Entry) {
+	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	aw.progress.record(e)
+	if aw.progressFn != nil {
+		aw.progressFn(aw.progress)
+	}
 }
 
 // Create 将 plan+配置写入 tar.gz 流。调用方负责输出文件权限与外部 sha256 sidecar。
@@ -38,7 +48,7 @@ func Create(ctx context.Context, plan *Plan, opts CreateOptions, w io.Writer) (M
 	m := buildManifest(plan, opts)
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
-	aw := &archiveWriter{tw: tw, manifest: &m, hardLinks: map[string]map[string]string{}}
+	aw := &archiveWriter{tw: tw, manifest: &m, hardLinks: map[string]map[string]string{}, progressFn: opts.Progress}
 	scope, err := normalizeCacheScope(plan.CacheScope)
 	if err != nil {
 		return Manifest{}, err
@@ -357,7 +367,7 @@ func (aw *archiveWriter) addDir(root RootSpec, rel string, info os.FileInfo) err
 	if werr := aw.tw.WriteHeader(hdr); werr != nil {
 		return fmt.Errorf("databackup: 写目录头 %s: %w", rel, werr)
 	}
-	aw.manifest.Entries = append(aw.manifest.Entries, entryFromInfo(root.ID, rel, EntryTypeDir, info, ""))
+	aw.recordEntry(entryFromInfo(root.ID, rel, EntryTypeDir, info, ""))
 	return nil
 }
 
@@ -388,7 +398,7 @@ func (aw *archiveWriter) addSymlink(root RootSpec, fullPath, rel string, info os
 	}
 	e := entryFromInfo(root.ID, rel, EntryTypeSymlink, info, "")
 	e.Target = target
-	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	aw.recordEntry(e)
 	return nil
 }
 
@@ -431,7 +441,7 @@ func (aw *archiveWriter) addRegular(root RootSpec, fullPath, rel string, info os
 		return cerr
 	}
 	e := entryFromInfo(root.ID, rel, EntryTypeFile, info, hex.EncodeToString(h.Sum(nil)))
-	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	aw.recordEntry(e)
 	return nil
 }
 
@@ -452,7 +462,7 @@ func (aw *archiveWriter) addHardlink(root RootSpec, rel, targetRel string, info 
 	e := entryFromInfo(root.ID, rel, EntryTypeHardlink, info, "")
 	e.Target = targetRel
 	e.Size = 0
-	aw.manifest.Entries = append(aw.manifest.Entries, e)
+	aw.recordEntry(e)
 	return nil
 }
 

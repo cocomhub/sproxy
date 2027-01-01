@@ -25,6 +25,8 @@ type restoreExtractVerifier struct {
 	manifestSeen bool
 	configSeen   bool
 	hooks        restoreHooks
+	progress     Progress
+	progressFn   func(Progress)
 }
 
 func newRestoreExtractVerifier(manifest *Manifest) *restoreExtractVerifier {
@@ -35,9 +37,10 @@ func newRestoreExtractVerifier(manifest *Manifest) *restoreExtractVerifier {
 	return &restoreExtractVerifier{expected: expected, seen: map[string]bool{}, manifest: manifest}
 }
 
-func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Root, manifest *Manifest, hooks restoreHooks) ([]byte, error) {
+func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Root, manifest *Manifest, hooks restoreHooks, progressFn func(Progress)) ([]byte, error) {
 	v := newRestoreExtractVerifier(manifest)
 	v.hooks = hooks
+	v.progressFn = progressFn
 	normalizeLegacyModes := detectManifestOldPathFlavor(*manifest) == oldPathWindows && runtime.GOOS != "windows"
 	var configRaw []byte
 	for {
@@ -189,7 +192,14 @@ func (v *restoreExtractVerifier) handleRootEntry(tr io.Reader, roots map[string]
 	if !ok {
 		return fmt.Errorf("databackup: 归档条目 %s/%s 无对应 staging root", rootID, rel)
 	}
-	return extractOneRootEntry(root, rootID, filepath.FromSlash(rel), hdr, tr, exp, v.hooks, normalizeLegacyModes)
+	if err := extractOneRootEntry(root, rootID, filepath.FromSlash(rel), hdr, tr, exp, v.hooks, normalizeLegacyModes); err != nil {
+		return err
+	}
+	v.progress.record(exp)
+	if v.progressFn != nil {
+		v.progressFn(v.progress)
+	}
+	return nil
 }
 
 func closeRootMap(roots map[string]*os.Root) {
