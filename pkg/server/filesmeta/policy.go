@@ -234,6 +234,10 @@ func (p Service) UpdateMetaTags(ctx context.Context, owner string, root *storage
 	if uerr != nil {
 		return fmt.Errorf("meta: sidecar 损坏，拒绝更新标签: %w", uerr)
 	}
+	// 与 UpdateMetaExtra 同口径：主文件大小与 sidecar 不一致 ⇒ 疑并发覆盖，拒绝写陈旧基线。
+	if sz, serr := rootfs.UserVisibleSize(root, rel); serr == nil && sz != fm.Size {
+		return fmt.Errorf("meta: 主文件大小 %d ≠ sidecar %d（疑并发覆盖），已拒绝标签更新", sz, fm.Size)
+	}
 	// 统一写入口（Extra["tags"]）——不再写历史字段，避免两份可能漂移。
 	meta.SetTags(fm, tags)
 	return p.writeMetaBlob(ctx, owner, root, mrel, fm)
