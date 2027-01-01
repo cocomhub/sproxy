@@ -625,8 +625,6 @@ type blockWriterCloser struct {
 	mtime int64
 }
 
-func (b *blockWriterCloser) WriteAt(p []byte, off int64) (int, error) { return b.f.WriteAt(p, off) }
-
 func (b *blockWriterCloser) Close() error {
 	if err := b.f.Close(); err != nil {
 		return err
