@@ -621,7 +621,11 @@ func (s *Service) collectAll(ctx context.Context, name string, be registry.Exter
 		return nil, ok, err
 	}
 	if s.cacheWiring != nil {
-		if sec, has, cerr := s.cacheWiring.CacheVolumeSettingsSection(ctx, name); cerr == nil && has {
+		sec, has, cerr := s.cacheWiring.CacheVolumeSettingsSection(ctx, name)
+		if cerr != nil {
+			return nil, true, cerr
+		}
+		if has {
 			sections = append(sections, sec)
 			ok = true
 		}
