@@ -830,7 +830,8 @@ n
   `500` 遍历失败（错误体 `{"success": false, "message": "遍历目录失败"}`——**fail-closed**，
   不把部分结果当完整结果）
 - 外部卷（无本地 Root）走同一可信链的外部 FS 递归统计，跳过 `.__` 元数据与
-  `checksums.json`/`LAYOUT_VERSION`；响应 `data.path` 归一为 `/` 开头的用户可见路径。
+  `checksums.json`/`LAYOUT_VERSION`；响应 `data.path` 归一为 `/` 开头的用户可见路径；
+  外部 FS 按 `(owner, 卷名)` 解析（同名用户卷互不串用；重名歧义不再 404）。
 
 ### GET /api/dedup/report?mode=&subdir=&max_files=&owner=
 

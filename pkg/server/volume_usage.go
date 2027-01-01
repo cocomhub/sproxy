@@ -3,21 +3,15 @@
 
 package server
 
-// volume_usage.go —— 卷用量的**单一查询面**（统一存储卷模型「接线」步，2026-10-16 用户裁定
-// 「QuotaVolume 接线到真实消费者」）。
-//
-// **为何收敛**：此前 `volumeStatusMeta`（`volumes_api.go`）与 `volumeUsageOf`（`metrics.go`）
-// 各持一份**重复**逻辑（「容量池 `Pool.Usage()` + 外部卷 `UsageProvider` 覆盖」）⇒ **多源即多漂移面**
-// （改一处漏一处）—— 正是设计 §0 的根因形态（横切关注点实现成 N 个调用点义务）。
-//
-// **配额层为第一优先级**：经唯一入口 `capacity.WrapStorageVolume` 装配的卷其 `QuotaVolume` 可达
-// （`capacity.Backend.Quota()`）⇒ 用量从配额层读（其 counter 与 `CapacityFS` **共享同一实例** ⇒
-// 与旧路径同值 ✓，但**查询面统一** ✓，为后续「整卷 + 每用户」查询收敛到一处铺路 ✓）。
+// volume_usage.go —— 卷用量的单一查询面（统一存储卷模型接线，2026-10-16）。
+// 配额层经 capacity.WrapStorageVolume 的 QuotaVolume 优先；外部卷 UsageProvider 覆盖；
+// 查询面统一避免多源漂移。
 
 import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/ops"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -58,15 +52,19 @@ func (h *Handlers) duView() *ops.Du {
 			return h.volSet.HasLocalRootFor(owner, name)
 		},
 		ExternalFS: h.externalFSFor,
-		Logger:     h.logger,
+		ExternalFSFor: func(owner, name string) (syncpkg.FS, bool) {
+			if h.volSet == nil {
+				return nil, false
+			}
+			fs, ok := h.volSet.VolumeViewFor(owner, name, registry.ViewUser)
+			return fs, ok && fs != nil
+		},
+		Logger: h.logger,
 	})
 }
 
-// volumeUsage 返回卷当前已用字节（**唯一实现**，供列表/指标等消费）。
-//
-// 优先级：① **配额层**（`QuotaVolume.VolumeUsed`，其 counter 即卷容量池 ⇒ 与 ② 同值 ✓）；
-// ② 容量池 `Pool.Usage()`（本地卷 / 未接线卷）；③ 外部卷后端 `UsageProvider.Usage()`
-// （后端真值优先，覆盖前两者 —— 与既有语义一致 ✓）。
+// volumeUsage 返回卷当前已用字节（唯一实现，供列表/指标等消费）。
+// 优先级：① QuotaVolume.VolumeUsed；② Pool.Usage()；③ 外部卷 UsageProvider.Usage()。
 // 返回 (usage, known)：`known=false` 表示**没有任何权威来源报出用量** ⇒ usage 的 0 是零值
 // 占位，调用方必须显示「未知」而不是「已用 0 B」（读面契约：未知 ≠ 0）。
 // 卷用量是**报告值**，不是写入判定依据（配额强制走 counter 的实时路径）。某些后端
