@@ -149,7 +149,8 @@ func runReclaimJob[T any](w http.ResponseWriter, r *http.Request, job *asyncjob.
 	st := job.Snapshot()
 	refresh := r.URL.Query().Get("refresh") == "1"
 	// 只在**真正要启动**时占位：否则「查询已完成结果」的请求会永久占住卷级互斥。
-	if refresh || (!st.Running && st.StartedAt.IsZero()) {
+	started := refresh || (!st.Running && st.StartedAt.IsZero())
+	if started {
 		if berr := begin(); berr != nil {
 			httpjson.Send(w, http.StatusConflict, map[string]any{"success": false, "message": berr.Error()})
 			return
@@ -157,7 +158,9 @@ func runReclaimJob[T any](w http.ResponseWriter, r *http.Request, job *asyncjob.
 		job.Start(name, run, logger)
 		st = job.Snapshot()
 	}
-	if st.Running {
+	// 同 Handler/OrphansHandler：受理了启动就按 202 回（快完成的任务会抢在 Snapshot 前收尾，
+	// 只看 Running 会偶发回 200，与「首次/refresh=1 ⇒ 202」契约不符）。
+	if started || st.Running {
 		httpjson.Send(w, http.StatusAccepted, map[string]any{"success": true, "state": "running",
 			"started_at": st.StartedAt.UTC().Format(time.RFC3339)})
 		return

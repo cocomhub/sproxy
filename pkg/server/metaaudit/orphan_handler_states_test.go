@@ -176,3 +176,49 @@ func TestOrphansHandler_NotFoundAndBadRequest(t *testing.T) {
 		t.Fatalf("缺卷名应 400，got %d", rec.Code)
 	}
 }
+
+// TestOrphansHandler_StartedJobAlwaysAccepted 锁定 HTTP 契约（docs/api.md）：
+// 「首次调用 / `?refresh=1` ⇒ **202** running」—— 哪怕审计快到在 `Start` 返回前就已跑完。
+//
+// 缺陷（CI Test Heavy Server(race) 偶发，本地快机器可复现）：handler 在 `job.Start` 之后
+// 重新 `Snapshot()` 并只看 `st.Running`；若后台 goroutine 抢在 Snapshot 前完成，
+// `Running` 已为 false ⇒ 回 **200**（或失败时 503），与「刚受理的请求应回 202」契约不符。
+// 判据改为「本次请求确实启动了任务」而不是「此刻还在跑」。
+func TestOrphansHandler_StartedJobAlwaysAccepted(t *testing.T) {
+	t.Parallel()
+	f := &orphanFS{} // 无阻塞：OrphanChunks 立即返回
+	s := newAuditSvc(t, "v1", f)
+	for i := range 200 {
+		rec := orphansReq(s, "v1", "refresh=1")
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("第 %d 次 refresh=1 应 202（刚启动），got %d（%s）", i+1, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestMetaAuditHandler_StartedJobAlwaysAccepted 同一契约在元数据审计端点（`Handler`）上。
+func TestMetaAuditHandler_StartedJobAlwaysAccepted(t *testing.T) {
+	t.Parallel()
+	// 纯 Auditor：AuditMeta 立即返回成功报告（无阻塞）。
+	fsys := &instantAuditor{rep: syncpkg.MetaAuditReport{Containers: 1}}
+	s := newAuditSvc(t, "v1", fsys)
+	for i := range 200 {
+		req := httptest.NewRequest(http.MethodGet, "/api/volumes/v1/meta-audit?refresh=1", nil)
+		req.SetPathValue("name", "v1")
+		rec := httptest.NewRecorder()
+		s.Handler(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("第 %d 次 refresh=1 应 202（刚启动），got %d（%s）", i+1, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// instantAuditor 只实现 AuditMeta（立即返回），用于暴露「启动后瞬间完成」的竞态。
+type instantAuditor struct {
+	syncpkg.FS
+	rep syncpkg.MetaAuditReport
+}
+
+func (a *instantAuditor) AuditMeta(context.Context) (syncpkg.MetaAuditReport, error) {
+	return a.rep, nil
+}
