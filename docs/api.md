@@ -1501,6 +1501,8 @@ EOF 触发 SproxySig 哈希校验）。
 
 - 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig
   bodyValidator 哈希校验失败 ⇒ `400`（不开始流式归档）。
+- `encrypt=true` 的流式归档：响应 `Content-Disposition` 文件名一律追加 `.aes`（单文件与多文件同口径，
+  避免密文被命名成 `.tar.gz` 误导客户端按 gzip 解压）。
 
 ### GET /api/archive-dir
 
