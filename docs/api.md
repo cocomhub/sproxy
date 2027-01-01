@@ -1079,7 +1079,8 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 - **owner 隔离**：只返回当前 actor 的分享；未认证（actor 为空 → anonymous 租户）只返回
   `Owner` 为空 / `anonymous` 的历史匿名分享，不得借 Store 的「空 owner = 管理全量」语义枚举或撤销
   其他 owner 的分享 token（撤销同理 404）。
-- 分页：`limit`（默认 200，上限 1000）+ `offset`；`truncated=true` 表示还有更早的未返回。
+- 分页：`limit`（默认 200，上限 1000）+ `offset`；`truncated=true` 表示还有更早的未返回；
+  显式 `limit`/`offset` 非法（非整数 / `limit<=0` / `offset<0`）⇒ `400`，不静默回落默认值。
   注意：UI 顶部的状态筛选是**客户端过滤**，只作用于已加载的条目。每项含 `token`/`filename`/`volume`/`created_at`/
 `expires_at`/`max_downloads`/`downloads`/`one_time`/`readonly`/`watermark`/`expired` 与
 `password_protected`（**只暴露有无口令，绝不返回哈希**）。

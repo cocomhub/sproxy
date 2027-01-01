@@ -17,8 +17,10 @@ package share
 //     「只有 N 个」。
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -83,6 +85,23 @@ func BuildItems(links []*Link, now time.Time) []ItemView {
 		})
 	}
 	return items
+}
+
+// validateSharePaging 校验显式 limit/offset（非整数 / limit<=0 / offset<0 ⇒ 400）。
+func validateSharePaging(rawLimit, rawOffset string) (string, bool) {
+	if v := strings.TrimSpace(rawLimit); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Sprintf("limit 必须为正整数（收到 %q）", v), false
+		}
+	}
+	if v := strings.TrimSpace(rawOffset); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Sprintf("offset 必须为非负整数（收到 %q）", v), false
+		}
+	}
+	return "", true
 }
 
 // PageItems 按 `limit`/`offset` 切页并给出总量与是否截断（纯函数）。

@@ -717,7 +717,12 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 	items := BuildItems(links, time.Now())
 	// **分页与截断**（读面契约，与 /api/versions 同一口径）：分享数量没有服务端上限，
 	// 一次全量返回既不设限、也让 UI 无法区分「只有这些」与「只给了这些」。
-	page, total, truncated, offset := PageItems(items, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
+	rawLimit, rawOffset := r.URL.Query().Get("limit"), r.URL.Query().Get("offset")
+	if msg, ok := validateSharePaging(rawLimit, rawOffset); !ok {
+		sendJSON(w, map[string]any{"success": false, "message": msg}, http.StatusBadRequest)
+		return
+	}
+	page, total, truncated, offset := PageItems(items, rawLimit, rawOffset)
 	sendJSON(w, map[string]any{
 		"shares": page, "total": total, "offset": offset, "limit": len(page), "truncated": truncated,
 	}, http.StatusOK)
