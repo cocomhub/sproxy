@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/databackup"
 )
 
 func writeBackupFixture(t *testing.T) (root, cfgPath string) {
@@ -545,5 +547,74 @@ func TestBackupCLI_PlanCacheScopeJSON(t *testing.T) {
 	out.Reset()
 	if err := runBackupPlan(cfgPath, backupPlanOptions{Profile: "full", CacheScope: "bad-scope", JSON: true}, &out); err == nil {
 		t.Fatal("非法 cache-scope 应报错")
+	}
+}
+
+func TestBackupCLI_SummaryStatsCreateVerifyRestore(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	archive := filepath.Join(base, "stats.tar.gz")
+	var createOut bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true, JSON: true,
+	}, &createOut); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var created struct {
+		Archive      string                   `json:"archive"`
+		ArchiveBytes int64                    `json:"archive_bytes"`
+		SourceOS     string                   `json:"source_os"`
+		CreatedAt    string                   `json:"created_at"`
+		Stats        databackup.ManifestStats `json:"stats"`
+	}
+	if err := json.Unmarshal(createOut.Bytes(), &created); err != nil {
+		t.Fatalf("create json: %v\n%s", err, createOut.String())
+	}
+	if created.Archive != archive || created.ArchiveBytes <= 0 || created.SourceOS == "" || created.CreatedAt == "" {
+		t.Fatalf("create summary 字段缺失: %+v", created)
+	}
+	if created.Stats.Files != 1 || created.Stats.TotalBytes != int64(len("backup-content")) || created.Stats.Entries < 2 {
+		t.Fatalf("create stats 不符: %+v", created.Stats)
+	}
+	var textOut bytes.Buffer
+	archive2 := filepath.Join(base, "stats-text.tar.gz")
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive2, Offline: true, AllowPlaintext: true,
+	}, &textOut); err != nil {
+		t.Fatalf("create text: %v", err)
+	}
+	if !strings.Contains(textOut.String(), "统计：entries=") {
+		t.Fatalf("create 文本输出缺少统计行: %s", textOut.String())
+	}
+	var verifyOut bytes.Buffer
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive, JSON: true}, &verifyOut); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	var verified struct {
+		Stats databackup.ManifestStats `json:"stats"`
+	}
+	if err := json.Unmarshal(verifyOut.Bytes(), &verified); err != nil {
+		t.Fatal(err)
+	}
+	if verified.Stats != created.Stats {
+		t.Fatalf("verify stats=%+v want %+v", verified.Stats, created.Stats)
+	}
+	newBase := filepath.Join(base, "restored")
+	var restoreOut bytes.Buffer
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetBase: newBase, ConfigOut: filepath.Join(newBase, "sproxy.yaml"),
+		Journal: filepath.Join(newBase, "journal.json"), Offline: true, JSON: true,
+	}, &restoreOut); err != nil {
+		t.Fatalf("restore apply: %v\n%s", err, restoreOut.String())
+	}
+	var restored struct {
+		Stats databackup.ManifestStats `json:"stats"`
+	}
+	if err := json.Unmarshal(restoreOut.Bytes(), &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Stats != created.Stats {
+		t.Fatalf("restore stats=%+v want %+v", restored.Stats, created.Stats)
 	}
 }

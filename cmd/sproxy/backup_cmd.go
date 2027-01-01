@@ -258,18 +258,33 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 		}
 	}
 	defer cleanupExternal()
-	archivePath, digest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState, key)
+	archivePath, digest, manifest, err := writeBackupArchive(ctx, configPath, rawCfg, cfg, plan, opts.Output, opts.AcceptExternalState, key)
 	if err != nil {
 		return err
 	}
 	if err := commitBackupSidecar(archivePath, digest); err != nil {
 		return err
 	}
-	if opts.JSON {
-		m := map[string]any{"archive": archivePath, "sha256": digest, "profile": plan.Profile, "cache_scope": plan.CacheScope}
+	return emitBackupCreateSummary(out, opts.JSON, archivePath, digest, plan, manifest)
+}
+
+func emitBackupCreateSummary(out io.Writer, jsonOut bool, archivePath, digest string, plan *databackup.Plan, manifest databackup.Manifest) error {
+	stats := databackup.SummarizeManifest(manifest)
+	var archiveBytes int64
+	if fi, statErr := os.Stat(archivePath); statErr == nil {
+		archiveBytes = fi.Size()
+	}
+	if jsonOut {
+		m := map[string]any{
+			"archive": archivePath, "sha256": digest, "profile": plan.Profile, "cache_scope": plan.CacheScope,
+			"source_os": manifest.SourceOS, "created_at": manifest.CreatedAt,
+			"archive_bytes": archiveBytes, "stats": stats,
+		}
 		return json.NewEncoder(out).Encode(m)
 	}
 	fmt.Fprintf(out, "备份完成：%s\nsha256：%s\n", archivePath, digest)
+	fmt.Fprintf(out, "统计：entries=%d files=%d dirs=%d symlinks=%d hardlinks=%d total_bytes=%d archive_bytes=%d\n",
+		stats.Entries, stats.Files, stats.Dirs, stats.Symlinks, stats.Hardlinks, stats.TotalBytes, archiveBytes)
 	return nil
 }
 
@@ -310,24 +325,24 @@ func prepareExternalFilesForBackup(plan *databackup.Plan, cfg *config.Config, ou
 	return cleanup, nil
 }
 
-func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte) (string, string, error) {
+func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, cfg *config.Config, plan *databackup.Plan, output string, acceptExternal bool, key []byte) (string, string, databackup.Manifest, error) {
 	output = filepath.Clean(output)
 	if oerr := ensureBackupOutputAbsent(output); oerr != nil {
-		return "", "", oerr
+		return "", "", databackup.Manifest{}, oerr
 	}
 	dir := filepath.Dir(output)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", "", fmt.Errorf("创建输出目录失败: %w", err)
+		return "", "", databackup.Manifest{}, fmt.Errorf("创建输出目录失败: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".sproxy-backup-*.tmp")
 	if err != nil {
-		return "", "", fmt.Errorf("创建临时归档失败: %w", err)
+		return "", "", databackup.Manifest{}, fmt.Errorf("创建临时归档失败: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
 	if cerr := tmp.Chmod(0o600); cerr != nil {
 		_ = tmp.Close()
-		return "", "", cerr
+		return "", "", databackup.Manifest{}, cerr
 	}
 	h := sha256.New()
 	workDir, _ := os.Getwd()
@@ -337,35 +352,35 @@ func writeBackupArchive(ctx context.Context, configPath string, rawCfg []byte, c
 		enc, err = databackup.NewArchiveEncryptWriter(key, dst)
 		if err != nil {
 			_ = tmp.Close()
-			return "", "", err
+			return "", "", databackup.Manifest{}, err
 		}
 		dst = enc
 	}
-	_, err = databackup.Create(ctx, plan, databackup.CreateOptions{
+	manifest, err := databackup.Create(ctx, plan, databackup.CreateOptions{
 		ToolVersion: Version, WorkDir: workDir, ConfigVersion: cfg.ConfigVersion, ConfigPath: configPath, ConfigData: rawCfg,
 		AcceptExternalState: acceptExternal,
 	}, dst)
 	if err != nil {
 		_ = tmp.Close()
-		return "", "", err
+		return "", "", databackup.Manifest{}, err
 	}
 	if enc != nil {
 		if cerr := enc.Close(); cerr != nil {
 			_ = tmp.Close()
-			return "", "", fmt.Errorf("加密归档收尾失败: %w", cerr)
+			return "", "", databackup.Manifest{}, fmt.Errorf("加密归档收尾失败: %w", cerr)
 		}
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return "", "", fmt.Errorf("同步归档失败: %w", err)
+		return "", "", databackup.Manifest{}, fmt.Errorf("同步归档失败: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return "", "", err
+		return "", "", databackup.Manifest{}, err
 	}
 	if err := commitBackupArchive(tmpName, output); err != nil {
-		return "", "", err
+		return "", "", databackup.Manifest{}, err
 	}
-	return output, hex.EncodeToString(h.Sum(nil)), nil
+	return output, hex.EncodeToString(h.Sum(nil)), manifest, nil
 }
 
 // commitBackupArchive 以不覆盖已存在目标的方式提交归档：优先硬链接原子占位（目标存在必失败），
@@ -461,6 +476,8 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) (retErr error) {
 	}
 	fmt.Fprintf(out, "校验通过：%s（format=%s profile=%s entries=%d roots=%d）\n",
 		archive, rep.Format, rep.Profile, rep.Entries, rep.Roots)
+	fmt.Fprintf(out, "统计：entries=%d files=%d dirs=%d symlinks=%d hardlinks=%d total_bytes=%d\n",
+		rep.Stats.Entries, rep.Stats.Files, rep.Stats.Dirs, rep.Stats.Symlinks, rep.Stats.Hardlinks, rep.Stats.TotalBytes)
 	for _, w := range rep.Warnings {
 		fmt.Fprintf(out, "  warning: %s\n", w)
 	}
