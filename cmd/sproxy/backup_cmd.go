@@ -98,6 +98,7 @@ func newCmdBackupCreate() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.AcceptExternalState, "accept-external-state", false, "确认外部 StateStore/集群状态已独立快照（仅豁免 full 备份阻断项）")
 	cmd.Flags().StringVar(&opts.ExternalStateSnapshot, "external-state-snapshot", "", "外部 StateStore/集群状态快照目录（纳入归档并豁免 state_store 阻断项）")
 	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "32B 原始 AES-256 归档加密密钥文件（0600，须在备份 root 外；替代 --allow-plaintext）")
+	cmd.Flags().StringVar(&opts.CacheScope, "cache-scope", string(databackup.CacheScopeFull), "缓存池归档范围：full（全部）|pending（仅 awaiting_upload 唯一副本）|config（仅配置/状态）")
 	cmd.Flags().BoolVar(&opts.IncludeExternalFiles, "include-external-files", false, "将 TLS/密钥/Hub/卷密钥等外部文件复制纳入归档（恢复需映射 external_files root）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
 	return cmd
