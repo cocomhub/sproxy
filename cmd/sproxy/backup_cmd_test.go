@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -493,5 +494,34 @@ func TestBackupCLI_PlanMetaShowsLayout(t *testing.T) {
 		!strings.Contains(txt, "excluded_buckets=") ||
 		strings.Contains(txt, "excluded_buckets=meta") {
 		t.Fatalf("meta plan 应展示权威 layout 且不含 meta 桶: %s", txt)
+	}
+}
+
+func TestBackupCLI_PlanResolvesBaseDirAndPathVarsFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base")
+	if err := os.MkdirAll(filepath.Join(base, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sproxy.paths.yaml"), []byte("variables:\n  BASE_DIR: "+base+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "sproxy.yaml")
+	if err := os.WriteFile(cfgPath, []byte("base_dir: ${BASE_DIR}\nstorage_root: data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runBackupPlan(cfgPath, backupPlanOptions{Profile: "full", JSON: true}, &out); err != nil {
+		t.Fatalf("plan with path vars: %v", err)
+	}
+	var plan struct {
+		StorageRoot string `json:"storage_root"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+		t.Fatalf("plan json: %v", err)
+	}
+	if plan.StorageRoot != filepath.Join(base, "data") {
+		t.Fatalf("plan storage_root=%q want %q", plan.StorageRoot, filepath.Join(base, "data"))
 	}
 }

@@ -945,8 +945,13 @@ type TierPolicyConfig struct {
 type Config struct {
 	// ConfigVersion 是配置 schema 版本（显式版本化与配置升级迁移的锚点；缺省=1，高于当前版本拒绝启动）。
 	// omitempty 仅避免零值手工构造测试结构写出 0；Default()/SetDefaults 恒给当前版本。
-	ConfigVersion int    `yaml:"config_version,omitempty" mapstructure:"config_version"`
-	Addr          string `yaml:"addr" mapstructure:"addr"`
+	ConfigVersion int `yaml:"config_version,omitempty" mapstructure:"config_version"`
+	// BaseDir 是可选路径锚点：配置中相对路径按它解析（不 chdir）；缺省保留旧 cwd 语义。
+	// 可用环境变量 SPROXY_PATH_BASE_DIR 或路径变量 ${BASE_DIR} 指定。
+	BaseDir string `yaml:"base_dir,omitempty" mapstructure:"base_dir"`
+	// PathVars 是路径变量默认值（可被机器本地 paths 文件与 SPROXY_PATH_* 环境变量覆盖）。
+	PathVars map[string]string `yaml:"path_vars,omitempty" mapstructure:"path_vars"`
+	Addr     string            `yaml:"addr" mapstructure:"addr"`
 	// ProtocolSaltKey 是协议域分离盐自定义密钥（64 hex；派生替换默认 sproxy 盐
 	// 防协议指纹识别）。⚠️ 必须与握手对端（sclient/stealth 二进制）使用相同 key，
 	// 否则 ECDH 会话密钥派生不一致 → 握手失败。空 = 默认 sproxy 盐（零回归）。

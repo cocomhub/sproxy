@@ -12,11 +12,19 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/provider"
 	"gopkg.in/yaml.v3"
 )
+
+// ConfigDirProvider 可由配置提供者实现，告知配置文件所在目录
+// （用于自动发现路径变量文件与相对 base_dir 解析）。
+type ConfigDirProvider interface {
+	ConfigDir() string
+}
 
 // LoadFromProvider 从 provider.Provider 解码配置，设置默认值并校验。
 func LoadFromProvider(p provider.Provider) (*Config, error) {
@@ -28,6 +36,13 @@ func LoadFromProvider(p provider.Provider) (*Config, error) {
 		return nil, fmt.Errorf("配置校验失败: %w", verr)
 	}
 	cfg.SetDefaults()
+	pathOpts := PathLoadOptions{}
+	if cdp, ok := p.(ConfigDirProvider); ok {
+		pathOpts.ConfigDir = cdp.ConfigDir()
+	}
+	if err := resolveConfigPaths(cfg, pathOpts); err != nil {
+		return nil, fmt.Errorf("配置路径解析失败: %w", err)
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -41,24 +56,48 @@ func LoadFromProvider(p provider.Provider) (*Config, error) {
 
 // LoadConfig 加载配置文件。路径为空或文件不存在时返回默认配置，不自动创建文件。
 func LoadConfig(path string) (*Config, error) {
+	return LoadConfigWithOptions(path, PathLoadOptions{})
+}
+
+// LoadConfigWithOptions 加载配置文件并解析路径变量/相对路径锚点。
+func LoadConfigWithOptions(path string, opts PathLoadOptions) (*Config, error) {
+	if strings.TrimSpace(opts.ConfigDir) == "" && path != "" {
+		opts.ConfigDir = filepath.Dir(path)
+	}
 	if path == "" {
-		return Default(), nil
+		cfg := Default()
+		if err := resolveConfigPaths(cfg, opts); err != nil {
+			return nil, fmt.Errorf("配置路径解析失败: %w", err)
+		}
+		return cfg, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Default(), nil
+			cfg := Default()
+			if rerr := resolveConfigPaths(cfg, opts); rerr != nil {
+				return nil, fmt.Errorf("配置路径解析失败: %w", rerr)
+			}
+			return cfg, nil
 		}
 		return nil, fmt.Errorf("读取配置文件失败: %w", err)
 	}
-	return LoadConfigBytes(data)
+	return LoadConfigBytesWithOptions(data, opts)
 }
 
 // LoadConfigBytes 从已读取的原始 YAML 字节加载配置（供 backup 等需要同一份字节做
 // 解析与归档的调用方使用，避免读文件两次导致解析配置与归档原文不一致）。
 func LoadConfigBytes(data []byte) (*Config, error) {
+	return LoadConfigBytesWithOptions(data, PathLoadOptions{})
+}
+
+// LoadConfigBytesWithOptions 按给定路径变量选项加载原始 YAML 字节。
+func LoadConfigBytesWithOptions(data []byte, opts PathLoadOptions) (*Config, error) {
 	cfg := Default()
 	if len(data) == 0 {
+		if err := resolveConfigPaths(cfg, opts); err != nil {
+			return nil, fmt.Errorf("配置路径解析失败: %w", err)
+		}
 		return cfg, nil
 	}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
@@ -68,6 +107,9 @@ func LoadConfigBytes(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("配置校验失败: %w", verr)
 	}
 	cfg.SetDefaults()
+	if err := resolveConfigPaths(cfg, opts); err != nil {
+		return nil, fmt.Errorf("配置路径解析失败: %w", err)
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("配置校验失败: %w", err)
 	}
