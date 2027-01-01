@@ -189,7 +189,5 @@ func TestWriteArchiveGz_CommitConflictReturnsExists(t *testing.T) {
 	if got := string(readRootFile(t, root, rel)); got != "other-writer-content" {
 		t.Fatalf("不得覆盖既有最终文件, got %q", got)
 	}
-	if _, serr := root.Stat(rel + archivePartialSuffix); !os.IsNotExist(serr) {
-		t.Fatalf("冲突失败后必须清理自己的 .part: err=%v", serr)
-	}
+	assertNoArchivePartFiles(t, root, rel)
 }

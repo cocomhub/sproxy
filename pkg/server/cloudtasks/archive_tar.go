@@ -19,6 +19,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/server/archive"
@@ -68,7 +70,7 @@ func createMultiFileTarGz(sources []ArchiveSource, outRoot *storage.Root, outRel
 // 否则 checksum 与落盘内容不等（客户端按它校验必然判「归档损坏」）。两份副本一旦漂移，
 // 其中一条归档路径就会静默产出坏 checksum ⇒ 收敛为一个编排 + 注入「写条目」动作。
 func writeArchiveGz(outRoot *storage.Root, outRel string, add func(tw *tar.Writer) error) (string, error) {
-	outputFile, created, err := openArchiveOutput(outRoot, outRel)
+	outputFile, partRel, created, err := openArchiveOutput(outRoot, outRel)
 	if err != nil {
 		return "", err
 	}
@@ -76,27 +78,24 @@ func writeArchiveGz(outRoot *storage.Root, outRel string, add func(tw *tar.Write
 		return "", errArchiveExists
 	}
 	defer outputFile.Close()
-
-	// 出错时清理**工作文件**（`.part`）；最终名只由 commitArchiveOutput 产生。
+	// 出错时清理**本请求的**工作文件；最终名只由 commitArchiveOutput 产生。
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_ = outRoot.Remove(outRel + archivePartialSuffix)
+			_ = outRoot.Remove(partRel)
 		}
 	}()
-
 	hasher := sha256.New()
 	multiWriter := io.MultiWriter(outputFile, hasher)
 	gw := gzip.NewWriter(multiWriter)
 	tw := tar.NewWriter(gw)
-
 	if aerr := add(tw); aerr != nil {
 		_ = tw.Close()
 		_ = gw.Close()
 		return "", aerr
 	}
 	// **收尾顺序必须显式**（P1 修复，2026-10-21）：tar EOF → gzip 尾 → 文件，全部成功
-	// 之后才把 `.part` rename 为最终名并计算 checksum（见函数注释）。
+	// 之后才把工作文件 link 为最终名并计算 checksum（见函数注释）。
 	if cerr := tw.Close(); cerr != nil {
 		_ = gw.Close()
 		return "", fmt.Errorf("关闭 tar: %w", cerr)
@@ -107,58 +106,62 @@ func writeArchiveGz(outRoot *storage.Root, outRel string, add func(tw *tar.Write
 	if cerr := outputFile.Close(); cerr != nil {
 		return "", fmt.Errorf("关闭归档文件: %w", cerr)
 	}
-	if cerr := commitArchiveOutput(outRoot, outRel); cerr != nil {
+	if cerr := commitArchiveOutput(outRoot, partRel, outRel); cerr != nil {
 		return "", cerr
 	}
-
 	succeeded = true
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-// archivePartialSuffix 是归档落盘的**工作文件后缀**（原子提交，2026-12-03）。
+// archivePartialSuffix 是归档落盘的**工作文件后缀前缀**（原子提交，2026-12-03）。
 //
-// 为什么必须：此前用 `O_EXCL` **直接创建最终归档**，只靠 `succeeded=false` 的 defer 清理 ——
-// 进程被 SIGKILL / 容器重启时 defer 走不到 ⇒ 最终路径留下**不完整 tar.gz**
-// （用户拿到"能打开但内容截断"的归档，且 size 看着正常）。
-//
-// 语义：`.part` = 明确未完成（可覆盖重跑）；最终名只由 `os.Rename` 在成功后产生。
+// 实际工作文件名由 newArchivePartRel 追加唯一后缀：并发归档同一目标时不得共用 .part inode。
+// 语义：最终名只由 commitArchiveOutput 的 Link 在成功后产生。
 const archivePartialSuffix = ".part"
+
+// archivePartSeq 与时间戳一起构成每请求唯一工作文件名（跨并发/跨进程隔离）。
+var archivePartSeq atomic.Uint64
+
+// newArchivePartRel 生成归档工作文件名：`<rel>.part.<unixnano>.<seq>`。
+func newArchivePartRel(rel string) string {
+	return fmt.Sprintf("%s%s.%d.%d", rel, archivePartialSuffix, time.Now().UnixNano(), archivePartSeq.Add(1))
+}
 
 // openArchiveOutput 打开归档的**工作文件**（`<rel>.part`），O_EXCL 只作用于**最终名**
 // （最终名已存在 ⇒ (nil,false,nil)，调用方映射 409）。
 //
 // 跨平台统一用 errors.Is(err, os.ErrExist) 判已存在（Windows 上 O_EXCL 对已存在文件同样报错）。
 // 陈旧的 `.part` 残留（上次被 SIGKILL）**允许覆盖**：半成品不是成品，不应阻止重新归档。
-func openArchiveOutput(root *storage.Root, rel string) (io.WriteCloser, bool, error) {
+func openArchiveOutput(root *storage.Root, rel string) (io.WriteCloser, string, bool, error) {
 	// 最终名已存在 ⇒ 拒绝（保持既有 O_EXCL 语义，绝不覆盖用户既有的完整归档）。
 	// **只看 stat 是否成功**：stat 报"not a directory"等错误（如父路径是文件）不在此拦截
 	// —— 让随后的创建失败给出真实原因（与旧行为一致，避免把"父路径是文件"误报成 stat 错误）。
 	if _, serr := root.Stat(rel); serr == nil {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
+	partRel := newArchivePartRel(rel)
 	// 归档输出是**用户内容**写面：加密卷须透明加密落盘（raw OpenFile 写明文，
 	// 归档产物读回时按密文形态不完整；评审「用户可见入口」收敛面）。
-	f, err := rootfs.WriteUserVisible(root, rel+archivePartialSuffix, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	f, err := rootfs.WriteUserVisible(root, partRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
-		return nil, false, fmt.Errorf("create archive partial: %w", err)
+		return nil, "", false, fmt.Errorf("create archive partial: %w", err)
 	}
-	return f, true, nil
+	return f, partRel, true, nil
 }
 
 // commitArchiveOutput 把校验通过的工作文件**无覆盖原子提交**为最终名（硬链接，目标已存在
 // 直接 EEXIST；Linux/Windows 同语义，避免 pre-stat + rename 的 TOCTOU 竞态覆盖已有归档）。
 //
 // 不能先 Stat 再 Rename：并发请求都通过 Stat 后，后者的 rename 会静默覆盖前者的完整归档；
-// 而旧实现遇到「并发已完成」还把自身 part 的 checksum 当成功返回（响应 checksum 与落盘
-// 内容不符、掩盖 409 冲突）。失败 ⇒ 清自己的 `.part`（目标已存在返回 errArchiveExists）。
-func commitArchiveOutput(root *storage.Root, rel string) error {
-	if lerr := root.Link(rel+archivePartialSuffix, rel); lerr != nil {
-		_ = root.Remove(rel + archivePartialSuffix)
+// 失败 ⇒ 清自己的 work part（目标已存在返回 errArchiveExists）。
+func commitArchiveOutput(root *storage.Root, partRel, rel string) error {
+	if lerr := root.Link(partRel, rel); lerr != nil {
+		_ = root.Remove(partRel)
 		if errors.Is(lerr, os.ErrExist) {
 			return errArchiveExists
 		}
 		return fmt.Errorf("commit archive output: %w", lerr)
 	}
-	_ = root.Remove(rel + archivePartialSuffix)
+	_ = root.Remove(partRel)
 	return nil
 }
