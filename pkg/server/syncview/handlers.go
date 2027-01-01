@@ -30,18 +30,16 @@ func (s *Service) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
 		s.NotConfigured(w)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-
-	var req syncmgr.CreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSONResponse(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+	// owner 字段兼容历史客户端（服务端始终用认证 actor 覆盖，见下方赋值）。
+	var body struct {
+		syncmgr.CreateRequest
+		Owner string `json:"owner,omitempty"`
+	}
+	if !decodeSyncRequest(w, r, &body) {
 		return
 	}
-	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
-		return
-	}
+	req := body.CreateRequest
+	_ = body.Owner // 仅白名单放行，绝不采信 body 的 owner
 	// 多租户：owner 由请求认证上下文派生（SproxySig→AK，api_keys→key 名，未认证→空）。
 	// CreateRequest.Owner 为 json:"-"，客户端 body 无法伪造。
 	req.Owner = authn.ActorFrom(r.Context())
@@ -78,6 +76,30 @@ func (s *Service) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Detail: "同步任务已创建",
 	})
 	sendJSONResponse(w, snapshot, status)
+}
+
+// decodeSyncRequest 严格解析同步任务请求体并读至 EOF（未知字段/尾随内容 ⇒ 400）。
+func decodeSyncRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		sendJSONResponse(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err != nil {
+			sendJSONResponse(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		} else {
+			sendJSONResponse(w, map[string]string{"error": "请求体含多余内容"}, http.StatusBadRequest)
+		}
+		return false
+	}
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
+		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 // syncListTasks 处理 GET /api/sync/tasks。
@@ -136,17 +158,10 @@ func (s *Service) HandleRetryTask(w http.ResponseWriter, r *http.Request) {
 		s.NotConfigured(w)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-
 	var req struct {
 		Files []string `json:"files"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSONResponse(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
-		return
-	}
-	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+	if !decodeSyncRequest(w, r, &req) {
 		return
 	}
 	id := r.PathValue("id")

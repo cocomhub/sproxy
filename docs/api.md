@@ -3000,6 +3000,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `conflict_policy`：`skip`（默认）| `overwrite` | `lww` | `conflict_rename`
 - `delete_policy`：`skip`（默认，源删除不传播，零回归）| `propagate`（源端删除经一次任务反映到目标，幂等）
 - `src`/`dst`：FS 根相对路径（默认 `""` = 整个根）；`include`/`exclude`：glob 过滤器
+- 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator
+  哈希校验失败 ⇒ `400`（不创建任务）；`owner` 字段兼容放行但一律忽略（服务端以请求认证 actor 覆盖）
 - `owner` 由请求认证派生（客户端不可伪造）；201（新建）/ 200（去重复用活跃任务）
 - 响应：SyncTask JSON（含 `id`/`direction`/`status`/`files_total`/`files_done`/`bytes_total`/`bytes_done`/`files_deleted`/`results` 等）
 
@@ -3022,6 +3024,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - `files`：要重试的失败文件路径列表；`[]`/缺省 = 重试任务 Results 中全部失败
   （`error`/`verify_failed`）文件
+- 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 / EOF 哈希校验失败 ⇒ `400`（不触发重试）
 - 语义：服务端构造重试子任务（方向/remote/src/dst 与源任务一致，Include 精确限定失败文件），
   复用同步引擎单文件路径重新执行——**不重跑整个任务**（原任务状态不变）；重试结果回写
   原任务 Results 对应条目
