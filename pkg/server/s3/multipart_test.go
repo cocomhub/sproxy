@@ -858,9 +858,9 @@ func TestPartLedger_RemoveHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
-	n, bytes := led.removeSessionParts(f.root, entries, sessionID)
-	if n != 2 || bytes != 5 {
-		t.Fatalf("removeSessionParts=(%d,%d), want (2,5)", n, bytes)
+	n, bytes, failed := led.removeSessionParts(f.root, entries, sessionID)
+	if n != 2 || bytes != 5 || failed != 0 {
+		t.Fatalf("removeSessionParts=(%d,%d,failed=%d), want (2,5,0)", n, bytes, failed)
 	}
 	if got := f.chunks().Usage(); got != 0 {
 		t.Fatalf("会话清理后记账=%d, want 0", got)
@@ -1174,8 +1174,8 @@ func TestPartLedger_RemoveFailureKeepsAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
-	if n, bytes := led.removeSessionParts(f.root, entries, id); n != 0 || bytes != 0 {
-		t.Fatalf("removeSessionParts=(%d,%d), want (0,0)", n, bytes)
+	if n, bytes, failed := led.removeSessionParts(f.root, entries, id); n != 0 || bytes != 0 || failed != 1 {
+		t.Fatalf("removeSessionParts=(%d,%d,failed=%d), want (0,0,1)", n, bytes, failed)
 	}
 	if got := f.chunks().Usage(); got != 4 {
 		t.Fatalf("删除失败后记账=%d, want 4（不释放）", got)

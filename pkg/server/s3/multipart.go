@@ -601,8 +601,9 @@ func (s *Service) SweepStaleMultipart(root *storage.Root) int {
 		if !stale {
 			continue
 		}
-		s.removeMultipartSession(root, entries, uploadID)
-		swept++
+		if s.removeMultipartSession(root, entries, uploadID) {
+			swept++
+		}
 	}
 	s.sweepStaleCompleteTemps(root, entries)
 	if swept > 0 {
@@ -644,10 +645,15 @@ func staleMultipartSession(e os.DirEntry, now time.Time) (string, bool) {
 	return uploadID, uploadID != ""
 }
 
-// removeMultipartSession 删除某会话的全部 parts 与 meta（best-effort，失败只记 Warn），
-// 并对**删除成功**的 part 逐个释放双账本记账（owner 从会话 meta 解析：chunk 桶 Scope 是
-// per-owner 的；旧格式 meta 无 owner 行 ⇒ 账本为 no-op，只清文件不误扣他人账）。
-func (s *Service) removeMultipartSession(root *storage.Root, entries []os.DirEntry, uploadID string) {
+// removeMultipartSession 删除某会话的全部 parts 与 meta，并对**删除成功**的 part 逐个
+// 释放双账本记账（owner 从会话 meta 解析：chunk 桶 Scope 是 per-owner 的；旧格式 meta
+// 无 owner 行 ⇒ 账本为 no-op，只清文件不误扣他人账）。
+//
+// 返回值：part 全部清空（含无 part）⇒ true；有 part 删除失败 ⇒ false 且**保留 meta**，
+// 下次 SweepStaleMultipart 仍能找到入口重试（旧实现忽略删除失败仍删 meta ⇒ 残留 part
+// 永久成为无主孤儿，磁盘/配额永不释放）。meta 删除失败仍返回 true（parts 已清，仅 meta
+// 残留，下次扫到再删）。
+func (s *Service) removeMultipartSession(root *storage.Root, entries []os.DirEntry, uploadID string) bool {
 	s.removePartETags(root, entries, uploadID)
 	owner, _, _ := ReadMultipartMeta(root, uploadID)
 	var led *PartLedger
@@ -656,13 +662,20 @@ func (s *Service) removeMultipartSession(root *storage.Root, entries []os.DirEnt
 	} else {
 		led = &PartLedger{}
 	}
-	if n, bytes := led.removeSessionParts(root, entries, uploadID); n > 0 {
+	n, bytes, failed := led.removeSessionParts(root, entries, uploadID)
+	if n > 0 {
 		s.d.Logger.Info("s3: 释放孤儿 part 记账", "session", uploadID, "parts", n, "bytes", bytes)
 	}
 	metaRel := storage.ChunkPrefix + MultipartPartPrefix + uploadID + ".meta"
+	if failed > 0 {
+		s.d.Logger.Warn("s3: 孤儿分块会话仍有 part 删除失败，保留 meta 待重试",
+			"session", uploadID, "failed", failed, "meta", metaRel)
+		return false
+	}
 	if rerr := root.Remove(metaRel); rerr != nil {
 		s.d.Logger.Warn("s3: 清理孤儿分块会话 meta 失败", "meta", metaRel, "error", rerr)
 	}
+	return true
 }
 
 // readRootFile 读取 root 内的小文件（storage.Root 只暴露 Open，无 ReadFile）。
@@ -748,12 +761,27 @@ func (s *Service) s3AbortMultipart(w http.ResponseWriter, r *http.Request, key s
 	}
 	// 清全部 parts（遍历 chunk 桶匹配前缀），并**逐个删除即释放**在途 part 记账：abort 是
 	// 「客户端主动放弃」路径，字节已消失，账本必须同步回收（设计 §12.1 第 1 项）。
-	if entries, rerr := root.ReadDir("chunk"); rerr == nil {
+	entries, rerr := root.ReadDir("chunk")
+	if rerr != nil && !os.IsNotExist(rerr) {
+		s.d.Logger.Warn("s3: abort 读取 chunk 桶失败，保留会话 meta 待重试",
+			"session", uploadID, "error", rerr)
+		http.Error(w, "s3: 中止分块上传失败", http.StatusInternalServerError)
+		return
+	}
+	if rerr == nil {
 		led := s.newS3PartLedger(owner, tnt)
-		if n, bytes := led.removeSessionParts(root, entries, uploadID); n > 0 {
+		n, bytes, failed := led.removeSessionParts(root, entries, uploadID)
+		if n > 0 {
 			s.d.Logger.Info("s3: abort 释放 part 记账", "session", uploadID, "parts", n, "bytes", bytes)
 		}
 		s.removePartETags(root, entries, uploadID)
+		if failed > 0 {
+			// 保留 meta：残留 part 需由清扫器继续重试（meta 是唯一会话入口）。
+			s.d.Logger.Warn("s3: abort 有 part 删除失败，保留会话 meta 待重试",
+				"session", uploadID, "failed", failed)
+			http.Error(w, "s3: 中止分块上传失败（部分 part 未清理）", http.StatusInternalServerError)
+			return
+		}
 	}
 	_ = root.Remove(storage.ChunkPrefix + MultipartPartPrefix + uploadID + ".meta")
 	w.WriteHeader(http.StatusNoContent)
