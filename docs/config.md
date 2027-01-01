@@ -88,6 +88,15 @@ tls:
 - 备份/恢复：`backup plan/create` 在路径表达式实际使用变量时把 `path_base_dir` / `path_variables` 快照写入 manifest；`restore plan/apply` 先按旧 `base_dir`+变量把配置路径还原为旧绝对路径，再按 root 映射/`--target-base` 改写为新绝对路径，并从输出配置移除 `base_dir`/`path_vars`（避免新环境缺变量启动失败）。使用 `--portable-config --paths-out` 时保留 `base_dir: ${BASE_DIR}` 与相对字段/单变量模板；映射后落在新 `base_dir` 内的绝对路径字段会改写为相对路径，已被 paths-out 接管的变量以及 `path_vars` 中的绝对旧路径默认值会被移除并写入 paths-out，避免旧主机绝对路径残留。无变量/base_dir 的旧配置行为保持不变。
 - `config migrate` 对原始 YAML 做模板语法校验（占位符闭合/变量名）但不要求本机已提供路径变量值，因此可在生成/分发跨平台主配置时安全使用；启动/备份仍 fail-closed 解析所有被引用的变量。
 
+### 跨平台迁移使用建议（实测经验）
+
+- **主配置只写逻辑路径**：`base_dir: ${BASE_DIR}` + 相对字段（`storage_root: data`、卷 `root: data`）；真正随机器变化的目录/外接盘放 `sproxy.paths.env`（或 `.yaml`）或 `SPROXY_PATH_*`，**不要**把 `paths` 文件提交到共享仓库，建议权限 0600。
+- **跨系统备份/恢复流程**：在源机器 `backup create`（自动记录 manifest `source_os` 与 `path_base_dir`/`path_variables`）→ 复制归档到目标机器 → `restore apply --target-base <新机器目录> --portable-config --paths-out <目标机器 paths 文件>`。Windows↔Linux/macOS 互转已验证：旧 Windows 路径按 Windows 语义匹配根目录映射（大小写不敏感、`/` 与 `\` 兼容），旧 POSIX 路径按大小写敏感匹配；恢复后配置保留 `base_dir: ${BASE_DIR}`、相对字段与 `${VOL_ROOT}`/`${CACHE_ROOT}` 模板，新绝对路径只落在生成的 paths 文件中。
+- **旧的纯绝对路径配置也能 portable 化**：归档配置未使用 `base_dir`/`path_vars` 时，给出 `--target-base` 即可让 `--portable-config` 合成 `base_dir: ${BASE_DIR}`，并把落在目标 base 内的绝对字段（如 `storage_root`、卷 root、cache 池）改写为相对路径；不在新 base 内的外部绝对路径保持绝对，需要在目标机器手工确认/调整。
+- **沿用 `.env` paths 输出**：`--paths-out` 建议命名为 `sproxy.paths.env`（Linux/Windows/macOS 通用，含空格/中文路径用双引号）；换行等无法安全表达的路径值会 fail-closed，请改用 `.yaml/.yml`。
+- **直接使用 `sproxy` 服务时**：启动参数用 `--config <主配置>`；同目录自动发现 `sproxy.paths.env`，也可以 `SPROXY_PATHS_FILE` 或环境变量覆盖；切换机器只替换 paths 文件/env，不改主配置。
+- **不要依赖**：`~`、`%USERPROFILE%`、shell 环境变量展开、symlink 挂载外部盘；外部盘直接写真实挂载路径变量（如 `VOL_ROOT=/Volumes/ExternalSSD/...`、`C:\Volumes\...`），未挂载时 restore 的目标预检会 fail-closed。
+
 ## 服务端配置（`sproxy.yaml`）
 
 完整字段一览：
