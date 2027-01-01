@@ -201,3 +201,46 @@ func TestCompressx_NewWriterUnknownAlgo(t *testing.T) {
 		t.Fatal("未知算法 NewReader 应失败")
 	}
 }
+
+// TestCompressx_ExtAndContentType 锁定两个直接决定「归档文件名后缀」与「响应 Content-Type」的
+// 方法（此前 0 覆盖 —— 它们是纯枚举映射，但错了会让下载端拿到错后缀/错类型）。
+func TestCompressx_ExtAndContentType(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		algo        Algorithm
+		wantExt     string
+		wantContent string
+	}{
+		{Gzip, "gz", "application/gzip"},
+		{Zstd, "zst", "application/zstd"},
+		{Brotli, "br", "application/x-brotli"},
+		// 未知/空算法回落默认（与「默认 gzip 零回归」一致，不 panic 不返回空）。
+		{Algorithm(""), "gz", "application/gzip"},
+		{Algorithm("nope"), "gz", "application/gzip"},
+	}
+	for _, tc := range cases {
+		if got := tc.algo.Ext(); got != tc.wantExt {
+			t.Errorf("%q.Ext() = %q，want %q", tc.algo, got, tc.wantExt)
+		}
+		if got := tc.algo.ContentType(); got != tc.wantContent {
+			t.Errorf("%q.ContentType() = %q，want %q", tc.algo, got, tc.wantContent)
+		}
+	}
+}
+
+// TestCompressx_ParseExactMatch 锁定 Parse 是**按字面精确匹配**（不做大小写归一）：
+// 包注释此前写「大小写不敏感」与实现不符（已订正注释）；此处锁住真实语义，
+// 免得下次有人按注释「修」成能接受 GZIP 却没人发现对外行为变了。
+func TestCompressx_ParseExactMatch(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{"gzip", "zstd", "brotli"} {
+		if _, err := Parse(s); err != nil {
+			t.Errorf("Parse(%q) 应成功: %v", s, err)
+		}
+	}
+	for _, s := range []string{"GZIP", "Zstd", "BROTLI"} {
+		if _, err := Parse(s); err == nil {
+			t.Errorf("Parse(%q) 应报错（精确匹配，不做大小写归一）", s)
+		}
+	}
+}

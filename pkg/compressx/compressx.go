@@ -35,7 +35,7 @@ const (
 	Brotli Algorithm = "brotli"
 )
 
-// Parse 解析压缩算法名（大小写不敏感）。非法值返回 error（不静默回退 gzip）。
+// Parse 解析压缩算法名（**按字面精确匹配**，不做大小写归一）。非法值返回 error（不静默回退 gzip）。
 func Parse(s string) (Algorithm, error) {
 	switch Algorithm(s) {
 	case Gzip:
