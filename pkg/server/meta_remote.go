@@ -16,14 +16,9 @@ package server
 // 内部布局。
 //
 // # 与既有读校验口径的一致性（关键）
-//
-// 本文件刻意**镜像持有侧自身的校验口径**：
-//   - 本地卷：即 `filesMetaPolicy.VerifyDownload` 所读的 `meta.MetaPath(user/<rel>)`；
-//     加密卷跳过（sidecar 描述密文、服务流是明文，口径不一致——同 `VerifyDownload`）。
-//   - 外部卷：即 `externalRemotePath` 给下载源注入的 `meta.Provider.FileMeta`。
-//
-// 因此「出口侧校验用的元数据」== 「持有侧自己下载时会校验的元数据」，不会引入新的
-// 语义分叉；若两者不一致，持有侧自己的下载早就是坏的。
+// 本文件镜像持有侧校验口径：本地卷同 `filesMetaPolicy.VerifyDownload`（`meta.MetaPath`，
+// 加密卷跳过）；外部卷同下载源的 `meta.Provider.FileMeta`。出口侧校验用的元数据 ==
+// 持有侧自己下载时会校验的元数据，不引入语义分叉。
 
 import (
 	"context"
@@ -37,6 +32,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
 // readMetaForRemote 读取「用户相对路径」在持有侧对应的 sidecar 原始 JSON 字节。
@@ -81,8 +77,12 @@ func readLocalMetaForRemote(ctx context.Context, tnt *storage.Tenant, rel0 strin
 // readExternalMetaForRemote 外部卷分支：经其 meta.Provider（与下载源注入的读取器同一
 // 实例、同一键 FSPath）生成 sidecar 字节。
 func (h *Handlers) readExternalMetaForRemote(ctx context.Context, owner, volName, rel0 string, notFound *files.HTTPError) ([]byte, error) {
-	fsys, ok := h.externalFSFor(volName)
-	if !ok || h.volSet == nil {
+	if h.volSet == nil {
+		return nil, notFound
+	}
+	// 按 (owner,卷名) 取视图：同名用户卷（vault/alice、vault/bob）不能按名 fail-closed。
+	fsys, ok := h.volSet.VolumeViewFor(owner, volName, registry.ViewUser)
+	if !ok || fsys == nil {
 		return nil, notFound
 	}
 	v, ok := h.volSet.ByNameFor(owner, volName)
