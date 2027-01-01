@@ -49,6 +49,9 @@ type RestoreOptions struct {
 	PortableConfig bool `json:"-"`
 	// PathsOut 是 portable-config 生成的机器路径变量文件路径（不得位于恢复目标内）。
 	PathsOut string `json:"-"`
+	// PreRestoreKeep 是成功恢复后每个目标旁保留的最新 .pre-restore-* 备份数；
+	// 0（默认）=不清理保留全部；必须 >=0。
+	PreRestoreKeep int `json:"-"`
 }
 
 // RestoreRoot 是恢复计划中的一条 root 映射。
@@ -82,6 +85,7 @@ type RestorePlan struct {
 	TargetBase     string               `json:"target_base,omitempty"`
 	PortableConfig bool                 `json:"portable_config,omitempty"`
 	PathsOut       string               `json:"paths_out,omitempty"`
+	PreRestoreKeep int                  `json:"pre_restore_keep,omitempty"`
 	Warnings       []string             `json:"warnings,omitempty"`
 	External       []ExternalDependency `json:"external_dependencies,omitempty"`
 }
@@ -108,10 +112,14 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	if targetBase != "" {
 		targetBase = canonicalRootPath(targetBase)
 	}
+	if opts.PreRestoreKeep < 0 {
+		return nil, errors.New("databackup: --pre-restore-keep 不能为负数（0=保留全部）")
+	}
 	plan := &RestorePlan{
 		ArchivePath: archivePath, Profile: manifest.Profile, Manifest: manifest,
 		JournalPath: strings.TrimSpace(opts.JournalPath), External: manifest.ExternalDependencies,
 		TargetOS: targetOS, TargetBase: targetBase, PortableConfig: opts.PortableConfig,
+		PreRestoreKeep: opts.PreRestoreKeep,
 	}
 	physical, err := resolvePhysicalTargets(manifest, opts, targetOS)
 	if err != nil {
@@ -471,6 +479,10 @@ func existingPreRestoreWarnings(plan *RestorePlan) []string {
 		seen[target] = struct{}{}
 		n := countPreRestoreBackups(filepath.Dir(target), filepath.Base(target))
 		if n > 0 {
+			if plan.PreRestoreKeep > 0 {
+				out = append(out, fmt.Sprintf("目标 %s 已存在 %d 份历史 .pre-restore-* 备份（成功恢复后将保留最新 %d 份，其余自动清理）", target, n, plan.PreRestoreKeep))
+				continue
+			}
 			out = append(out, fmt.Sprintf("目标 %s 目录已存在 %d 份历史 .pre-restore-* 备份（--force 不会自动清理，请人工确认/清理）", target, n))
 		}
 	}
