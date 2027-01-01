@@ -3370,7 +3370,8 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
 
 返回 AI 调用配额用量（per-owner **进程内内存**计数：重启清零；按本地日跨天惰性重置）。
 
-- query 参数：`owner`（可选）——仅在请求身份非空时生效；与身份不同且请求主体 `Principal.Role` 不是 `admin` → `403`
+- 租户口径：owner 取请求身份并归一为空 ⇒ `anonymous`（与 privacy 一致）；query `owner`（可选）与自身不同时，
+  仅请求主体 `Principal.Role == admin` 可查看他人 → 否则 `403`
 - 响应：
   ```json
   {"owner": "alice", "usage": {"day": "2026-11-03", "calls": 3, "tokens": 1200,
