@@ -21,6 +21,7 @@ import (
 type restorePlanOptions struct {
 	Archive        string
 	TargetMap      []string
+	TargetBase     string
 	ConfigOut      string
 	Journal        string
 	Force          bool
@@ -33,6 +34,7 @@ type restorePlanOptions struct {
 type restoreApplyOptions struct {
 	Archive        string
 	TargetMap      []string
+	TargetBase     string
 	ConfigOut      string
 	Journal        string
 	Force          bool
@@ -73,6 +75,7 @@ func newCmdRestorePlan() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&opts.Archive, "archive", "", "备份归档路径")
 	flags.StringArrayVar(&opts.TargetMap, "target-map", nil, "物理 root 映射，格式 rootID=/new/path（可重复；如 storage=/new/data）")
+	flags.StringVar(&opts.TargetBase, "target-base", "", "统一目标基目录（绝对路径）：为未显式 target-map 的 root 自动推导目标路径")
 	flags.StringVar(&opts.ConfigOut, "config-out", "", "恢复配置输出路径（归档含配置时必填）")
 	flags.StringVar(&opts.Journal, "journal", "", "恢复 journal 路径（默认目标父目录 .sproxy-restore-journal.json）")
 	flags.BoolVar(&opts.Force, "force", false, "允许覆盖已存在目标/配置（先备份为 .pre-restore-*）")
@@ -97,6 +100,7 @@ func newCmdRestoreApply() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&opts.Archive, "archive", "", "备份归档路径")
 	flags.StringArrayVar(&opts.TargetMap, "target-map", nil, "物理 root 映射，格式 rootID=/new/path（可重复）")
+	flags.StringVar(&opts.TargetBase, "target-base", "", "统一目标基目录（绝对路径）：为未显式 target-map 的 root 自动推导目标路径")
 	flags.StringVar(&opts.ConfigOut, "config-out", "", "恢复配置输出路径（归档含配置时必填）")
 	flags.StringVar(&opts.Journal, "journal", "", "恢复 journal 路径")
 	flags.BoolVar(&opts.Force, "force", false, "允许覆盖已存在目标/配置（先备份为 .pre-restore-*）")
@@ -165,7 +169,7 @@ func buildCLIRestorePlanWithDigest(opts restorePlanOptions) (*databackup.Restore
 		return nil, "", err
 	}
 	plan, err := databackup.BuildRestorePlan(archive, manifest, databackup.RestoreOptions{
-		TargetMap: targets, ConfigOut: opts.ConfigOut, JournalPath: opts.Journal, Force: opts.Force,
+		TargetMap: targets, TargetBase: opts.TargetBase, ConfigOut: opts.ConfigOut, JournalPath: opts.Journal, Force: opts.Force,
 	})
 	if err != nil {
 		return nil, "", err
@@ -205,7 +209,7 @@ func prepareRestoreApply(opts restoreApplyOptions) (*databackup.RestorePlan, str
 		return nil, "", errors.New("restore apply 需要显式 --offline（确认服务已停止）")
 	}
 	return buildCLIRestorePlanWithDigest(restorePlanOptions{
-		Archive: opts.Archive, TargetMap: opts.TargetMap, ConfigOut: opts.ConfigOut,
+		Archive: opts.Archive, TargetMap: opts.TargetMap, TargetBase: opts.TargetBase, ConfigOut: opts.ConfigOut,
 		Journal: opts.Journal, Force: opts.Force, SHA256: opts.SHA256,
 		AllowNoSHA256: opts.AllowNoSHA256, EncryptKeyFile: opts.EncryptKeyFile,
 	})

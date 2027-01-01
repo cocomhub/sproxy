@@ -473,3 +473,32 @@ func TestBackupRestoreCLI_ExternalFilesExistingTargetBoundary(t *testing.T) {
 		t.Fatalf("旧目标备份内容不符: %v %q", rerr, data)
 	}
 }
+
+func TestBackupRestoreCLI_TargetBaseAutoMapping(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	_ = root
+	base := filepath.Dir(cfgPath)
+	archive := filepath.Join(base, "target-base-cli.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Output: archive, Offline: true, AllowPlaintext: true,
+	}, &out); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	newBase := filepath.Join(base, "cli-target-base")
+	cfgOut := filepath.Join(base, "cli-target-base.yaml")
+	if err := runRestoreApply(context.Background(), restoreApplyOptions{
+		Archive: archive, TargetBase: newBase,
+		ConfigOut: cfgOut, Journal: filepath.Join(base, "cli-target-base-journal.json"), Offline: true,
+	}, &out); err != nil {
+		t.Fatalf("restore apply target-base: %v", err)
+	}
+	if data, rerr := os.ReadFile(filepath.Join(newBase, "data", "alice", "user", "a.txt")); rerr != nil || string(data) != "backup-content" {
+		t.Fatalf("target-base 自动映射 recovery 数据不符: %v %q", rerr, data)
+	}
+	raw, rerr := os.ReadFile(cfgOut)
+	if rerr != nil || !strings.Contains(string(raw), filepath.Join(newBase, "data")) {
+		t.Fatalf("恢复配置未指向 target-base 自动目标: err=%v cfg=%s", rerr, raw)
+	}
+}
