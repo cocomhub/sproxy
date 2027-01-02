@@ -150,6 +150,9 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 	if err := validateJournalPathUniqueness(&j); err != nil {
 		return nil, err
 	}
+	if err := validateJournalStates(&j); err != nil {
+		return nil, err
+	}
 	if err := validateJournalCreatedDirs(&j); err != nil {
 		return nil, err
 	}
@@ -183,6 +186,27 @@ func validateRestoreJournalLimits(j *RestoreJournal) error {
 		return fmt.Errorf("databackup: restore journal created_dirs 数量过多（%d > %d）", len(j.CreatedDirs), maxRestoreJournalCreatedDirs)
 	}
 	return nil
+}
+
+func validateJournalStates(j *RestoreJournal) error {
+	for i := range j.Targets {
+		if !validJournalState(j.Targets[i].State) {
+			return fmt.Errorf("databackup: restore journal target[%d] 未知 state %q", i, j.Targets[i].State)
+		}
+	}
+	if j.Config != nil && !validJournalState(j.Config.State) {
+		return fmt.Errorf("databackup: restore journal config 未知 state %q", j.Config.State)
+	}
+	return nil
+}
+
+func validJournalState(state string) bool {
+	switch state {
+	case "", JournalStateStaged, JournalStateOldMoved, JournalStatePromoted, JournalStateRolledBack:
+		return true
+	default:
+		return false
+	}
 }
 
 func validateJournalCreatedDirs(j *RestoreJournal) error {

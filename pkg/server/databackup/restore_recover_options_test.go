@@ -120,3 +120,22 @@ func TestReadRestoreJournalRejectsNestedTargetAndConfig(t *testing.T) {
 		t.Fatalf("config 位于 target 内应拒绝, got %v", err)
 	}
 }
+
+func TestReadRestoreJournalRejectsUnknownState(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "data")
+	j := &RestoreJournal{
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Targets: []JournalTarget{{
+			RootID: "storage", Target: target, Staging: filepath.Join(base, ".sproxy-restore-1"), State: "bogus",
+		}},
+	}
+	path := filepath.Join(base, "journal.json")
+	if err := writeRestoreJournal(path, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRestoreJournal(path); err == nil || !strings.Contains(err.Error(), "未知 state") {
+		t.Fatalf("未知 state 应拒绝, got %v", err)
+	}
+}
