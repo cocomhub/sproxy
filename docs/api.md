@@ -2292,7 +2292,7 @@ secretdata 卷的 `block_policy`（分块规则）、开启缓存池的远程卷
 - 状态码：校验失败 `400`（错误信息含规则下标）；版本冲突 `409`（并发写，重读后重试）；
   分区不支持 `405`；卷不存在/不可见 `404`
 - 审计：`action=volume_settings_update`（`result` = `success`/`denied`/`error`，与全仓审计结果
-  取值一致；`detail` 只含条数与载荷摘要，**不含规则全文**）
+  取值一致；`detail` 只含条数与载荷摘要，**不含规则全文**；缓存分区未装配 405 同样记 `denied`）
 
 ```bash
 curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
