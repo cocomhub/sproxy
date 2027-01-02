@@ -40,6 +40,9 @@ type partInfo struct {
 
 // s3ListParts 处理 `GET ?uploadId=`（ListParts）。
 func (s *Service) s3ListParts(w http.ResponseWriter, r *http.Request, key string) {
+	if !s3MultipartKeyRequired(w, key) {
+		return
+	}
 	owner := s.s3AuthOwner(w, r, nil)
 	if owner == "" {
 		return
