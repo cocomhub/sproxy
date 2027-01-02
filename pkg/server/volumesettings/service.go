@@ -251,6 +251,7 @@ func (s *Service) HandlePut(w http.ResponseWriter, r *http.Request) {
 		// nil 守卫（判据 16）：缓存未装配时 `cacheWiring` 可能为 nil 接口 ⇒ 直接调用会 panic；
 		// 语义与 `volumecache.Service` 的 nil 接收者分支一致（405 + 同一条文案）。
 		if s.cacheWiring == nil {
+			s.auditSettings(r.Context(), name, section, auditResultDenied, "该卷不支持缓存设置（缓存未装配）")
 			httpjson.Send(w, http.StatusMethodNotAllowed,
 				map[string]any{"success": false, "message": "该卷不支持缓存设置（缓存未装配）"})
 			return
