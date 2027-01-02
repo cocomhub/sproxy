@@ -71,7 +71,9 @@ func (b *EventBus) emit(action, owner, rel string, size int64) {
 	if len(r.buf) < eventRingCap {
 		r.buf = append(r.buf, ev)
 	} else {
-		// 环形覆盖最旧（保留最近 eventRingCap 条）。
+		// 环形覆盖最旧（保留最近 eventRingCap 条）：整体前移淘汰 buf[0]，写入末位；
+		// 旧实现直接覆盖末槽会丢掉倒数第二条且破坏游标单调（Replay 乱序/缺口）。
+		copy(r.buf, r.buf[1:])
 		r.buf[len(r.buf)-1] = ev
 	}
 	for ch := range r.subs {
