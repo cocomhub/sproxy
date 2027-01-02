@@ -187,12 +187,18 @@ func (a *RingAuthenticator) verifySproxySigFromRing(r *http.Request) (*verifiedC
 	// v2 协议 skey-id 强制必传。唯一例外：自 renew 引导——客户端首次 `trust renew`
 	// 尚无 access_key_id（取首个 skeyID 的入口），允许缺 skey-id 由下方「唯一存活
 	// 条目」定位（只验 AK+该条目，不试签）。其余路径缺段即 error（fail-closed）。
-	if hdr.EntryID == "" && !isSelfRenew {
+	//
+	// **entryID 单独持有，绝不回填 hdr.EntryID**：v2 canonical 串含 EntryID
+	// （`Header.Canonical`），客户端缺段签名时签的就是**空段**；若把查到的条目 ID
+	// 写回 hdr 再 Verify，canonical 变了 ⇒ 自 renew 引导**永远**「签名不匹配」
+	// （实测：`trust renew` 首次引导 100% 失败）。entryID 只用于取条目与返回凭证。
+	entryID := hdr.EntryID
+	if entryID == "" && !isSelfRenew {
 		a.log().WarnContext(r.Context(), "auth: 缺少 skey-id 段（v2 必传）",
 			"remote", r.RemoteAddr, "method", r.Method, "path", r.URL.Path, "ak", hdr.AK)
 		return nil, ErrMissingSkeyID
 	}
-	if hdr.EntryID == "" {
+	if entryID == "" {
 		// 自 renew 引导：仅允许该 AK 唯一存活条目（不试签；多条目必须显式 skey-id）。
 		entries, ok := a.ring.Lookup(hdr.AK)
 		if !ok || len(entries) != 1 {
@@ -200,7 +206,7 @@ func (a *RingAuthenticator) verifySproxySigFromRing(r *http.Request) (*verifiedC
 				"remote", r.RemoteAddr, "method", r.Method, "path", r.URL.Path, "ak", hdr.AK, "alive", len(entries))
 			return nil, ErrMissingSkeyID
 		}
-		hdr.EntryID = entries[0].ID
+		entryID = entries[0].ID
 	}
 
 	var nonceSeen func(ak, nonce string, expMs int64) bool
@@ -215,17 +221,17 @@ func (a *RingAuthenticator) verifySproxySigFromRing(r *http.Request) (*verifiedC
 	defer func() { r.Body = io.NopCloser(sproxysig.NewBodyValidator(r.Body, hdr.BodySHA256)) }()
 
 	// (ak, skeyID) 精确取条目（无试签）。
-	entry, alive, gerr := a.ring.GetEntry(hdr.AK, hdr.EntryID)
+	entry, alive, gerr := a.ring.GetEntry(hdr.AK, entryID)
 	if gerr != nil || !alive {
-		a.log().WarnContext(r.Context(), "auth: SproxySig 条目未找到或不可用", "ak", hdr.AK, "entry", hdr.EntryID, "error", gerr)
+		a.log().WarnContext(r.Context(), "auth: SproxySig 条目未找到或不可用", "ak", hdr.AK, "entry", entryID, "error", gerr)
 		return nil, fmt.Errorf("auth: SproxySig 条目未找到或不可用: %w", gerr)
 	}
 	if verr := sproxysig.Verify(SKHex(entry.SK), hdr, sproxysig.Request{Method: method, Path: path, Query: query}, time.Now(), 0, 0, nonceSeen); verr != nil {
-		a.log().WarnContext(r.Context(), "auth: SproxySig 校验失败", "ak", hdr.AK, "entry", hdr.EntryID, "error", verr)
+		a.log().WarnContext(r.Context(), "auth: SproxySig 校验失败", "ak", hdr.AK, "entry", entryID, "error", verr)
 		return nil, fmt.Errorf("auth: SproxySig 校验失败: %w", verr)
 	}
 
-	return &verifiedCredential{ak: hdr.AK, secret: entry.SK, mesh: accesskey.ParseMesh(hdr.AK), entryID: hdr.EntryID}, nil
+	return &verifiedCredential{ak: hdr.AK, secret: entry.SK, mesh: accesskey.ParseMesh(hdr.AK), entryID: entryID}, nil
 }
 
 // parseSproxySigHeader 解析 Authorization 头为 SproxySig Header：自 renew 引导允许缺
