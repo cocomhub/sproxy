@@ -187,11 +187,15 @@ type CreateOptions struct {
 
 // VerifyReport 是归档校验结果。
 type VerifyReport struct {
-	Format       string        `json:"format"`
-	Profile      Profile       `json:"profile"`
-	Entries      int           `json:"entries"`
-	Roots        int           `json:"roots"`
-	ConfigSHA256 string        `json:"config_sha256,omitempty"`
-	Stats        ManifestStats `json:"stats"`
-	Warnings     []string      `json:"warnings,omitempty"`
+	Format        string        `json:"format"`
+	Profile       Profile       `json:"profile"`
+	SourceOS      string        `json:"source_os,omitempty"`
+	CreatedAt     string        `json:"created_at,omitempty"`
+	Entries       int           `json:"entries"`
+	Roots         int           `json:"roots"`
+	ConfigSHA256  string        `json:"config_sha256,omitempty"`
+	ArchiveSHA256 string        `json:"archive_sha256,omitempty"`
+	ArchiveBytes  int64         `json:"archive_bytes,omitempty"`
+	Stats         ManifestStats `json:"stats"`
+	Warnings      []string      `json:"warnings,omitempty"`
 }
