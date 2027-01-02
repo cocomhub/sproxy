@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -292,13 +293,33 @@ func (s *Service) restoreTrashAt(ctx context.Context, owner, volumeName string, 
 		return fmt.Errorf("恢复失败: %w", err)
 	}
 	// M2 修复：meta sidecar 随主文件一起恢复（软删时已随迁 trash 桶；这里回 meta 桶）。
-	// 按**同代 nano** 精确配对（P1：多代软删后不得取到最旧一代 meta）。
-	if mt := restoreTrashMetaSuffix(root, flat, nano); mt != "" {
-		_ = atomicRenameRoot(root, trashPrefix+flat+trashMetaMarker+trashDeletedSuffix+mt, meta.MetaPath(origRel))
+	if err := s.restoreTrashMetaAt(root, flat, nano, origRel, trashRel); err != nil {
+		return err
 	}
 	// 软删时校验和台账已释放；恢复必须对称补回，否则列表 checksum 为空 ⇒ 该文件后续
 	// 删除/分享等依赖校验和的操作恒失败（数据源 = 随迁 meta sidecar 的 TotalSHA256）。
 	s.restoreChecksumFromMeta(ctx, owner, volumeName, root, origRel)
+	return nil
+}
+
+// restoreTrashMetaAt 把同代 nano 的 meta sidecar 从 trash 搬回 meta 桶。
+// 搬回失败必须报错并回滚主文件（不得静默恢复出无 sidecar 的文件）：
+// 主文件已离开回收站但 meta 还在 trash ⇒ 恢复只是「半个条目」，且下次恢复因目标已存在 409。
+func (s *Service) restoreTrashMetaAt(root *storage.Root, flat, nano, origRel, trashRel string) error {
+	mt := restoreTrashMetaSuffix(root, flat, nano)
+	if mt == "" {
+		return nil
+	}
+	srcMeta := trashPrefix + flat + trashMetaMarker + trashDeletedSuffix + mt
+	if merr := atomicRenameRoot(root, srcMeta, meta.MetaPath(origRel)); merr != nil {
+		s.rt.logger().Warn("回收站恢复：meta sidecar 搬回失败，回滚主文件到回收站",
+			"trash_rel", trashRel, "meta_trash_rel", srcMeta, "error", merr.Error())
+		if rberr := atomicRenameRoot(root, origRel, trashRel); rberr != nil {
+			return errors.Join(fmt.Errorf("恢复 meta sidecar 失败: %w", merr),
+				fmt.Errorf("回滚主文件失败: %w", rberr))
+		}
+		return fmt.Errorf("恢复 meta sidecar 失败: %w", merr)
+	}
 	return nil
 }
 
