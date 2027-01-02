@@ -170,7 +170,7 @@ func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key strin
 		return
 	}
 	if r.Header.Get("x-amz-copy-source") != "" {
-		s.s3UploadPartCopy(w, r, owner, tnt, uploadID, partNum)
+		s.s3UploadPartCopy(w, r, owner, tnt, uploadID, partNum, key)
 		return
 	}
 	if rejectBadContentMD5(w, r, body) {
