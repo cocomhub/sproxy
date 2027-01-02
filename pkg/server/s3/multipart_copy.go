@@ -94,8 +94,15 @@ func (s *Service) readCopyPartSource(w http.ResponseWriter, r *http.Request, own
 // copyPartSourceLocation 解析源对象所在租户根与 user 桶相对路径（默认卷 / 命名桶）。
 func (s *Service) copyPartSourceLocation(tnt *storage.Tenant, owner string, src copySource) (*storage.Root, string, bool) {
 	if src.Volume == "" {
+		// 与 copySourceLocation 同口径：fallback 租户未装配/无根时 fail-closed（不 panic）。
+		if tnt == nil || tnt.Root() == nil {
+			return nil, "", false
+		}
 		rel, ok := tnt.UserRel(src.Key)
-		return tnt.Root(), rel, ok
+		if !ok {
+			return nil, "", false
+		}
+		return tnt.Root(), rel, true
 	}
 	if s.d.Volumes == nil {
 		return nil, "", false
@@ -105,7 +112,10 @@ func (s *Service) copyPartSourceLocation(tnt *storage.Tenant, owner string, src 
 		return nil, "", false
 	}
 	rel, ok := srcTnt.UserRel(src.Key)
-	return srcTnt.Root(), rel, ok
+	if !ok {
+		return nil, "", false
+	}
+	return srcTnt.Root(), rel, true
 }
 
 // parseCopyPartRange 解析 x-amz-copy-source-range；返回 0 状态表示成功，否则为 HTTP 状态码。
