@@ -21,6 +21,13 @@ func diskFreeBytes(path string) (uint64, bool, error) {
 	return uint64(st.Bavail) * uint64(st.Bsize), true, nil
 }
 
+func checkDirWritable(path string) error {
+	if err := unix.Access(path, unix.W_OK|unix.X_OK); err != nil {
+		return fmt.Errorf("目录 %q 不可写或无访问权限: %w", path, err)
+	}
+	return nil
+}
+
 func deviceID(path string) (uint64, error) {
 	fi, err := os.Stat(path)
 	if err != nil {

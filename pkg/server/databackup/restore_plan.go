@@ -651,6 +651,13 @@ func validateRestoreTargetPreflight(rootID, target, targetOS string, requiredByt
 	if err != nil {
 		return fmt.Errorf("databackup: root %q 目标 %q 预检失败: %w", rootID, target, err)
 	}
+	writeParent, err := nearestExistingDir(filepath.Dir(target))
+	if err != nil {
+		return fmt.Errorf("databackup: root %q 目标 %q 父目录预检失败: %w", rootID, target, err)
+	}
+	if werr := checkDirWritable(writeParent); werr != nil {
+		return fmt.Errorf("databackup: root %q 目标 %q 不可恢复（需要在其父目录创建 staging/执行切换）: %w", rootID, target, werr)
+	}
 	if requiredBytes == 0 {
 		return nil
 	}

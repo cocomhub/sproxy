@@ -4,6 +4,7 @@
 package databackup
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -64,5 +65,32 @@ func TestDiskFreeBytes_NonExistentPathErrors(t *testing.T) {
 	_, _, err := diskFreeBytes(filepath.Join(t.TempDir(), "no-such-dir"))
 	if err == nil {
 		t.Fatal("不存在的目录应返回错误")
+	}
+}
+
+func TestBuildRestorePlan_PreflightRejectsUnwritableParent(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("需要 POSIX 非 root 权限检查")
+	}
+	base := t.TempDir()
+	locked := filepath.Join(base, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	manifest := Manifest{
+		Format: Format, Profile: ProfileFull,
+		Roots:   []RootSpec{{ID: "storage", Kind: RootStorage, OriginalPath: filepath.Join(base, "old"), Exists: true}},
+		Entries: []Entry{{Root: "storage", Path: "a.txt", Type: "file", Size: 1, SHA256: "aa"}},
+	}
+	_, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		TargetMap: map[string]string{"storage": filepath.Join(locked, "storage")},
+	})
+	if err == nil || !strings.Contains(err.Error(), "不可写") {
+		t.Fatalf("只读父目录应在 plan 阶段拒绝, got %v", err)
 	}
 }

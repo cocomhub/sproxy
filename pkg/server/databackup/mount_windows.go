@@ -34,6 +34,11 @@ func diskFreeBytes(path string) (uint64, bool, error) {
 	return freeToCaller, true, nil
 }
 
+func checkDirWritable(_ string) error {
+	// Windows ACL 无法由 os 权限位可靠判断，交由 create/staging 阶段实际写入时报错。
+	return nil
+}
+
 func deviceID(_ string) (uint64, error) {
 	return 0, nil
 }
