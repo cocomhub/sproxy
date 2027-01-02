@@ -34,6 +34,7 @@ type restoreHooks struct {
 	failExtractWrite func(rel string) error
 	failFileSync     func(rel string) error
 	failSync         func(path string) error
+	fileProgress     func(rootID, rel string, done int64)
 }
 
 // ApplyRestore 校验归档并执行多 root 事务恢复（staging → journal → switch；失败自动回滚）。

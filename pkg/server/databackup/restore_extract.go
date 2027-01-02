@@ -41,6 +41,15 @@ func readRestoreTar(ctx context.Context, tr *tar.Reader, roots map[string]*os.Ro
 	v := newRestoreExtractVerifier(manifest)
 	v.hooks = hooks
 	v.progressFn = progressFn
+	v.hooks.fileProgress = func(rootID, rel string, done int64) {
+		if v.progressFn == nil {
+			return
+		}
+		p := v.progress
+		p.TotalBytes += done
+		p.Root, p.Path = rootID, rel
+		v.progressFn(p)
+	}
 	normalizeLegacyModes := detectManifestOldPathFlavor(*manifest) == oldPathWindows && runtime.GOOS != "windows"
 	var configRaw []byte
 	for {
@@ -286,7 +295,13 @@ func writeExtractedFile(f *os.File, rel string, hdr *tar.Header, tr io.Reader, e
 		}
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), tr)
+	dst := io.Writer(f)
+	if hooks.fileProgress != nil && hdr.Size >= progressByteStep {
+		dst = newByteProgressWriter(f, hdr.Size, func(done int64) {
+			hooks.fileProgress(exp.Root, relSlash, done)
+		})
+	}
+	n, err := io.Copy(io.MultiWriter(dst, h), tr)
 	if err != nil {
 		return err
 	}
