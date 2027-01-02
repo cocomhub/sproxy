@@ -69,3 +69,49 @@ func TestHandleStats_AnonymousScopedUnlessAdminRole(t *testing.T) {
 			adminResp.DiskUsage.TotalFiles, adminResp.DiskUsage.TotalSize)
 	}
 }
+
+// TestHandleStats_AdminRoleWithActorStillGlobal 锁定管理员身份判定优先于 actor：
+// 经 SproxySig 认证的 admin（Principal.Role=admin 且 actor=AK 名非空）仍必须返回全局聚合，
+// 不能因 actor 非空被当成普通租户（文档：admin 角色返回全局聚合）。
+func TestHandleStats_AdminRoleWithActorStillGlobal(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, f := range []struct {
+		rel  string
+		size int
+	}{
+		{"alice/user/secret.bin", 10},
+		{"anonymous/user/a.txt", 5},
+	} {
+		p := filepath.Join(root, filepath.FromSlash(f.rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(p, make([]byte, f.size), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	cfg := config.Default()
+	cfg.StorageRoot = root
+	svc := NewStatsView(StatsDeps{
+		Config:            func() *config.Config { return cfg },
+		DefaultVolumeRoot: func(c *config.Config) string { return c.StorageRoot },
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	ctx := authn.WithActor(req.Context(), "admin-ak")
+	ctx = authn.WithPrincipal(ctx, &authn.Principal{Role: "admin"})
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	svc.HandleStats(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp StatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.DiskUsage.TotalFiles != 2 || resp.DiskUsage.TotalSize != 15 {
+		t.Fatalf("admin+actor 应见全局聚合（2 文件/15B），got files=%d size=%d",
+			resp.DiskUsage.TotalFiles, resp.DiskUsage.TotalSize)
+	}
+}

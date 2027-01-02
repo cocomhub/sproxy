@@ -173,12 +173,17 @@ func (s *StatsView) statsRootFor(owner string) string {
 // statsOwnerFor 解析 stats 的 owner 维度：actor 非空用 actor；空 actor 且 Principal 为
 // 非 admin 角色（无认证兜底合成的 user）⇒ anonymous 租户隔离；无 Principal / admin 角色 ⇒ 全局。
 func statsOwnerFor(r *http.Request) string {
+	// admin 角色优先于 actor：经 SproxySig 认证的管理员带非空 actor（AK 名），仍返回全局
+	// 聚合（否则会被当成该 AK 名下的普通租户，文档契约「admin 角色返回全局」失效）。
+	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role == string(accesskey.RoleAdmin) {
+		return ""
+	}
 	if actor := authn.ActorFrom(r.Context()); actor != "" {
 		return actor
 	}
 	// 回环无认证兜底（handleNoCredentials）会合成 Principal{Role:user}：按匿名租户隔离。
-	// 无 Principal（旧单用户/admin 直调测试）或显式 admin 角色：保留全局聚合（零回归）。
-	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role != string(accesskey.RoleAdmin) {
+	// 无 Principal（旧单用户/admin 直调测试）保留全局聚合（零回归）。
+	if p := authn.PrincipalFrom(r.Context()); p != nil {
 		return storage.AnonymousOwner
 	}
 	return ""
