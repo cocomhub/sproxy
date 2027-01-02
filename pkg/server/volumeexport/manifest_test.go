@@ -43,7 +43,10 @@ func TestCollectImportEntries_SplitsManifestAndFiles(t *testing.T) {
 		"user/b.txt":    "beta",
 	})
 	dir := t.TempDir()
-	raw, pending, errs := collectImportEntries(tr, dir)
+	raw, pending, errs, merr := collectImportEntries(tr, dir)
+	if merr != nil {
+		t.Fatalf("不应有 manifest 读取错误: %v", merr)
+	}
 	if len(errs) != 0 {
 		t.Fatalf("不应有扫描错误: %v", errs)
 	}

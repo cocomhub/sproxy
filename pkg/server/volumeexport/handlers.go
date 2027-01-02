@@ -420,12 +420,16 @@ func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = os.RemoveAll(spoolDir) }()
-	manifestRaw, pending, scanErrs := collectImportEntries(tar.NewReader(r.Body), spoolDir)
+	manifestRaw, pending, scanErrs, manifestErr := collectImportEntries(tar.NewReader(r.Body), spoolDir)
 	res.Failed += len(scanErrs)
 	res.Errors = append(res.Errors, scanErrs...)
 
 	// 解析 manifest（缺失 = 无清单，仍可恢复内容；有清单则校验）。
-	// 清单**存在但无法解析** ⇒ fail-closed 拒绝整批导入：不得降级成「无清单」跳过完整性校验。
+	// 清单**存在但读取/解析失败** ⇒ fail-closed 拒绝整批导入：不得降级成「无清单」跳过完整性校验。
+	if manifestErr != nil {
+		s.rejectMalformedManifest(w, r, explicitVol, overwrite, &res, pending, fmt.Errorf("manifest 读取失败: %w", manifestErr))
+		return
+	}
 	manifest, haveManifest, merr := parseImportManifest(manifestRaw)
 	if merr != nil {
 		s.rejectMalformedManifest(w, r, explicitVol, overwrite, &res, pending, merr)
@@ -527,10 +531,7 @@ type importPendingEntry struct {
 // collectImportEntries 先扫一遍 tar 流：收集 manifest.json 原始字节与全部普通文件条目到
 // pending（条目内容流式落 spool 临时文件，不驻留内存）。返回 (manifestRaw, pending,
 // 扫描阶段错误列表)；tar 损坏即中止扫描（返回已收集部分）。
-func collectImportEntries(tr *tar.Reader, spoolDir string) ([]byte, []importPendingEntry, []string) {
-	var manifestRaw []byte
-	var pending []importPendingEntry
-	var scanErrs []string
+func collectImportEntries(tr *tar.Reader, spoolDir string) (manifestRaw []byte, pending []importPendingEntry, scanErrs []string, manifestErr error) {
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -546,6 +547,9 @@ func collectImportEntries(tr *tar.Reader, spoolDir string) ([]byte, []importPend
 		raw, entry, serr := scanImportEntry(tr, hdr, spoolDir)
 		if serr != nil {
 			scanErrs = append(scanErrs, fmt.Sprintf("条目 %s 处理失败: %v", hdr.Name, serr))
+			if hdr.Name == "manifest.json" {
+				manifestErr = serr
+			}
 			continue
 		}
 		if entry != nil {
@@ -554,7 +558,7 @@ func collectImportEntries(tr *tar.Reader, spoolDir string) ([]byte, []importPend
 			manifestRaw = raw
 		}
 	}
-	return manifestRaw, pending, scanErrs
+	return manifestRaw, pending, scanErrs, manifestErr
 }
 
 // scanImportEntry 处理单个普通条目：manifest.json 读入内存（尾部清单需先解析），
