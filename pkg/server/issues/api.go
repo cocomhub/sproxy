@@ -78,6 +78,9 @@ func (a *API) SetAuditor(fn func(ctx context.Context, action, objectType, object
 
 // audit 在持有锁的快照上发审计（未注入 = 静默跳过）。
 func (a *API) audit(ctx context.Context, action, objectType, object, result, detail string) {
+	if a == nil {
+		return
+	}
 	a.mu.RLock()
 	fn := a.auditor
 	a.mu.RUnlock()
@@ -107,7 +110,11 @@ func (a *API) SetScanner(fn func(ctx context.Context) ScanStats) {
 }
 
 // snapshot 读取当前 center/scanner（请求期各取一次，保证同一次请求内一致）。
+// nil 接收者安全（handlers 外层有 a == nil 分支，但要求 Snapshot 本身不先 panic）。
 func (a *API) Snapshot() (*Center, func(ctx context.Context) ScanStats) {
+	if a == nil {
+		return nil, nil
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.center, a.scanner
