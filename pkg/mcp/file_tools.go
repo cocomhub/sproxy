@@ -36,6 +36,10 @@ const (
 	toolDelete        = "delete"
 	toolShareCreate   = "share_create"
 	toolCloudDownload = "cloud_download_create"
+	toolShareList     = "share_list"
+	toolShareRevoke   = "share_revoke"
+	toolSyncStatus    = "sync_status"
+	toolDedupReport   = "dedup_report"
 )
 
 // maxReadFileBytes 是 read_file 的内存上限（防超大文件 OOM，设计文档 §风险）。
@@ -50,7 +54,7 @@ type ToolEntry struct {
 	Handler    ToolHandler
 }
 
-// NewToolRegistry 创建 sproxy 文件能力的 MCP 工具注册表（9 个工具）。
+// NewToolRegistry 创建 sproxy 文件能力的 MCP 工具注册表（13 个工具）。
 // fc 为 FileClient（SproxySig 签名由调用方经 WithAccessKey 等装配）；
 // volume 为可选卷上下文（空 = auto）。
 func NewToolRegistry(fc *client.FileClient, volume string) *ToolRegistry {
@@ -182,6 +186,61 @@ func NewToolRegistry(fc *client.FileClient, volume string) *ToolRegistry {
 				},
 			},
 			Handler: files.cloudDownload,
+		},
+		{
+			Definition: ToolDefinition{
+				Name:        toolShareList,
+				Description: "列出当前活跃的分享链接（token/filename/过期时间/下载次数等）",
+				InputSchema: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+			Handler: files.shareList,
+		},
+		{
+			Definition: ToolDefinition{
+				Name:        toolShareRevoke,
+				Description: "撤销指定 token 的分享链接（不可恢复）",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"token": map[string]any{"type": "string", "description": "分享 token"},
+					},
+					"required": []string{"token"},
+				},
+			},
+			Handler: files.shareRevoke,
+		},
+		{
+			Definition: ToolDefinition{
+				Name:        toolSyncStatus,
+				Description: "查询同步任务状态：提供 id 返回单任务详情，缺省返回任务列表",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id": map[string]any{"type": "string", "description": "同步任务 ID（可选）"},
+					},
+				},
+			},
+			Handler: files.syncStatus,
+		},
+		{
+			Definition: ToolDefinition{
+				Name:        toolDedupReport,
+				Description: "查询重复文件发现报告（默认 ledger 台账快照；mode=scan 全量扫描；支持 volume/subdir/max_files）",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"mode":      map[string]any{"type": "string", "description": "ledger（默认）或 scan"},
+						"subdir":    map[string]any{"type": "string", "description": "scan 模式下子目录"},
+						"owner":     map[string]any{"type": "string", "description": "目标 owner（仅 admin 可指定）"},
+						"volume":    map[string]any{"type": "string", "description": "目标卷名（缺省=当前卷上下文/默认卷）"},
+						"max_files": map[string]any{"type": "integer", "minimum": 0, "description": "scan 文件数上限（0=服务端默认）"},
+					},
+				},
+			},
+			Handler: files.dedupReport,
 		},
 	})
 }
