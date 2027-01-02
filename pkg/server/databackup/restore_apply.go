@@ -205,7 +205,8 @@ func safeRootID(id string) string {
 func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, opts RestoreOptions, hooks restoreHooks) (*RestoreReport, error) {
 	report := &RestoreReport{
 		JournalPath: plan.JournalPath, ArchivePath: archivePath, Profile: plan.Profile,
-		Roots: plan.Roots, ConfigOut: plan.ConfigOut, Stats: SummarizeManifest(plan.Manifest), Warnings: plan.Warnings,
+		Roots: plan.Roots, ConfigOut: plan.ConfigOut, PathsOut: plan.PathsOut,
+		Stats: SummarizeManifest(plan.Manifest), Warnings: plan.Warnings,
 	}
 	configRaw, err := extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, opts.EncryptKey, opts.ArchiveSHA256, hooks, opts.Progress)
 	if err != nil {
