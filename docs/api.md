@@ -3335,8 +3335,8 @@ per-owner 周期用量（upload/download 字节）导出。数据源为日桶累
 `usage.enabled=false`（未装配 store）→ `400` `usage 未启用`。
 
 - 认证：主 mux `auth` / 隧道内层 `tunnel`；权限矩阵：
-  - `owner` 非空：管理员可查任意 owner，普通主体只能查自己（否则 `403`）
-  - `owner` 空（全部）：**仅管理员**可查（否则 `403`）
+  - `owner` 非空：管理员可查任意 owner，普通主体只能查自己（否则 `403`）；未认证主体归一
+    `anonymous`，显式 `owner=anonymous` 视为查询自己
 - query 参数：
   - `owner`（可选；空 = 全部，仅 admin）
   - `from` / `to`（可选，`YYYY-MM-DD`；缺省 `from=2000-01-01`、`to=今天`；非法或 `from>to` → `400`）
