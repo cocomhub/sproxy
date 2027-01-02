@@ -128,11 +128,13 @@ func (e *Executor) logger() *slog.Logger {
 
 // conflictRecorder 返回 merge3 冲突登记回调（Engine.ConflictRecorder 注入用）。
 // nil ConflictIndex = 不登记（仅写带标记文件，零回归）；装配层注入后冲突自动落库。
-func (e *Executor) conflictRecorder() func(syncpkg.ConflictRecord) {
+// owner 绑定任务租户：冲突条目落盘带 owner ⇒ 查询/解决按租户隔离（防跨 owner 泄露与越权）。
+func (e *Executor) conflictRecorder(owner string) func(syncpkg.ConflictRecord) {
 	if e.ConflictIndex == nil {
 		return nil
 	}
 	return func(rec syncpkg.ConflictRecord) {
+		rec.Owner = owner
 		e.ConflictIndex.Record(rec)
 		if e.Logger != nil {
 			e.Logger.Info("sync conflict recorded", "path", rec.Path, "hunks", rec.HunkCount)
@@ -286,7 +288,7 @@ func (e *Executor) Run(ctx context.Context, task *syncmgr.SyncTask, remote syncm
 
 	job := buildJob(task)
 
-	engine := &syncpkg.Engine{Logger: e.logger(), ConflictRecorder: e.conflictRecorder()}
+	engine := &syncpkg.Engine{Logger: e.logger(), ConflictRecorder: e.conflictRecorder(task.Owner)}
 	syncErr := engine.Sync(ctx, srcFS, dstFS, job)
 	verifyFailed := e.verifyAfterSync(ctx, srcFS, dstFS, job)
 
@@ -627,7 +629,7 @@ func (e *Executor) runBoth(ctx context.Context, task *syncmgr.SyncTask, remote s
 		Remote:         syncpkg.RemoteRef{Node: task.Remote},
 		VerifyAfter:    task.VerifyAfter,
 	}
-	engine := &syncpkg.Engine{Logger: e.logger(), ConflictRecorder: e.conflictRecorder()}
+	engine := &syncpkg.Engine{Logger: e.logger(), ConflictRecorder: e.conflictRecorder(task.Owner)}
 	pushErr := engine.Sync(ctx, e.pushSourceFS(tenantRoot, task.Owner), remoteFS, pushJob)
 	if ctx.Err() != nil {
 		return &syncmgr.RunResult{Status: string(syncpkg.StatusCancelled), Error: ctx.Err().Error()}, ctx.Err()

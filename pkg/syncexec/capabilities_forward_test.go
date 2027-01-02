@@ -461,7 +461,7 @@ func TestExecutor_SmallAccessors(t *testing.T) {
 	}
 
 	// conflictRecorder：无索引 ⇒ nil 回调；有索引 ⇒ 记录（Logger nil 也不 panic）。
-	if rec := e2.conflictRecorder(); rec != nil {
+	if rec := e2.conflictRecorder("alice"); rec != nil {
 		t.Error("未注入 ConflictIndex 应返回 nil 回调")
 	}
 	idx, ierr := syncmgr.NewConflictIndex(t.TempDir())
@@ -469,11 +469,17 @@ func TestExecutor_SmallAccessors(t *testing.T) {
 		t.Fatalf("ConflictIndex: %v", ierr)
 	}
 	e5 := &Executor{ConflictIndex: idx}
-	rec := e5.conflictRecorder()
+	rec := e5.conflictRecorder("alice")
 	if rec == nil {
 		t.Fatal("注入 ConflictIndex 后应返回非 nil 回调")
 	}
 	rec(syncpkg.ConflictRecord{Path: "a.txt", HunkCount: 1, Timestamp: time.Now().UnixNano()})
+	if got := len(idx.List("alice")); got != 1 {
+		t.Fatalf("冲突记录应绑定任务 owner alice，got %d 条", got)
+	}
+	if got := len(idx.List("bob")); got != 0 {
+		t.Fatalf("冲突记录不得对其它 owner 可见，got %d 条", got)
+	}
 
 	// physSize 三态：nil / 非正值 / 有折算。
 	q := &quotaLocalFS{}

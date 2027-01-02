@@ -32,6 +32,7 @@ type ConflictIndex struct {
 // ConflictItem 是索引条目（含解决状态与内容快照）。
 type ConflictItem struct {
 	ID        string   `json:"id"`
+	Owner     string   `json:"owner,omitempty"`
 	Path      string   `json:"path"`
 	HunkCount int      `json:"hunk_count"`
 	BaseSHA   string   `json:"base_sha"`
@@ -153,13 +154,14 @@ func (c *ConflictIndex) Record(rec syncpkg.ConflictRecord) string {
 	defer c.mu.Unlock()
 	// 去重：同 path + ts 已有条目（重跑同一次 sync 不重复登记）。
 	for _, it := range c.items {
-		if it.Path == rec.Path && it.Timestamp == rec.Timestamp {
+		if it.Owner == rec.Owner && it.Path == rec.Path && it.Timestamp == rec.Timestamp {
 			return it.ID
 		}
 	}
 	id := c.conflictID(rec.Timestamp)
 	c.items[id] = &ConflictItem{
 		ID:        id,
+		Owner:     rec.Owner,
 		Path:      rec.Path,
 		HunkCount: rec.HunkCount,
 		BaseSHA:   rec.BaseSHA,
@@ -173,8 +175,8 @@ func (c *ConflictIndex) Record(rec syncpkg.ConflictRecord) string {
 	return id
 }
 
-// List 返回未解决冲突（按时间升序）；owner 参数保留（当前冲突是全局文件路径，
-// 未来可按 owner 过滤——本仓冲突不区分 owner 时传空返回全部）。
+// List 返回未解决冲突（按时间升序）：owner 非空时只返回该 owner 的条目（空 Owner 旧条目
+// 兼容保留）；owner 为空保持全量语义（管理员/旧直调）。
 func (c *ConflictIndex) List(owner string) []*ConflictItem {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -183,18 +185,26 @@ func (c *ConflictIndex) List(owner string) []*ConflictItem {
 		if it.Resolved {
 			continue
 		}
+		if owner != "" && it.Owner != "" && it.Owner != owner {
+			continue
+		}
 		out = append(out, it)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Timestamp < out[j].Timestamp })
 	return out
 }
 
-// Get 返回单条（含已 resolved——API 详情可查历史）。
+// Get 返回单条（含已 resolved——API 详情可查历史）；不校验 owner（兼容旧调用/测试）。
 func (c *ConflictIndex) Get(id string) (*ConflictItem, bool) {
+	return c.GetFor("", id)
+}
+
+// GetFor 按 owner 取单条：owner 非空时条目须属该 owner（空 Owner 旧条目兼容），防跨租户泄露。
+func (c *ConflictIndex) GetFor(owner, id string) (*ConflictItem, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	it, ok := c.items[id]
-	if !ok {
+	if !ok || (owner != "" && it.Owner != "" && it.Owner != owner) {
 		return nil, false
 	}
 	return deepCopyConflictItem(it), true
@@ -218,10 +228,15 @@ func deepCopyConflictItem(it *ConflictItem) *ConflictItem {
 
 // ResolveManual 手动解决：写 content 后标 resolved（调用方负责把 content 写回文件）。
 func (c *ConflictIndex) ResolveManual(id, content string) error {
+	return c.ResolveManualFor("", id, content)
+}
+
+// ResolveManualFor 按 owner 手动解决；owner 非空时条目须属该 owner。
+func (c *ConflictIndex) ResolveManualFor(owner, id, content string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	it, ok := c.items[id]
-	if !ok {
+	if !ok || (owner != "" && it.Owner != "" && it.Owner != owner) {
 		return fmt.Errorf("冲突不存在: %s", id)
 	}
 	_ = content // 手动内容由调用方落盘；此处仅标记
@@ -234,9 +249,14 @@ func (c *ConflictIndex) ResolveManual(id, content string) error {
 // ours/theirs：把对应侧内容（快照行）写回 Path（替换标记文件）；manual：写 content（由调用方提供）。
 // 返回写回后的文件内容（调用方落盘）与条目（已标 resolved）。
 func (c *ConflictIndex) Resolve(id, choice string) ([]byte, error) {
+	return c.ResolveFor("", id, choice)
+}
+
+// ResolveFor 按 owner 解决冲突；owner 非空时条目须属该 owner。
+func (c *ConflictIndex) ResolveFor(owner, id, choice string) ([]byte, error) {
 	c.mu.Lock()
 	it, ok := c.items[id]
-	if !ok {
+	if !ok || (owner != "" && it.Owner != "" && it.Owner != owner) {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("冲突不存在: %s", id)
 	}

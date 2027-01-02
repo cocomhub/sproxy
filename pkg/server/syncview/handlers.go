@@ -228,7 +228,7 @@ func (s *Service) HandleGetConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	item, ok := s.conflicts().Get(id)
+	item, ok := s.conflicts().GetFor(syncOwnerFor(r), id)
 	if !ok {
 		sendJSONResponse(w, map[string]string{"error": "conflict not found"}, http.StatusNotFound)
 		return
@@ -267,7 +267,7 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 		sendJSONResponse(w, map[string]string{"error": msgBadRequest}, http.StatusBadRequest)
 		return
 	}
-	item, ok := s.conflicts().Get(id)
+	item, ok := s.conflicts().GetFor(owner, id)
 	if !ok {
 		sendJSONResponse(w, map[string]string{"error": "conflict not found"}, http.StatusNotFound)
 		return
@@ -276,7 +276,7 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 	switch body.Choice {
 	case "ours", "theirs":
 		// Resolve 内部取对应侧快照写回（替换标记文件）。
-		got, rerr := s.conflicts().Resolve(id, body.Choice)
+		got, rerr := s.conflicts().ResolveFor(owner, id, body.Choice)
 		if rerr != nil {
 			sendJSONResponse(w, map[string]string{"error": rerr.Error()}, http.StatusBadRequest)
 			return
@@ -290,7 +290,7 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 		content = []byte(body.Content)
 		// 手动内容：直接写回文件 + 标 resolved（走 Resolve 的 ours 语义后覆盖——
 		// 用 MarkResolved 语义；此处写文件后调用 index 的 manual 变体）。
-		if merr := s.conflicts().ResolveManual(id, string(content)); merr != nil {
+		if merr := s.conflicts().ResolveManualFor(owner, id, string(content)); merr != nil {
 			sendJSONResponse(w, map[string]string{"error": merr.Error()}, http.StatusBadRequest)
 			return
 		}
@@ -298,8 +298,13 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 		sendJSONResponse(w, map[string]string{"error": "choice 仅支持 ours|theirs|manual"}, http.StatusBadRequest)
 		return
 	}
-	// 写回冲突文件路径（替换带标记文件）。Path 是同步相对路径——经 tenant root 解析落盘。
-	if werr := s.writeConflictFileForOwner(owner, item.Path, content); werr != nil {
+	// 写回冲突文件路径（替换带标记文件）。Path 是同步相对路径——经 tenant root 解析落盘；
+	// 管理员（owner=""）跨 owner 解决时按条目自身 Owner 落盘，不能写到 anonymous 根。
+	targetOwner := item.Owner
+	if targetOwner == "" {
+		targetOwner = owner
+	}
+	if werr := s.writeConflictFileForOwner(targetOwner, item.Path, content); werr != nil {
 		sendJSONResponse(w, map[string]string{"error": fmt.Sprintf("写回冲突文件失败: %v", werr)}, http.StatusInternalServerError)
 		return
 	}

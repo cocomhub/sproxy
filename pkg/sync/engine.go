@@ -38,6 +38,7 @@ type Engine struct {
 // ConflictRecord 是一次三方合并冲突/败方副本的登记信息（供冲突索引持久化）。
 // Kind 区分登记类型："" = merge3 文本冲突段；"backup_loser" = 覆盖型策略保留败方副本。
 type ConflictRecord struct {
+	Owner      string   `json:"owner,omitempty"`
 	Path       string   `json:"path"`
 	Kind       string   `json:"kind,omitempty"`
 	BackupPath string   `json:"backup_path,omitempty"`
