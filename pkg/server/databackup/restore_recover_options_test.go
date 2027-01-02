@@ -6,6 +6,7 @@ package databackup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +74,26 @@ func TestRecoverRestoreJournalWithOptions_DryRunDoesNotMutate(t *testing.T) {
 	}
 	if _, err := os.Stat(staging); !os.IsNotExist(err) {
 		t.Fatalf("真实 recover 应清理 staging: %v", err)
+	}
+}
+
+func TestReadRestoreJournalRejectsPathCollision(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	staging := filepath.Join(base, ".sproxy-restore-1")
+	j := &RestoreJournal{
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Targets: []JournalTarget{
+			{RootID: "storage", Target: target, Staging: staging, State: JournalStateStaged},
+			{RootID: "external", Target: target, Staging: filepath.Join(base, ".sproxy-restore-2"), State: JournalStateStaged},
+		},
+	}
+	path := filepath.Join(base, "journal.json")
+	if err := writeRestoreJournal(path, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRestoreJournal(path); err == nil || !strings.Contains(err.Error(), "路径冲突") {
+		t.Fatalf("重复 target 路径应拒绝, got %v", err)
 	}
 }
