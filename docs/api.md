@@ -3563,7 +3563,8 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
 
 - 认证：主 mux `auth`（SproxySig）/ 隧道内层 `tunnel`
 - 请求体（≤4096 字节，JSON）：`{"volume": "", "force": true}`
-  - `volume` 非空 = 只核该卷视图；空 = 全部视图
+  - `volume` 非空 = 只核该卷视图（台账卷维度键中其它卷的条目——包括其缺失条目——不计入
+    本次 total/missing）；空 = 全部视图
   - `force` 保留给客户端语义扩展（当前实现不改变行为：巡检重叠时直接返回 `concurrent`）
   - owner 由请求身份派生：认证用户只核本租户；回环无认证兜底（actor 空且合成
     `Principal.Role=user`）归一 `anonymous` 租户（不得当管理员全租户扫描/隔离他人文件）；
