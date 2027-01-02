@@ -632,14 +632,21 @@ func isSensitiveVolumeKey(k string) bool {
 	}
 	// 子串判据需覆盖实际凭据键名的常见变体：refresh_token / auth_token / api-key /
 	// private_key / passwd / credential / authorization 等（精确清单只认单词 token/api_key，
-	// 会把这些键原样回显到列表接口）。
-	return strings.Contains(norm, "secret") || strings.Contains(norm, "password") ||
-		strings.Contains(norm, "passwd") ||
-		strings.Contains(norm, "bduss") || strings.Contains(norm, "stoken") ||
-		strings.Contains(norm, "token") || strings.Contains(norm, "access_key") ||
-		strings.Contains(norm, "api_key") || strings.Contains(norm, "apikey") ||
-		strings.Contains(norm, "private_key") || strings.Contains(norm, "credential") ||
-		strings.Contains(norm, "authorization")
+	// 会把这些键原样回显到列表接口）。同时去掉分隔符后匹配驼峰写法（privateKey / accessKey）。
+	compact := strings.NewReplacer("_", "", "-", "", " ", "", ".", "").Replace(norm)
+	return hasSensitiveSubstring(norm) || hasSensitiveSubstring(compact)
+}
+
+// hasSensitiveSubstring 判定归一化键名（含分隔符或紧凑形式）是否含凭据语义子串。
+func hasSensitiveSubstring(k string) bool {
+	return strings.Contains(k, "secret") || strings.Contains(k, "password") ||
+		strings.Contains(k, "passwd") ||
+		strings.Contains(k, "bduss") || strings.Contains(k, "stoken") ||
+		strings.Contains(k, "token") || strings.Contains(k, "access_key") ||
+		strings.Contains(k, "accesskey") || strings.Contains(k, "api_key") ||
+		strings.Contains(k, "apikey") || strings.Contains(k, "private_key") ||
+		strings.Contains(k, "privatekey") || strings.Contains(k, "credential") ||
+		strings.Contains(k, "authorization")
 }
 
 // deleteUserVolumeHandler 处理 DELETE /api/volumes/user?name=<n>。
