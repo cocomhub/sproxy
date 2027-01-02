@@ -42,6 +42,9 @@ type deleteObjectsRequest struct {
 
 // s3DeleteObjects 处理 `POST /s3/<bucket>?delete`。
 func (s *Service) s3DeleteObjects(w http.ResponseWriter, r *http.Request) {
+	if !s3RequireAuthHeader(w, r) {
+		return
+	}
 	body, ok := s.readBatchDeleteBody(w, r)
 	if !ok {
 		return

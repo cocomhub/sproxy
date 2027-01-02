@@ -135,6 +135,9 @@ func (s *Service) readPartBody(w http.ResponseWriter, r *http.Request) ([]byte, 
 
 // s3UploadPart 上传一个 part（PUT ?partNumber&uploadId）。
 func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key string) {
+	if !s3RequireAuthHeader(w, r) {
+		return
+	}
 	body, ok := s.readPartBody(w, r)
 	if !ok {
 		return
@@ -520,6 +523,9 @@ func (s *Service) finalizeCompletedParts(plan *s3CompletePlan) bool {
 }
 
 func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, key string) {
+	if !s3RequireAuthHeader(w, r) {
+		return
+	}
 	// 1. body 有界（审查批次10 P1 姊妹面，OOM DoS）。
 	body, ok := s3CompleteReadBody(w, r)
 	if !ok {
@@ -785,6 +791,22 @@ func (s *Service) s3AbortMultipart(w http.ResponseWriter, r *http.Request, key s
 	}
 	_ = root.Remove(storage.ChunkPrefix + MultipartPartPrefix + uploadID + ".meta")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// s3RequireAuthHeader 在读取请求体之前做廉价认证头预检：缺失 ⇒ 401、格式不对 ⇒ 403
+// （与 s3AuthOwner 的错误面一致）。先于 body 读取拒绝，避免未认证客户端用大 body/慢流
+// 在鉴权前消耗内存与连接；真正验签仍由 s3AuthOwner 在读完 body 后完成。
+func s3RequireAuthHeader(w http.ResponseWriter, r *http.Request) bool {
+	auth := r.Header.Get("Authorization")
+	if auth == "" {
+		http.Error(w, msgS3Unauth, http.StatusUnauthorized)
+		return false
+	}
+	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
+		http.Error(w, msgS3AuthFailed, http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 // s3AuthOwner 验签 + 返回 owner（失败写响应并返回空串）。
