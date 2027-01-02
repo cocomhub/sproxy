@@ -185,7 +185,8 @@ func (s *Service) ArchiveTask(w http.ResponseWriter, r *http.Request, owner stri
 			return
 		}
 		s.deps.Logger.Error("failed to create archive", "task_id", taskID, "error", err)
-		_ = root.Remove(rel)
+		// 失败只清理本请求的工作文件（writeArchiveGz 内部已按唯一 part 名清理）；
+		// 绝不删除最终名——它可能已被并发请求原子提交（O_EXCL 冲突走 errArchiveExists 分支）。
 		s.deps.Quota.ReleaseArchive(res, pre)
 		s.writeJSON(w, CloudArchiveResult{
 			Success: false, Message: fmt.Sprintf("failed to create archive: %v", err),
@@ -275,7 +276,6 @@ func (s *Service) ArchiveBatch(w http.ResponseWriter, r *http.Request, owner str
 			return
 		}
 		s.deps.Logger.Error("failed to create batch archive", "error", err)
-		_ = root.Remove(rel)
 		s.deps.Quota.ReleaseArchive(res, pre)
 		s.writeJSON(w, CloudArchiveResult{
 			Success: false, Message: fmt.Sprintf("failed to create archive: %v", err),

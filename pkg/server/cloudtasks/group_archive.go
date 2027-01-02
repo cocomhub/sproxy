@@ -243,7 +243,6 @@ func (s *Service) archiveGroupCreateTar(w http.ResponseWriter, sources []Archive
 			return "", false
 		}
 		s.deps.Logger.Error("failed to create group archive", "group_id", groupID, "error", err)
-		_ = root.Remove(rel)
 		s.deps.Quota.ReleaseArchive(res, pre)
 		s.writeJSON(w, CloudArchiveResult{
 			Success: false, Message: fmt.Sprintf("failed to create archive: %v", err),
