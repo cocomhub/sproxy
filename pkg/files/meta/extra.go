@@ -19,6 +19,7 @@ package meta
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -171,8 +172,18 @@ func isCustomKeyChar(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_'
 }
 
+// tagPattern 与打标接口（pkg/files/tags.go）同一规则：1-32 字符，仅字母/数字/下划线/
+// 中划线/Unicode 字母。放在本包作为单一规则副本（meta 不可反向依赖 pkg/files）。
+var tagPattern = regexp.MustCompile(`^[A-Za-z0-9_\pL-]{1,32}$`)
+
+// maxTagsPerFile 与打标接口一致：每文件最多 20 个标签。
+const maxTagsPerFile = 20
+
 // validateField 校验单字段类型/长度/枚举。
 func validateField(k string, v any, fs FieldSpec) error {
+	if k == TagsExtraKey {
+		return validateTagsField(k, v)
+	}
 	switch fs.Type {
 	case "string":
 		return validateStringField(k, v, fs)
@@ -188,6 +199,36 @@ func validateField(k string, v any, fs FieldSpec) error {
 		}
 	default:
 		return fmt.Errorf("meta: extra 未支持类型 %q", fs.Type)
+	}
+	return nil
+}
+
+// validateTagsField 校验 extra.tags（白名单字段中的特殊规则）：数组元素必须为
+// 字符串、最多 20 个、逐个匹配标签正则（按字符而非字节计长，允许 32 个中文标签）。
+func validateTagsField(k string, v any) error {
+	var items []any
+	switch t := v.(type) {
+	case []string:
+		items = make([]any, len(t))
+		for i, s := range t {
+			items[i] = s
+		}
+	case []any:
+		items = t
+	default:
+		return fmt.Errorf("meta: extra 字段 %q 应为 []string", k)
+	}
+	if len(items) > maxTagsPerFile {
+		return fmt.Errorf("meta: extra 字段 %q 标签数量超限 %d（上限 %d）", k, len(items), maxTagsPerFile)
+	}
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return fmt.Errorf("meta: extra 字段 %q 数组元素应为 string", k)
+		}
+		if !tagPattern.MatchString(s) {
+			return fmt.Errorf("meta: extra 字段 %q 标签 %q 非法（仅字母/数字/下划线/中划线/Unicode 字母，长度 1-32）", k, s)
+		}
 	}
 	return nil
 }
