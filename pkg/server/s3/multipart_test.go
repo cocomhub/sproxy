@@ -997,6 +997,7 @@ func TestMultipartUploadPart_TenantAndBodyFailures(t *testing.T) {
 		t.Parallel()
 		f := newTestFixture(t)
 		req := httptest.NewRequest(http.MethodPut, "/s3/EXAMPLE-mp.bin?partNumber=1&uploadId=abc", nil)
+		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=x") // 通过认证头预检，专门验证读体失败分支
 		req.Body = io.NopCloser(brokenReader{})
 		rec := httptest.NewRecorder()
 		f.svc.s3UploadPart(rec, req, "EXAMPLE-mp.bin")
@@ -1040,6 +1041,7 @@ func TestMultipartComplete_FailurePaths(t *testing.T) {
 		t.Parallel()
 		f := newTestFixture(t)
 		req := httptest.NewRequest(http.MethodPost, "/s3/EXAMPLE-mp.bin?uploadId=abc", nil)
+		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=x") // 通过认证头预检，专门验证读体失败分支
 		req.Body = io.NopCloser(brokenReader{})
 		rec := httptest.NewRecorder()
 		f.svc.s3CompleteMultipart(rec, req, "EXAMPLE-mp.bin")

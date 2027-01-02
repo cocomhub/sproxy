@@ -317,6 +317,9 @@ func (s *Service) s3ServeObject(w http.ResponseWriter, r *http.Request, key stri
 
 // s3ServeObjectPrepare 验签/卷/路径 解析（失败已回包）。
 func (s *Service) s3ServeObjectPrepare(w http.ResponseWriter, r *http.Request, key string) (*storage.Tenant, string, string, []byte, bool) {
+	if !s3RequireAuthHeader(w, r) {
+		return nil, "", "", nil, false
+	}
 	body, ok := s.s3ReadBody(w, r)
 	if !ok {
 		return nil, "", "", nil, false
