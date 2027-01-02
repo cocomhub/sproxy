@@ -185,7 +185,7 @@ func (h *Handlers) copyFileBetweenVolumes(ctx context.Context, owner, remotePath
 	if toTnt == nil || toTnt.Root() == nil {
 		return errResp(http.StatusBadRequest, errMsgInvalidPath)
 	}
-	toPool := h.volSet.Pool(toVol)
+	toPool := h.volSet.PoolFor(owner, toVol)
 
 	cvc := &copyVolumeCtx{
 		ctx: ctx, owner: owner, remotePath: remotePath, rel: rel,
