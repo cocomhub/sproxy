@@ -843,7 +843,11 @@ func (s *Service) writeImportBlob(ctx context.Context, blob importBlob, input fi
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	_, err = s.fileService().WriteFile(ctx, input, f)
+	fsvc := s.files()
+	if fsvc == nil {
+		return errNotWired
+	}
+	_, err = fsvc.WriteFile(ctx, input, f)
 	return err
 }
 
