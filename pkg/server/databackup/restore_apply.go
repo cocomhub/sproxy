@@ -92,6 +92,9 @@ func applyRestorePlanWithHooks(ctx context.Context, archivePath string, plan *Re
 	if err != nil {
 		return nil, err
 	}
+	if sha := strings.TrimSpace(opts.ArchiveSHA256); sha != "" {
+		journal.ArchiveSHA256 = sha
+	}
 	if werr := writeRestoreJournalWithHooks(plan.JournalPath, journal, hooks); werr != nil {
 		_ = rollbackRestoreJournal(journal)
 		return nil, werr
