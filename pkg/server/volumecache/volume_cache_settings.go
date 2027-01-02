@@ -562,10 +562,14 @@ func (s *Service) EnsureCacheSettingsStore() {
 		return
 	}
 	st := s.settingsState()
-	if st == nil && s.d.SettingsStateDir != nil {
+	if st == nil {
 		// 默认单机部署（无 StateStore，也未跑过 AttachVolumeSettingsStores）：与后端分区
 		// 同一本地兜底目录 ⇒ 缓存开关在默认部署下同样可持久化。
-		st = state.NewLocalStateStore(s.settingsStateDir(), nil)
+		// 经 nil 安全访问器取目录（不得直读 s.d）；目录为空时不得用空根构造 LocalStateStore
+		// （会退化成相对当前工作目录写 state，绑定后分区显示只读=false 却写错位置）。
+		if dir := s.settingsStateDir(); dir != "" {
+			st = state.NewLocalStateStore(dir, nil)
+		}
 	}
 	store := registry.NewStateSettingsStore(st)
 	if store == nil {
