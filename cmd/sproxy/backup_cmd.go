@@ -50,6 +50,8 @@ type backupVerifyOptions struct {
 	AllowNoSHA256  bool
 	EncryptKeyFile string
 	JSON           bool
+	Progress       bool
+	ProgressOut    io.Writer
 }
 
 func newCmdBackup() *cobra.Command {
@@ -118,6 +120,9 @@ func newCmdBackupVerify() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.Progress && opts.ProgressOut == nil {
+				opts.ProgressOut = cmd.ErrOrStderr()
+			}
 			return runBackupVerify(opts, cmd.OutOrStdout())
 		},
 	}
@@ -125,6 +130,7 @@ func newCmdBackupVerify() *cobra.Command {
 	cmd.Flags().StringVar(&opts.SHA256, "sha256", "", "显式期望的归档 sha256（优先于 sidecar）")
 	cmd.Flags().BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/期望摘要时仍允许仅校验归档内容")
 	cmd.Flags().StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
+	cmd.Flags().BoolVar(&opts.Progress, "progress", false, "向 stderr 输出进度（节流约 1s；不污染 --json stdout）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出报告")
 	return cmd
 }
@@ -483,7 +489,11 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) (retErr error) {
 	if err != nil {
 		return err
 	}
-	_, rep, err := databackup.VerifyArchiveFile(archive, key, expectedSHA)
+	var progressFn func(databackup.Progress)
+	if opts.Progress {
+		progressFn = newProgressReporter(opts.ProgressOut).report
+	}
+	_, rep, err := databackup.VerifyArchiveFileWithOptions(archive, key, expectedSHA, databackup.VerifyOptions{Progress: progressFn})
 	if err != nil {
 		return err
 	}

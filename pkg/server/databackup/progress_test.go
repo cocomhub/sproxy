@@ -111,6 +111,23 @@ func TestProgressLargeFileByteCallbacks(t *testing.T) {
 	if werr := os.WriteFile(archive, buf.Bytes(), 0o600); werr != nil {
 		t.Fatal(werr)
 	}
+	var verifyEvents []Progress
+	if _, _, err := VerifyArchiveFileWithOptions(archive, nil, "", VerifyOptions{
+		Progress: func(p Progress) {
+			verifyEvents = append(verifyEvents, p)
+		},
+	}); err != nil {
+		t.Fatalf("VerifyArchiveFileWithOptions: %v", err)
+	}
+	if !hasPartialProgress(verifyEvents, want.TotalBytes) {
+		t.Fatalf("verify 未产生大文件中间进度事件: %+v", verifyEvents)
+	}
+	if !monotonicProgress(verifyEvents) {
+		t.Fatalf("verify progress 非单调: %+v", verifyEvents)
+	}
+	if lastV := verifyEvents[len(verifyEvents)-1]; lastV.TotalBytes != want.TotalBytes || lastV.Entries != want.Entries {
+		t.Fatalf("verify 最终 progress=%+v want %+v", lastV, want)
+	}
 	var restoreEvents []Progress
 	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
 		TargetMap:   map[string]string{"storage": filepath.Join(base, "restored", "data")},
