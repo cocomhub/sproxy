@@ -205,6 +205,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(NewCmdStats(factory, ios))
 	root.AddCommand(NewCmdDu(factory, ios, cliState))
 	root.AddCommand(NewCmdDF(factory, ios))
+	root.AddCommand(newCmdDedup(factory, ios))
 	root.AddCommand(NewCmdDiag(ios))
 	root.AddCommand(NewCmdUpload(factory, ios, cliState))
 	root.AddCommand(NewCmdUploadDirect(factory, ios, cliState))
