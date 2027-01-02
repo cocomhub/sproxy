@@ -189,7 +189,7 @@ func (s *Service) archiveGroupCollectFiles(w http.ResponseWriter, groupID, owner
 			skippedTasks = append(skippedTasks, taskID)
 			continue
 		} else {
-			totalSourceSize += info.Size()
+			totalSourceSize += archiveSourceSize(srcTnt.Root(), srcRel, info)
 		}
 		relPath := filepath.ToSlash(filepath.Join(task.ID, task.Filename))
 		sources = append(sources, ArchiveSource{Root: srcTnt.Root(), Rel: srcRel, TarRel: relPath})
