@@ -47,6 +47,9 @@ sproxy-mcp --server https://127.0.0.1:18083 \
 **Bearer 认证**：SSE 端点复用 `--access-key-secret` 作为 Bearer token（常量时间比较，
 未提供/错误统一 401 空 body；SK 为空 = 公开，仅限本地/内网部署形态）。
 
+**请求与上下文语义**：`POST /messages` 请求体上限 1 MiB（超限 413）；异步工具调用使用绑定事件流
+生命周期的会话 context（不再使用 POST 请求 context，避免 202 返回后被取消导致工具调用失败）。
+
 ```bash
 ./build/bin/sproxy-mcp --server https://127.0.0.1:18083 \
   --access-key <AK> --access-key-secret <SK> --access-key-id <skey-id> \

@@ -36,6 +36,9 @@ type SSEOptions struct {
 	BearerToken string
 }
 
+// sseDispatch 是在途异步工具调用的取消句柄（指针作 map key 以支持注销）。
+type sseDispatch struct{ cancel context.CancelFunc }
+
 // sseSession 是一次 GET /sse 连接对应的 MCP 会话：会话状态机（复用
 // Server.handleMessage）与事件流出口。
 type sseSession struct {
@@ -49,6 +52,10 @@ type sseSession struct {
 	// closed 标记事件流连接已断开：后续 POST /messages 一律 404
 	// （响应无处可投，拒绝幽灵会话）。
 	closed bool
+	// dispatchCancels 记录在途异步工具调用的 cancel（受 mu 保护）：POST 的请求
+	// context 会在 202 返回后取消，故 dispatch 使用会话级独立 context，由 close()
+	// 统一取消（绑定事件流生命周期）。
+	dispatchCancels map[*sseDispatch]struct{}
 	// stateMu 串行化同会话的多条消息处理（会话状态机非并发安全）。
 	stateMu sync.Mutex
 }
@@ -111,9 +118,10 @@ func handleSSEStream(w http.ResponseWriter, r *http.Request, tools *ToolRegistry
 
 	// 会话注册（并发安全的全局表）：POST /messages 按 sessionId 定位。
 	sess := &sseSession{
-		id:    newSessionID(),
-		srv:   NewServer(nil, nil, tools),
-		outCh: make(chan string, 16),
+		id:              newSessionID(),
+		srv:             NewServer(nil, nil, tools),
+		outCh:           make(chan string, 16),
+		dispatchCancels: map[*sseDispatch]struct{}{},
 	}
 	registerSSESession(sess)
 	defer unregisterSSESession(sess.id)
@@ -131,10 +139,8 @@ func handleSSEStream(w http.ResponseWriter, r *http.Request, tools *ToolRegistry
 			}
 			writeSSEFrame(w, fl, "message", msg)
 		case <-ctx.Done():
-			// 客户端断开：标记会话终止，后续 POST 404。
-			sess.mu.Lock()
-			sess.closed = true
-			sess.mu.Unlock()
+			// 客户端断开：标记会话终止并取消在途工具调用，后续 POST 404。
+			sess.close()
 			return
 		}
 	}
@@ -162,15 +168,37 @@ func handleSSEMessage(w http.ResponseWriter, r *http.Request, tools *ToolRegistr
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxSSEMessageBytes))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxSSEMessageBytes+1))
 	if err != nil {
 		http.Error(w, "read body failed", http.StatusBadRequest)
 		return
 	}
+	if len(body) > maxSSEMessageBytes {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	// 202 Accepted：请求已接收，响应异步经事件流下发（MCP SSE 传输规范）。
+	ctx, cancel := context.WithCancel(context.Background())
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		cancel()
+		http.Error(w, "session closed", http.StatusNotFound)
+		return
+	}
+	handle := &sseDispatch{cancel: cancel}
+	sess.dispatchCancels[handle] = struct{}{}
+	sess.mu.Unlock()
 	w.WriteHeader(http.StatusAccepted)
-
-	go sess.dispatch(r.Context(), body)
+	go func() {
+		defer func() {
+			sess.mu.Lock()
+			delete(sess.dispatchCancels, handle)
+			sess.mu.Unlock()
+			cancel()
+		}()
+		sess.dispatch(ctx, body)
+	}()
 }
 
 // maxSSEMessageBytes 是 POST /messages 请求体上限（单条 JSON-RPC 帧；防超大 body）。
@@ -270,6 +298,10 @@ func (s *sseSession) close() {
 		return
 	}
 	s.closed = true
+	for h := range s.dispatchCancels {
+		h.cancel()
+	}
+	clear(s.dispatchCancels)
 	select {
 	case s.outCh <- "":
 	default:
