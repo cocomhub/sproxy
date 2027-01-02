@@ -2972,7 +2972,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 ### GET /api/volumes/user
 
 列出当前 owner 的用户自有卷（按认证过滤，只返回自己的；`extra` 递归脱敏凭据键，含嵌套对象/数组，
-键名大小写/分隔符/驼峰写法（如 `privateKey`、`accessKey`）同样剔除）。
+键名大小写/分隔符/驼峰写法（如 `privateKey`、`accessKey`）同样剔除；内部持久化字段 `extra_enc`
+（凭据密文信封）不回显）。
 
 每条带**运行时装配状态**：`state` ∈ {`active`, `scanning`, `disabled`}（状态按 `(owner, 卷名)` 隔离；删除/重建成功会清除旧状态残留）；`disabled` 表示记录存在但本次启动装配
 失败，`reason` 给出原因（如源路径与其它封装卷冲突）；`scanning` 表示重启后的后台扫描恢复进行中

@@ -554,8 +554,10 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 		}
 		// 敏感信息防护（D-CRITICAL 修复）：store.Get 已把 ExtraEnc 解密回填 Extra——
 		// 直接序列化会把凭据（bduss/stoken/access_key/secret_key 等）明文回传给浏览器。
-		// 列表响应只暴露非敏感配置（root/capacity/binary_path），凭据键剔除。
+		// 列表响应只暴露非敏感配置（root/capacity/binary_path），凭据键剔除；
+		// 内部持久化字段 extra_enc（凭据密文信封）不下发客户端（不可解密且属内部布局）。
 		vols[i].Extra = redactVolumeExtra(vols[i].Extra)
+		vols[i].ExtraEnc = ""
 	}
 	views := make([]View, 0, len(vols))
 	for _, v := range vols {
