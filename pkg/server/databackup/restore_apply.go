@@ -206,7 +206,8 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 	report := &RestoreReport{
 		JournalPath: plan.JournalPath, ArchivePath: archivePath, Profile: plan.Profile,
 		Roots: plan.Roots, ConfigOut: plan.ConfigOut, PathsOut: plan.PathsOut,
-		Stats: SummarizeManifest(plan.Manifest), Warnings: plan.Warnings,
+		ArchiveSHA256: strings.TrimSpace(opts.ArchiveSHA256),
+		Stats:         SummarizeManifest(plan.Manifest), Warnings: plan.Warnings,
 	}
 	configRaw, err := extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, opts.EncryptKey, opts.ArchiveSHA256, hooks, opts.Progress)
 	if err != nil {

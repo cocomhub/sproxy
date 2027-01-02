@@ -92,6 +92,7 @@ type RestoreReport struct {
 	VolumeRecordsRewritten int               `json:"volume_records_rewritten"`
 	PreRestoreBackups      []string          `json:"pre_restore_backups,omitempty"`
 	PrunedPreRestore       []string          `json:"pruned_pre_restore_backups,omitempty"`
+	ArchiveSHA256          string            `json:"archive_sha256,omitempty"`
 	PathsOut               string            `json:"paths_out,omitempty"`
 	PathVariables          map[string]string `json:"path_variables,omitempty"`
 	Stats                  ManifestStats     `json:"stats"`
