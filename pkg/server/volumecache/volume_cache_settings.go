@@ -527,7 +527,9 @@ func (s *Service) purgeOnDisableIfConfigured(ctx context.Context, name string, e
 			"volume", name, "pool", ex.Pool)
 		return "error:" + cachePurgeErrorClass(cache.ErrPoolClosed)
 	}
-	removed, err := pool.InvalidateCleanPrefix(name, "")
+	// 池内条目的 Volume 字段是**物理卷段**（配置卷=卷名；用户卷=owner+name 哈希段，
+	// 见 cacheSegment）；直接传内部实例键（owner NUL name）永远匹配不到用户卷条目。
+	removed, err := pool.InvalidateCleanPrefix(s.cacheSegment(name), "")
 	if err != nil {
 		// 原始错误只进服务端日志；审计只留固定类别（错误文本可能含物理路径）。
 		s.log.WarnContext(ctx, "关闭缓存时清理本地条目失败（设置已生效，条目可能残留到下次重建/核对）",
