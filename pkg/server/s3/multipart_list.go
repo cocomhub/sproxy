@@ -104,11 +104,25 @@ func (s *Service) listSessionParts(root *storage.Root, uploadID string) ([]partI
 	return out, nil
 }
 
+// parseS3NonNegIntParam 解析显式分页整数参数：非整数/负数返回错误（调用方映射 400）。
+func parseS3NonNegIntParam(raw, name string) (int, error) {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("s3: 非法 %s: %q", name, raw)
+	}
+	return n, nil
+}
+
 // writeListPartsResult 渲染 `<ListPartsResult>`（含 part-number-marker / max-parts 分页）。
 func (s *Service) writeListPartsResult(w http.ResponseWriter, r *http.Request, key, uploadID string, parts []partInfo) {
 	maxParts := s3ListPartsDefaultMax
 	if raw := r.URL.Query().Get("max-parts"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		n, err := parseS3NonNegIntParam(raw, "max-parts")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if n > 0 {
 			maxParts = n
 		}
 	}
@@ -117,7 +131,12 @@ func (s *Service) writeListPartsResult(w http.ResponseWriter, r *http.Request, k
 	}
 	marker := 0
 	if raw := r.URL.Query().Get("part-number-marker"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		n, err := parseS3NonNegIntParam(raw, "part-number-marker")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if n > 0 {
 			marker = n
 		}
 	}
@@ -227,7 +246,12 @@ func listUploadsStart(uploads []uploadInfo, keyMarker, uploadIDMarker string) in
 func (s *Service) writeListUploadsResult(w http.ResponseWriter, r *http.Request, uploads []uploadInfo) {
 	maxUploads := s3ListUploadsDefaultMax
 	if raw := r.URL.Query().Get("max-uploads"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		n, err := parseS3NonNegIntParam(raw, "max-uploads")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if n > 0 {
 			maxUploads = n
 		}
 	}
