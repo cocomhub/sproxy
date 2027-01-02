@@ -147,6 +147,9 @@ func readRestoreJournal(path string) (*RestoreJournal, error) {
 			return nil, err
 		}
 	}
+	if err := validateJournalPathUniqueness(&j); err != nil {
+		return nil, err
+	}
 	if err := validateJournalCreatedDirs(&j); err != nil {
 		return nil, err
 	}
@@ -315,6 +318,47 @@ func validateJournalConfigPaths(f *JournalFile) error {
 		filepath.Dir(f.PreRestore) != filepath.Dir(f.Target) ||
 		!strings.HasPrefix(filepath.Base(f.PreRestore), filepath.Base(f.Target)+".pre-restore-")) {
 		return fmt.Errorf("databackup: restore journal config pre_restore 路径结构非法: %+v", f)
+	}
+	return nil
+}
+
+type journalPathClaim struct {
+	path  string
+	label string
+}
+
+func journalPathClaims(j *RestoreJournal) []journalPathClaim {
+	claims := make([]journalPathClaim, 0, len(j.Targets)*3+3)
+	for i := range j.Targets {
+		t := &j.Targets[i]
+		prefix := fmt.Sprintf("target[%d](root_id=%s).", i, t.RootID)
+		claims = append(claims,
+			journalPathClaim{path: t.Target, label: prefix + "target"},
+			journalPathClaim{path: t.Staging, label: prefix + "staging"},
+			journalPathClaim{path: t.PreRestore, label: prefix + "pre_restore"},
+		)
+	}
+	if j.Config != nil {
+		claims = append(claims,
+			journalPathClaim{path: j.Config.Target, label: "config.target"},
+			journalPathClaim{path: j.Config.Staging, label: "config.staging"},
+			journalPathClaim{path: j.Config.PreRestore, label: "config.pre_restore"},
+		)
+	}
+	return claims
+}
+
+func validateJournalPathUniqueness(j *RestoreJournal) error {
+	claims := journalPathClaims(j)
+	seen := make(map[string]string, len(claims))
+	for _, c := range claims {
+		if c.path == "" {
+			continue
+		}
+		if prev, dup := seen[c.path]; dup {
+			return fmt.Errorf("databackup: restore journal 路径冲突（%s 与 %s 指向同一路径 %q）", prev, c.label, c.path)
+		}
+		seen[c.path] = c.label
 	}
 	return nil
 }
