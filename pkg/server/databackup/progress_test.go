@@ -76,3 +76,75 @@ func TestCreateAndRestoreProgressCallbacks(t *testing.T) {
 		t.Fatalf("report stats=%+v want %+v", report.Stats, wantStats)
 	}
 }
+
+func TestProgressLargeFileByteCallbacks(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	storage := filepath.Join(base, "old", "data")
+	mustMkdir(t, filepath.Join(storage, "alice", "user"))
+	payload := bytes.Repeat([]byte("x"), 17<<20)
+	mustWrite(t, filepath.Join(storage, "alice", "user", "big.bin"), payload)
+	cfg := &config.Config{StorageRoot: storage, ConfigVersion: 1}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var createEvents []Progress
+	var buf bytes.Buffer
+	manifest, err := Create(context.Background(), plan, CreateOptions{
+		ConfigVersion: 1,
+		Progress: func(p Progress) {
+			createEvents = append(createEvents, p)
+		},
+	}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SummarizeManifest(manifest)
+	if !hasPartialProgress(createEvents, want.TotalBytes) {
+		t.Fatalf("create 未产生大文件中间进度事件: %+v", createEvents)
+	}
+	if !monotonicProgress(createEvents) {
+		t.Fatalf("create progress 非单调: %+v", createEvents)
+	}
+	archive := filepath.Join(base, "large.tar.gz")
+	if werr := os.WriteFile(archive, buf.Bytes(), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	var restoreEvents []Progress
+	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+		TargetMap:   map[string]string{"storage": filepath.Join(base, "restored", "data")},
+		JournalPath: filepath.Join(base, "journal.json"),
+		Progress: func(p Progress) {
+			restoreEvents = append(restoreEvents, p)
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasPartialProgress(restoreEvents, want.TotalBytes) {
+		t.Fatalf("restore 未产生大文件中间进度事件: %+v", restoreEvents)
+	}
+	if !monotonicProgress(restoreEvents) {
+		t.Fatalf("restore progress 非单调: %+v", restoreEvents)
+	}
+}
+
+func hasPartialProgress(events []Progress, total int64) bool {
+	for _, p := range events {
+		if p.TotalBytes > 0 && p.TotalBytes < total && p.Path != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func monotonicProgress(events []Progress) bool {
+	var prev int64
+	for _, p := range events {
+		if p.TotalBytes < prev {
+			return false
+		}
+		prev = p.TotalBytes
+	}
+	return true
+}

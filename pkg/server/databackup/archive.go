@@ -426,7 +426,18 @@ func (aw *archiveWriter) addRegular(root RootSpec, fullPath, rel string, info os
 	}
 	defer f.Close()
 	h := sha256.New()
-	n, cerr := io.Copy(io.MultiWriter(aw.tw, h), f)
+	dst := io.Writer(io.MultiWriter(aw.tw, h))
+	if aw.progressFn != nil && info.Size() >= progressByteStep {
+		base := aw.progress.TotalBytes
+		inner := dst
+		dst = newByteProgressWriter(inner, info.Size(), func(done int64) {
+			p := aw.progress
+			p.TotalBytes = base + done
+			p.Root, p.Path = root.ID, rel
+			aw.progressFn(p)
+		})
+	}
+	n, cerr := io.Copy(dst, f)
 	if cerr != nil {
 		return fmt.Errorf("databackup: 复制 %s: %w", fullPath, cerr)
 	}
