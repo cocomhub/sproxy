@@ -760,6 +760,13 @@ func TestBucketSemantics_RegisteredVolume(t *testing.T) {
 	if rec := f.do(http.MethodHead, "/s3/main", nil, true); rec.Code != http.StatusOK {
 		t.Fatalf("已装配卷 HEAD 应 200, got %d: %s", rec.Code, rec.Body.String())
 	}
+	// 桶级请求本身也需要 S3 鉴权：否则未认证客户端能用「已知桶名 HEAD 200 / 未知桶名 401」
+	// 枚举已装配卷名（含他人私有用户卷）。
+	for _, method := range []string{http.MethodHead, http.MethodPut, http.MethodDelete} {
+		if rec := f.do(method, "/s3/main", nil, false); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("未认证 %s 命名桶应 401, got %d: %s", method, rec.Code, rec.Body.String())
+		}
+	}
 	body := f.do(http.MethodGet, "/s3/main", nil, true).Body.String()
 	if strings.Contains(body, "ListAllMyBucketsResult") {
 		t.Fatalf("GET 桶不得回 ListBuckets: %q", body)
