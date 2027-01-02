@@ -1209,6 +1209,25 @@ sclient quota --json   # {"quota": <集中树水位>, "federated": <跨卷视图
 - `--json` 的 `quota` 键是**旧集中树**水位（`/api/stats`，向后兼容保留），`federated` 键是
   **跨卷权威视图**；服务端无 `/api/quota`（旧版本）时向 stderr 告警并回落集中树视图。
 
+### dedup
+
+查找重复文件（只读；服务端端点 `GET /api/dedup/report`）：
+
+```bash
+sclient dedup                                  # 默认 ledger：台账快照（瞬时）
+sclient dedup --mode scan                      # 全量扫描（权威，计算可回收字节）
+sclient dedup --mode scan --volume ext --subdir docs --max-files 1000
+sclient dedup --mode scan --owner alice --json # 跨租户（仅 admin）+ JSON 报告
+```
+
+- `--mode`：`ledger`（默认，需服务端 `dedup.enabled=true` 台账非空，`duplicate_bytes` 恒 0）或 `scan`（逐文件 SHA-256，权威）；
+- `--volume`：指定外部卷/命名卷（缺省=默认卷根；scan 优先复用远端已有 sha256，避免全量下载）；
+- `--subdir`：scan 模式下 user 桶内相对子目录；
+- `--max-files`：scan 文件数上限（0=服务端默认；负数由服务端拒绝）；
+- `--owner`：仅 admin 可指定跨租户扫描；
+- `--json`：输出服务端完整报告（`groups`/`scanned_files`/`total_bytes`/`duplicate_bytes`/`truncated`/`errors`/`mode`/`owner`）；
+- 扫描被截断或存在单文件错误时文本输出显式提示，不静默省略。
+
 ### batch
 
 ```bash
