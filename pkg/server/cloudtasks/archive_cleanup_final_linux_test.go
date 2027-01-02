@@ -39,18 +39,18 @@ func TestArchiveBatch_FailureDoesNotDeleteConcurrentFinal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tnt.Root().Close() })
 	rt := tnt.Root()
-	if err := rt.MkdirAll("cloud/t1", 0o755); err != nil {
-		t.Fatalf("mkdir t1: %v", err)
+	if merr := rt.MkdirAll("cloud/t1", 0o755); merr != nil {
+		t.Fatalf("mkdir t1: %v", merr)
 	}
-	if err := rt.MkdirAll("cloud/t2", 0o755); err != nil {
-		t.Fatalf("mkdir t2: %v", err)
+	if merr := rt.MkdirAll("cloud/t2", 0o755); merr != nil {
+		t.Fatalf("mkdir t2: %v", merr)
 	}
 	fifoAbs, ok := rt.Abs("cloud/t1/block.fifo")
 	if !ok {
 		t.Fatal("Abs fifo failed")
 	}
-	if err := syscall.Mkfifo(filepath.FromSlash(fifoAbs), 0o600); err != nil {
-		t.Fatalf("Mkfifo: %v", err)
+	if ferr := syscall.Mkfifo(filepath.FromSlash(fifoAbs), 0o600); ferr != nil {
+		t.Fatalf("Mkfifo: %v", ferr)
 	}
 	// 第二个源文件超过单文件归档限制（100MiB）⇒ 打包第一项之后必然失败。
 	big, err := rt.OpenFile("cloud/t2/big.bin", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
