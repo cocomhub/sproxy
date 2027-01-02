@@ -108,14 +108,7 @@ func (s *Service) VerifyOneOwner(owner string, rep *Report, volName string) {
 	// 去重后逐条核对（实际所在卷由 locateOwnerFile 定位）。
 	seen := make(map[string]struct{})
 	visit := func(key, expected string) bool {
-		_, rel, ok := checksum.SplitVolumeKey(key)
-		if !ok {
-			rel = key
-		}
-		if _, dup := seen[rel]; !dup {
-			seen[rel] = struct{}{}
-			s.verifyOneEntry(owner, rel, expected, rep, volName)
-		}
+		s.visitLedgerEntry(owner, key, expected, volName, seen, rep)
 		return true
 	}
 	// 分批遍历（锁外回调）避免全量快照拷贝；store 未实现 Iterator 时回落 GetAll（零回归）。
@@ -130,6 +123,24 @@ func (s *Service) VerifyOneOwner(owner string, rep *Report, volName string) {
 		// 台账为空（未上传过 / 损坏被 store 降级为空）→ 该租户无可核对项，跳过。
 		rep.Skipped++
 	}
+}
+
+// visitLedgerEntry 处理单条台账键：按显式卷预过滤 + 按 rel 去重后进入 verifyOneEntry。
+func (s *Service) visitLedgerEntry(owner, key, expected, volName string, seen map[string]struct{}, rep *Report) {
+	keyVol, rel, ok := checksum.SplitVolumeKey(key)
+	if !ok {
+		rel = key
+	}
+	// 台账键带卷维度时先按显式卷过滤：Locate 未命中（文件缺失）无法从实际位置判卷，
+	// 若不先按台账卷名过滤会把其它卷的缺失条目误计入目标卷（total/missing 虚高）。
+	if volName != "" && keyVol != "" && keyVol != volName {
+		return
+	}
+	if _, dup := seen[rel]; dup {
+		return
+	}
+	seen[rel] = struct{}{}
+	s.verifyOneEntry(owner, rel, expected, rep, volName)
 }
 
 // verifyOneEntry 核对单个台账条目与实际磁盘校验和：缺失/无效/不符/一致分别归账。
