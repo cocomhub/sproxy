@@ -192,9 +192,8 @@ func validateRestorePathSafety(plan *RestorePlan) error {
 			return err
 		}
 	}
-	if plan.ConfigOut != "" && plan.JournalPath != "" &&
-		canonicalRootPath(plan.ConfigOut) == canonicalRootPath(plan.JournalPath) {
-		return errors.New("databackup: 配置文件输出不能与恢复 journal 使用同一路径")
+	if err := validateRestoreAuxPathsDistinct(plan); err != nil {
+		return err
 	}
 	for _, item := range []struct{ label, path string }{
 		{"配置文件输出", plan.ConfigOut},
@@ -204,6 +203,27 @@ func validateRestorePathSafety(plan *RestorePlan) error {
 		if err := validateRestoreAuxPathWritable(item.label, item.path); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateRestoreAuxPathsDistinct(plan *RestorePlan) error {
+	seen := map[string]string{}
+	aux := []struct{ label, path string }{
+		{"归档", plan.ArchivePath},
+		{"配置文件输出", plan.ConfigOut},
+		{"恢复 journal", plan.JournalPath},
+		{"paths-out", plan.PathsOut},
+	}
+	for _, item := range aux {
+		if strings.TrimSpace(item.path) == "" {
+			continue
+		}
+		key := canonicalRootPath(item.path)
+		if prev, dup := seen[key]; dup {
+			return fmt.Errorf("databackup: %s 与 %s 不能使用同一路径: %q", prev, item.label, item.path)
+		}
+		seen[key] = item.label
 	}
 	return nil
 }
