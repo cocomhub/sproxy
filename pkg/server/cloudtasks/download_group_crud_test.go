@@ -359,7 +359,7 @@ func TestDeleteTask_SuccessAudits(t *testing.T) {
 }
 
 // TestResumeTask_StateMachine 恢复的状态机：成功 200 resumed、not found 404、其他 400；
-// force 参数落点；请求体解析失败回落 false。
+// force 参数落点（请求体严格解析见 TestResumeStrictBody）。
 func TestResumeTask_StateMachine(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -370,7 +370,6 @@ func TestResumeTask_StateMachine(t *testing.T) {
 		wantForce bool
 	}{
 		{name: "success with force", body: `{"force":true}`, want: http.StatusOK, wantForce: true},
-		{name: "parse failure falls back to false", body: `{`, want: http.StatusOK},
 		{name: "not found maps 404", body: `{}`, err: fmt.Errorf("%w", cloud.ErrTaskNotFound), want: http.StatusNotFound},
 		{name: "other error maps 400", body: `{}`, err: errors.New("not resumable"), want: http.StatusBadRequest},
 	}
@@ -520,7 +519,7 @@ func TestCancelGroup_StateMachine(t *testing.T) {
 }
 
 // TestResumeGroup_StateMachine 组恢复：成功 200 resumed / not found 404 / 其他 400；
-// force 透传；bodyValidator EOF 失败 400。
+// bodyValidator EOF 失败 400（请求体严格解析见 TestResumeStrictBody）。
 func TestResumeGroup_StateMachine(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -530,7 +529,6 @@ func TestResumeGroup_StateMachine(t *testing.T) {
 		want int
 	}{
 		{name: "success", body: `{"force":true}`, want: http.StatusOK},
-		{name: "parse failure falls back", body: `not-json`, want: http.StatusOK},
 		{name: "not found", body: `{}`, err: fmt.Errorf("%w", cloud.ErrGroupNotFound), want: http.StatusNotFound},
 		{name: "other", body: `{}`, err: errors.New("no failed tasks"), want: http.StatusBadRequest},
 	}

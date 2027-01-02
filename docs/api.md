@@ -1409,6 +1409,10 @@ JSON 解析——未知字段 / 尾部多余内容 ⇒ 400，且读完 body 触�
 
 恢复/重新启动任务（支持续传）。
 
+- 请求体可选（`≤ 1 KiB`）：`{"force": true}`。空体等价 `{}`；非空必须严格解析 JSON：
+  畸形 JSON / 未知字段 / 尾部多余内容 ⇒ `400`（不执行恢复，不静默按 `force=false` 触发）。
+- 响应：`{"status": "resumed"}`；错误：`404` 任务不存在，其余恢复失败 `400`。
+
 ### POST /api/cloud/tasks/{id}/archive
 
 将任务已下载文件打包为 tar.gz（`cloud_archive_max_bytes` 限制原始大小总和）。
@@ -1481,7 +1485,8 @@ EOF 触发 SproxySig 哈希校验）。
 
 - 认证：同 `/cancel`
 - 请求体（可选，≤1 KiB）：`{"force": true}`——`force` 透传给子任务恢复：`true` = 丢弃已有产物
-  （结果文件 + `.partial` + `.partial.etag`）重新下载；`false`/缺省 = 保留 `.partial` 由下载器续传
+  （结果文件 + `.partial` + `.partial.etag`）重新下载；`false`/缺省 = 保留 `.partial` 由下载器续传。
+  空体等价 `{}`；非空必须严格解析 JSON（畸形/未知字段/尾部多余内容/超限 ⇒ `400`，不调用恢复）
 - 响应：`{"status": "resumed"}`
 - 错误：`404` 组不存在；`400` 子任务恢复失败（多个错误合并返回）
 

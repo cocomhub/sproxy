@@ -29,7 +29,11 @@ type resumeCall func(ctx context.Context, force bool) error
 //     cloud.ErrGroupNotFound）；命中 ⇒ 404，其余错误 ⇒ 400。
 //   - call：真正执行恢复的域方法（已绑定 id/owner）。
 func (s *Service) handleResume(w http.ResponseWriter, r *http.Request, notFound error, call resumeCall) {
-	_, req := parseResumeRequest(w, r) // 解析失败使用默认 force=false
+	_, req, perr := parseResumeRequest(w, r)
+	if perr != nil {
+		s.writeError(w, http.StatusBadRequest, perr.Error())
+		return
+	}
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return

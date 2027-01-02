@@ -32,6 +32,11 @@ type stubGroups struct {
 	deleteErr    error
 	resumeErr    error
 
+	// 恢复入参取证
+	resumeID    string
+	resumeForce bool
+	resumeOwner string
+
 	// getGroupHook 按调用序决定 GetGroup 结果（覆盖「刷新后二次 GetGroup 丢失」）。
 	getGroupHook func(id string) (*cloud.CloudTaskGroup, bool)
 
@@ -80,7 +85,10 @@ func (s *stubGroups) DeleteGroup(id, owner string) error {
 	return s.deleteErr
 }
 
-func (s *stubGroups) ResumeGroup(_ string, _ bool, _ string) error { return s.resumeErr }
+func (s *stubGroups) ResumeGroup(id string, force bool, owner string) error {
+	s.resumeID, s.resumeForce, s.resumeOwner = id, force, owner
+	return s.resumeErr
+}
 
 func (s *stubGroups) SetGroupArchiveFile(groupID, archiveFile string) {
 	s.setArchiveID, s.setArchiveFile = groupID, archiveFile
