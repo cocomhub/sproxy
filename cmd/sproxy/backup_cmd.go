@@ -42,6 +42,7 @@ type backupCreateOptions struct {
 	JSON                  bool
 	Progress              bool
 	ProgressOut           io.Writer
+	Verify                bool
 }
 
 type backupVerifyOptions struct {
@@ -108,6 +109,7 @@ func newCmdBackupCreate() *cobra.Command {
 	cmd.Flags().StringVar(&opts.CacheScope, "cache-scope", string(databackup.CacheScopeFull), "缓存池归档范围：full（全部）|pending（仅 awaiting_upload 唯一副本）|config（仅配置/状态）")
 	cmd.Flags().BoolVar(&opts.IncludeExternalFiles, "include-external-files", false, "将 TLS/密钥/Hub/卷密钥等外部文件复制纳入归档（恢复需映射 external_files root）")
 	cmd.Flags().BoolVar(&opts.Progress, "progress", false, "向 stderr 输出进度（节流约 1s；不污染 --json stdout）")
+	cmd.Flags().BoolVar(&opts.Verify, "verify", false, "归档提交后立即完整校验内容与 sha256（大归档会多读一遍；默认关闭）")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "JSON 输出摘要")
 	return cmd
 }
@@ -278,7 +280,7 @@ func runBackupCreate(ctx context.Context, configPath string, opts backupCreateOp
 	if err != nil {
 		return err
 	}
-	if err := commitBackupSidecar(archivePath, digest); err != nil {
+	if err := finalizeBackupArchive(archivePath, digest, key, opts.Verify, progressFn); err != nil {
 		return err
 	}
 	return emitBackupCreateSummary(out, opts.JSON, archivePath, digest, plan, manifest)
@@ -308,6 +310,20 @@ func emitBackupCreateSummary(out io.Writer, jsonOut bool, archivePath, digest st
 		fmt.Fprintf(out, "  warning: %s\n", w)
 	}
 	return nil
+}
+
+func finalizeBackupArchive(archivePath, digest string, key []byte, verify bool, progressFn func(databackup.Progress)) error {
+	if verify {
+		if verr := verifyCreatedBackupArchive(archivePath, key, digest, progressFn); verr != nil {
+			return rollbackCommittedArchive(archivePath, fmt.Errorf("归档创建后自检失败: %w", verr))
+		}
+	}
+	return commitBackupSidecar(archivePath, digest)
+}
+
+func verifyCreatedBackupArchive(archivePath string, key []byte, digest string, progressFn func(databackup.Progress)) error {
+	_, _, err := databackup.VerifyArchiveFileWithOptions(archivePath, key, digest, databackup.VerifyOptions{Progress: progressFn})
+	return err
 }
 
 func prepareExternalFilesForBackup(plan *databackup.Plan, cfg *config.Config, output string) (func(), error) {

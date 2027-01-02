@@ -665,3 +665,34 @@ func TestBackupCLI_CreateReportsWarnings(t *testing.T) {
 		t.Fatalf("create 文本输出应包含 warning: %s", out.String())
 	}
 }
+
+func TestBackupCLI_CreateWithVerifySelfCheck(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	archive := filepath.Join(base, "verified.tar.gz")
+	var out bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true, Verify: true, JSON: true,
+	}, &out); err != nil {
+		t.Fatalf("create verify: %v", err)
+	}
+	if _, err := os.Stat(archive + ".sha256"); err != nil {
+		t.Fatalf("sidecar: %v", err)
+	}
+	// 加密路径同样自检通过
+	keyPath := filepath.Join(base, "key.bin")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive2 := filepath.Join(base, "verified-enc.tar.gz")
+	out.Reset()
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive2, Offline: true, EncryptKeyFile: keyPath, Verify: true,
+	}, &out); err != nil {
+		t.Fatalf("create encrypted verify: %v", err)
+	}
+	if _, err := os.Stat(archive2 + ".sha256"); err != nil {
+		t.Fatalf("encrypted sidecar: %v", err)
+	}
+}
