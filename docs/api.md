@@ -2876,7 +2876,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - query 参数：`volume`（可选；缺省 = 默认卷）；`overwrite=true`（可选，允许覆盖同名文件；缺省跳过）
 - `overwrite=true` 覆盖校验和不一致的同名文件时，经领域删除先释放旧配额/清理 sidecar/台账再写新内容（不得直接删裸文件导致配额泄漏/陈旧 meta）。
 - 导入恢复文件 mtime：优先 manifest 的 `mtime`（UnixNano），无 manifest 条目时回落 tar 条目 header ModTime。
-- 语义：先扫描收集 `manifest.json` 与文件条目（普通条目流式暂存到临时目录，不整批驻留内存；导入结束清理）→ 逐条 `ValidateFilePath`（拒绝穿越）→ 配额 Reserve →
+- 语义：先扫描收集 `manifest.json` 与文件条目（普通条目流式暂存到临时目录，不整批驻留内存；导入结束清理）→ 逐条校验路径（**必须位于 `user/` 下**，缺前缀/`user/` 无文件名/含 `..` 父段/`ValidateFilePath` 失败均跳过并记入 errors）→ 配额 Reserve →
   同名存在且未 `overwrite` → 跳过 → 经统一写路径落盘并登记 checksum 台账 → 有 manifest 时校验 checksum 与 size（任一不符 → 该条失败跳过）
 - 显式 `volume` 不存在或无权 ⇒ **403**（与导出同 ACL 口径；在读取/暂存请求体之前拒绝，不 spool tar）。
 - 单条目上限 1 GiB：扫描阶段超过上限直接记入 `errors` 并跳过（不静默截断数据）；其中
