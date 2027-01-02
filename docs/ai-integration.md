@@ -67,7 +67,7 @@ MCP 客户端配置示例：
 }
 ```
 
-### 1.4 工具清单（9 个）
+### 1.4 工具清单（13 个）
 
 | 工具 | 说明 |
 |------|------|
@@ -80,6 +80,10 @@ MCP 客户端配置示例：
 | `delete` | 删除文件（需先 `stat` 取 checksum 校验防误删） |
 | `share_create` | 创建分享链接 |
 | `cloud_download_create` | 创建云端下载任务 |
+| `share_list` | 列出当前活跃分享链接 |
+| `share_revoke` | 撤销指定 token 的分享链接（不可恢复） |
+| `sync_status` | 查询同步任务：提供 `id` 返回详情，缺省返回列表 |
+| `dedup_report` | 查询重复文件发现报告（`ledger`/`scan`，支持 `volume`/`subdir`/`max_files`） |
 
 ## 2. S3/WebDAV 直连（11.9-2，LangChain 等读取语料）
 
