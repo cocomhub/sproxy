@@ -88,6 +88,7 @@ type RestorePlan struct {
 	PortableConfig bool                 `json:"portable_config,omitempty"`
 	PathsOut       string               `json:"paths_out,omitempty"`
 	PreRestoreKeep int                  `json:"pre_restore_keep,omitempty"`
+	Stats          ManifestStats        `json:"stats"`
 	Warnings       []string             `json:"warnings,omitempty"`
 	External       []ExternalDependency `json:"external_dependencies,omitempty"`
 }
@@ -119,6 +120,7 @@ func BuildRestorePlan(archivePath string, manifest Manifest, opts RestoreOptions
 	}
 	plan := &RestorePlan{
 		ArchivePath: archivePath, Profile: manifest.Profile, Manifest: manifest,
+		Stats:       SummarizeManifest(manifest),
 		JournalPath: strings.TrimSpace(opts.JournalPath), External: manifest.ExternalDependencies,
 		TargetOS: targetOS, TargetBase: targetBase, PortableConfig: opts.PortableConfig,
 		PreRestoreKeep: opts.PreRestoreKeep,

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -566,5 +567,44 @@ func TestBackupRestoreCLI_PortableConfigPathsOut(t *testing.T) {
 		Journal:   filepath.Join(dir, "missing-out-journal.json"), Offline: true,
 	}, &out); err == nil {
 		t.Fatal("portable-config 缺少 paths-out 应拒绝")
+	}
+}
+
+func TestRestorePlanCLI_StatsJSONAndText(t *testing.T) {
+	t.Parallel()
+	root, cfgPath := writeBackupFixture(t)
+	base := filepath.Dir(root)
+	archive := filepath.Join(base, "plan-stats.tar.gz")
+	var createOut bytes.Buffer
+	if err := runBackupCreate(context.Background(), cfgPath, backupCreateOptions{
+		Profile: "full", Output: archive, Offline: true, AllowPlaintext: true,
+	}, &createOut); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	newBase := filepath.Join(base, "restored")
+	opts := restorePlanOptions{
+		Archive: archive, TargetBase: newBase, ConfigOut: filepath.Join(newBase, "sproxy.yaml"),
+		Journal: filepath.Join(newBase, "journal.json"), JSON: true,
+	}
+	var out bytes.Buffer
+	if err := runRestorePlan(opts, &out); err != nil {
+		t.Fatalf("plan json: %v", err)
+	}
+	var plan struct {
+		Stats databackup.ManifestStats `json:"stats"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Stats.Files != 1 || plan.Stats.TotalBytes != int64(len("backup-content")) || plan.Stats.Entries < 2 {
+		t.Fatalf("restore plan stats=%+v", plan.Stats)
+	}
+	opts.JSON = false
+	out.Reset()
+	if err := runRestorePlan(opts, &out); err != nil {
+		t.Fatalf("plan text: %v", err)
+	}
+	if !strings.Contains(out.String(), "统计：entries=") {
+		t.Fatalf("restore plan 文本缺少统计行: %s", out.String())
 	}
 }
