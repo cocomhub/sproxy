@@ -292,6 +292,12 @@ func (s *Service) CacheVolumeHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
 		return
 	}
+	// 卷 ACL：路由 ClassReader 只保证已认证，不代表可看他人私有卷的缓存统计/原因分解
+	// （与 purge 的授权门同口径；池已启用才判定，未知/未启用池仍 404 不泄存在性）。
+	if s.requestRole(r) != string(accesskey.RoleAdmin) && !s.volumeAllowed(owner, name) {
+		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "无权查看该卷的缓存"}, http.StatusForbidden)
+		return
+	}
 	sendJSONResponse(w, s.composeCacheVolumeView(name, key, poolName, pool), http.StatusOK)
 }
 
