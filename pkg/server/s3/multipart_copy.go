@@ -25,10 +25,15 @@ import (
 
 // s3UploadPartCopy 处理 UploadPartCopy：解析源与范围、读取源区间、复用 storeS3Part
 // 落盘（配额/ETag sidecar 与普通 UploadPart 完全同源），返回 CopyPartResult XML。
-func (s *Service) s3UploadPartCopy(w http.ResponseWriter, r *http.Request, owner string, tnt *storage.Tenant, uploadID, partNum string) {
+func (s *Service) s3UploadPartCopy(w http.ResponseWriter, r *http.Request, owner string, tnt *storage.Tenant, uploadID, partNum, key string) {
 	src, perr := s.parseCopySource(r.Header.Get("x-amz-copy-source"), owner)
 	if perr != nil {
 		http.Error(w, perr.Error(), http.StatusBadRequest)
+		return
+	}
+	dstVol, _ := r.Context().Value(s3BucketCtxKey{}).(string)
+	if src.Volume == dstVol && src.Key == key {
+		http.Error(w, "s3: 源与目标相同", http.StatusBadRequest)
 		return
 	}
 	body, ok := s.readCopyPartSource(w, r, owner, tnt, src)
