@@ -44,11 +44,19 @@ type Service struct {
 	usage *archiveUsage
 }
 
+// nopAudit 是 Audit 未注入时的空实现（避免各 handler 错误/成功路径直接 nil 接口调用 panic）。
+type nopAudit struct{}
+
+func (nopAudit) Record(context.Context, string, string, string, string, string) {}
+
 // New 构造编排入口。Logger 为 nil 时回落 slog.Default()（与装配层响应日志的缺省一致），
-// 避免响应序列化失败路径 panic。
+// Audit 为 nil 时回落空实现（审计是旁路记录，不得因未注入让动作/取消/删除端点 panic）。
 func New(deps Deps) *Service {
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
+	}
+	if deps.Audit == nil {
+		deps.Audit = nopAudit{}
 	}
 	return &Service{deps: deps, usage: &archiveUsage{}}
 }
