@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -413,8 +414,10 @@ func (s *Service) archiveOutput(w http.ResponseWriter, owner, archiveName string
 //
 // 导出理由：组归档路径（S3b 前仍在装配层）经此取用同一实现；随 S3b 迁入后转为包内函数。
 func NormalizeArchiveName(archiveName string) (string, string) {
-	// 路径穿越防护：仅允许文件名，拒绝 ../ 和 /
-	archiveName = filepath.Base(archiveName)
+	// 路径穿越防护：仅允许文件名，拒绝 ../ 和 /（同时把 Windows `\` 视为分隔符，
+	// 保证 Linux/Windows 归一结果一致；否则 Linux 上 `..\..\x` 会残留反斜杠，
+	// 后续 FeatureRel 拒绝并变成 500「invalid archive path」）。
+	archiveName = path.Base(strings.ReplaceAll(archiveName, `\`, "/"))
 	if archiveName == "" || archiveName == "." || archiveName == ".." {
 		return "", "invalid archive name"
 	}
