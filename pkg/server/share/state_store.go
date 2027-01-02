@@ -146,15 +146,24 @@ func (s *StateBackedStore) loadLegacy(token string) *Link {
 	return pl.toLink()
 }
 
+// cleanupLegacy 尽力删除旧 meta 文件（失败仅 Warn，不向调用方传播）。
+func (s *StateBackedStore) cleanupLegacy(token string) {
+	if err := s.removeLegacy(token); err != nil {
+		s.logger.Warn("清理旧 meta 文件失败", "token", token, "error", err)
+	}
+}
+
 // removeLegacy 删除旧落盘文件（未启用 legacyDir 时 no-op；文件不存在静默）。
-func (s *StateBackedStore) removeLegacy(token string) {
+func (s *StateBackedStore) removeLegacy(token string) error {
 	rel := s.LegacyRelPath(token)
 	if rel == "" {
-		return
+		return nil
 	}
 	if err := s.legacyRoot.Remove(rel); err != nil && !os.IsNotExist(err) {
 		s.logger.Warn("旧分享文件删除失败", "token", token, "error", err)
+		return err
 	}
+	return nil
 }
 
 // Create 生成新的分享链接并写入 StateStore（逐 token key）。
@@ -205,7 +214,9 @@ func (s *StateBackedStore) Create(spec Spec) (*Link, error) {
 	if err := s.st.Put(ctx, shareKey(token), data); err != nil {
 		return nil, fmt.Errorf("分享 StateStore 写入失败: %w", err)
 	}
-	s.removeLegacy(token) // 首写迁移：旧同名文件清理（防双写残留）
+	if lerr := s.removeLegacy(token); lerr != nil { // 首写迁移：旧同名文件清理（防双写残留）
+		s.logger.Warn("创建分享后清理同名旧 meta 文件失败", "token", token, "error", lerr)
+	}
 	return link, nil
 }
 
@@ -221,7 +232,7 @@ func (s *StateBackedStore) evictLocked(ctx context.Context, keys []string) error
 		if !now.Before(link.ExpiresAt) {
 			token := strings.TrimPrefix(k, sharePrefix)
 			_ = s.st.Delete(ctx, k)
-			s.removeLegacy(token)
+			s.cleanupLegacy(token)
 			continue
 		}
 		active = append(active, link)
@@ -233,7 +244,7 @@ func (s *StateBackedStore) evictLocked(ctx context.Context, keys []string) error
 	evictCount := MaxShareEntries / 10
 	for i := 0; i < evictCount && i < len(active); i++ {
 		_ = s.st.Delete(ctx, shareKey(active[i].Token))
-		s.removeLegacy(active[i].Token)
+		s.cleanupLegacy(active[i].Token)
 		s.logger.Warn("分享容量满，淘汰最旧分享（活跃链接将失效）",
 			"token", active[i].Token, "created_at", active[i].CreatedAt.Format(time.RFC3339))
 	}
@@ -301,12 +312,12 @@ func (s *StateBackedStore) consumeOnce(ctx context.Context, key, token string) (
 	// 「过期」比较用 !Before（对齐 *Store.Consume 的 Windows 单调时钟语义）。
 	if now := time.Now(); !now.Before(link.ExpiresAt) {
 		_ = s.st.Delete(ctx, key) // 过期即删除（CAS 不必要：过期由时间推进保证）
-		s.removeLegacy(token)
+		s.cleanupLegacy(token)
 		return nil, false
 	}
 	if link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads {
 		_ = s.st.Delete(ctx, key)
-		s.removeLegacy(token)
+		s.cleanupLegacy(token)
 		return nil, false
 	}
 	if link.OneTime {
@@ -326,8 +337,12 @@ func (s *StateBackedStore) consumeOnce(ctx context.Context, key, token string) (
 // consumeOneTimeCAS 一次性分享消费：CAS(old=cur, new=nil) 删除，防并发双消费。
 // done=false 表示 CAS 冲突（他人已消费/已改），由调用方继续重试。
 func (s *StateBackedStore) consumeOneTimeCAS(ctx context.Context, key, token string, cur []byte, link *Link) (result *Link, done bool) {
+	// 先删旧 meta 同名残留（双读回退路径）：删除失败则 fail-closed 拒绝消费，
+	// 否则 StateStore 键删后回退旧文件可被再次消费（一次性承诺失效）。
+	if lerr := s.removeLegacy(token); lerr != nil {
+		return nil, true
+	}
 	if cerr := s.st.CAS(ctx, key, cur, nil); cerr == nil {
-		s.removeLegacy(token)
 		return link, true
 	} else if errors.Is(cerr, state.ErrCASMismatch) {
 		return nil, false
@@ -366,15 +381,17 @@ func (s *StateBackedStore) consumeLegacy(token string) *Link {
 		return nil
 	}
 	if now := time.Now(); !now.Before(link.ExpiresAt) {
-		s.removeLegacy(token)
+		s.cleanupLegacy(token)
 		return nil
 	}
 	if link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads {
-		s.removeLegacy(token)
+		s.cleanupLegacy(token)
 		return nil
 	}
 	if link.OneTime {
-		s.removeLegacy(token)
+		if lerr := s.removeLegacy(token); lerr != nil {
+			return nil // 删除失败 fail-closed：不得授权后让链接再次可消费
+		}
 		return link
 	}
 	link.Downloads++
@@ -477,10 +494,13 @@ func (s *StateBackedStore) Revoke(token, owner string) error {
 	if owner != "" && link.Owner != owner {
 		return fmt.Errorf("分享链接不存在: %s", token) // 跨租户视为不存在（防枚举）
 	}
+	// 先删旧 meta（删除失败即返回错误，不删除 StateStore 键：否则双读回退旧文件会复活）。
+	if lerr := s.removeLegacy(token); lerr != nil {
+		return fmt.Errorf("分享旧 meta 删除失败: %w", lerr)
+	}
 	if derr := s.st.Delete(ctx, shareKey(token)); derr != nil {
 		return fmt.Errorf("分享 StateStore 删除失败: %w", derr)
 	}
-	s.removeLegacy(token)
 	return nil
 }
 
@@ -504,7 +524,7 @@ func (s *StateBackedStore) cleanupExpiredFromState(ctx context.Context, now time
 			}
 			if !now.Before(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
 				_ = s.st.Delete(ctx, k)
-				s.removeLegacy(token)
+				s.cleanupLegacy(token)
 			}
 		}
 	}
@@ -528,7 +548,7 @@ func (s *StateBackedStore) cleanupExpiredFromLegacy(now time.Time) {
 			continue
 		}
 		if !now.Before(link.ExpiresAt) || (link.MaxDownloads > 0 && link.Downloads >= link.MaxDownloads) {
-			s.removeLegacy(link.Token)
+			s.cleanupLegacy(link.Token)
 		}
 	}
 }
