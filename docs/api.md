@@ -3458,7 +3458,8 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
 - `delete.default_mode`：`soft`（缺省，删除进回收站可恢复）/ `hard`（默认直接硬删）。
 - `defaults` 回显服务端安全默认，前端据此标注「未设置」。
 - 认证：主 mux `auth` / 隧道内层 `tunnel`（owner 取请求身份）。
-- 存储：`<租户根>/meta/ui/prefs.json`（随租户卷加密/封印）；文件缺失或损坏 ⇒ 回落 `soft`。
+- 存储：`<租户根>/meta/ui/prefs.json`（经 Root 用户可见入口 tmp→rename 原子写：加密卷密文落盘、封印生效）；
+  文件缺失/损坏/超过 64 KiB ⇒ 回落 `soft`（不把截断内容当有效配置）。
 
 ### PUT /api/ui/prefs
 

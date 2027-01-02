@@ -15,16 +15,19 @@ package uiprefs
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
+	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/internal/httpx"
+	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
@@ -121,36 +124,53 @@ func (s *uiPrefsStore) Save(owner string, p UIPrefs) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	root := tnt.Root()
-	if err := root.MkdirAll(filepath.ToSlash(filepath.Dir(uiPrefsRel)), 0o755); err != nil {
+	if derr := rootfs.EnsureDir(root, path.Dir(uiPrefsRel), 0o755); derr != nil {
+		return derr
+	}
+	// 经 Root 的用户可见写入口（加密卷透明加密、版本封印检查），tmp→rename 原子替换。
+	tmpRel := fmt.Sprintf("%s.tmp.%d", uiPrefsRel, time.Now().UnixNano())
+	w, err := rootfs.WriteUserVisible(root, tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	abs, ok := root.Abs(uiPrefsRel)
-	if !ok {
-		return errors.New("页面配置路径非法")
+	_, werr := w.Write(raw)
+	cerr := w.Close()
+	if werr != nil {
+		return cleanupPrefsTmp(root, tmpRel, werr)
 	}
-	return atomicfile.WriteFile(abs, raw, 0)
+	if cerr != nil {
+		return cleanupPrefsTmp(root, tmpRel, cerr)
+	}
+	if rerr := root.Rename(tmpRel, uiPrefsRel); rerr != nil {
+		return cleanupPrefsTmp(root, tmpRel, rerr)
+	}
+	return nil
+}
+
+// cleanupPrefsTmp 在写入/重命名失败后清理临时文件；清理失败与原始错误一并返回（不静默吞）。
+func cleanupPrefsTmp(root *storage.Root, tmpRel string, cause error) error {
+	if rerr := root.Remove(tmpRel); rerr != nil && !os.IsNotExist(rerr) {
+		return errors.Join(cause, rerr)
+	}
+	return cause
 }
 
 // readRootFileLimited 读 root 内的相对文件（限长，防超大文件 OOM）。
 func readRootFileLimited(root *storage.Root, rel string, maxBytes int64) ([]byte, error) {
-	f, err := root.Open(rel)
+	f, err := rootfs.OpenUserVisibleRead(root, rel)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	buf := make([]byte, 0, 4096)
-	tmp := make([]byte, 4096)
-	for int64(len(buf)) < maxBytes {
-		n, rerr := f.Read(tmp)
-		buf = append(buf, tmp[:n]...)
-		if rerr != nil {
-			break
-		}
+	// 多读 1 字节以区分「恰好达到上限」与「超过上限」（不能读完上限即停，否则超限尾部被忽略）。
+	data, rerr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if rerr != nil {
+		return nil, rerr
 	}
-	if int64(len(buf)) > maxBytes {
+	if int64(len(data)) > maxBytes {
 		return nil, errors.New("页面配置文件过大")
 	}
-	return buf, nil
+	return data, nil
 }
 
 // uiPrefsStoreFor 返回本 Handlers 的页面配置存储（惰性构造，只依赖 tenantFor 闭包）。
