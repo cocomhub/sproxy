@@ -48,3 +48,14 @@ func TestHandleListTasks_PrincipalUserScopedToAnonymous(t *testing.T) {
 		t.Fatalf("admin 角色应见全部 1 条任务: %v", adminOut)
 	}
 }
+
+// TestSyncOwnerFor_AdminRolePrecedesActor 锁定 SproxySig admin（Role=admin 且 actor 非空）
+// 仍按全量 owner（""）处理，不能被 actor 当成普通租户。
+func TestSyncOwnerFor_AdminRolePrecedesActor(t *testing.T) {
+	t.Parallel()
+	r := req(http.MethodGet, "/api/sync/tasks", "admin-ak")
+	r = r.WithContext(authn.WithPrincipal(r.Context(), &authn.Principal{Role: "admin"}))
+	if got := syncOwnerFor(r); got != "" {
+		t.Fatalf("admin+actor owner = %q，want 空（全量）", got)
+	}
+}

@@ -30,6 +30,9 @@ import (
 // 仅 admin 角色或无 Principal（旧直调）保留空 owner 全量语义。
 func syncOwnerFor(r *http.Request) string {
 	ctx := r.Context()
+	if p := authn.PrincipalFrom(ctx); p != nil && p.Role == string(accesskey.RoleAdmin) {
+		return ""
+	}
 	if actor := authn.ActorFrom(ctx); actor != "" {
 		return actor
 	}

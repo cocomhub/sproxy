@@ -54,4 +54,23 @@ func TestCloudTaskHandler_UnauthenticatedPrincipalScopedToAnonymous(t *testing.T
 	if adminResp.Total != 2 {
 		t.Fatalf("admin 应见全部 2 条云任务，got %d body=%s", adminResp.Total, recAdmin.Body.String())
 	}
+	// 经 SproxySig 认证的 admin（角色 admin 且 actor 非空）仍须见全量，不能被 actor 当成普通租户。
+	reqAdminActor := httptest.NewRequest(http.MethodGet, "/api/cloud/tasks", nil)
+	ctx := authn.WithActor(reqAdminActor.Context(), "admin-ak")
+	ctx = authn.WithPrincipal(ctx, &authn.Principal{Role: "admin"})
+	reqAdminActor = reqAdminActor.WithContext(ctx)
+	recAdminActor := httptest.NewRecorder()
+	env.h.cloudTaskHandler(env.h.cloudTaskService().ListTasks)(recAdminActor, reqAdminActor)
+	if recAdminActor.Code != http.StatusOK {
+		t.Fatalf("admin+actor ListTasks status=%d body=%s", recAdminActor.Code, recAdminActor.Body.String())
+	}
+	var adminActorResp struct {
+		Total int `json:"total"`
+	}
+	if err := json.NewDecoder(strings.NewReader(recAdminActor.Body.String())).Decode(&adminActorResp); err != nil {
+		t.Fatalf("解析 admin+actor 列表失败: %v", err)
+	}
+	if adminActorResp.Total != 2 {
+		t.Fatalf("admin+actor 应见全部 2 条云任务，got %d body=%s", adminActorResp.Total, recAdminActor.Body.String())
+	}
 }
