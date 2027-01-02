@@ -255,12 +255,23 @@ type resumeRequestBody struct {
 //
 // 收敛理由（2026-12-05，dupl 检出）：`ResumeTask` 与 `ResumeGroup` 此前各自重复
 // 「取 PathValue("id") + MaxBytesReader(1 KiB) + 解析 {force}」共 6 行。
-// 体积上限 1 KiB 是刻意的小额度（该端点只接受一个布尔）；
-// 解析失败使用默认 false（保持既有宽松语义，不因此拒绝请求）。
-func parseResumeRequest(w http.ResponseWriter, r *http.Request) (string, resumeRequestBody) {
+// 体积上限 1 KiB 是刻意的小额度（该端点只接受一个布尔）。
+// 请求体可选（空体等价 {}），但非空必须严格解析：畸形 JSON / 未知字段 / 尾部多余内容
+// 均返回 400 且不执行恢复（畸形请求不得静默按 force=false 触发状态变更）。
+func parseResumeRequest(w http.ResponseWriter, r *http.Request) (string, resumeRequestBody, error) {
 	var req resumeRequestBody
 	id := r.PathValue("id")
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<10) // 1 KiB
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	return id, req
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if errors.Is(err, io.EOF) { // 空体允许：默认 force=false
+			return id, req, nil
+		}
+		return id, req, errors.New(msgInvalidRequestBody)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return id, req, errors.New(msgInvalidRequestBody)
+	}
+	return id, req, nil
 }
