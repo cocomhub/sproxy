@@ -120,3 +120,31 @@ func TestBuildRestorePlan_PreflightRejectsUnwritableConfigOutputParent(t *testin
 		t.Fatalf("只读父目录下的配置输出应在 plan 阶段拒绝, got %v", err)
 	}
 }
+
+func TestBuildRestorePlan_RejectsAuxPathCollisions(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	archive := filepath.Join(base, "a.tar.gz")
+	cfgOut := filepath.Join(base, "sproxy.yaml")
+	manifest := Manifest{
+		Format: Format, Profile: ProfileConfig,
+		Config: &ConfigRecord{OriginalPath: filepath.Join(base, "old.yaml"), ArchivePath: "config/sproxy.yaml", Size: 1, SHA256: "aa"},
+	}
+	if _, err := BuildRestorePlan(archive, manifest, RestoreOptions{ConfigOut: archive}); err == nil || !strings.Contains(err.Error(), "不能使用同一路径") {
+		t.Fatalf("config-out 与归档同路径应拒绝, got %v", err)
+	}
+	portable := manifest
+	portable.PathBaseDir = filepath.Join(base, "oldbase")
+	portable.PathVariables = map[string]string{"BASE_DIR": filepath.Join(base, "oldbase")}
+	if _, err := BuildRestorePlan(archive, portable, RestoreOptions{
+		ConfigOut: cfgOut, PortableConfig: true, PathsOut: cfgOut, TargetBase: filepath.Join(base, "newbase"),
+	}); err == nil || !strings.Contains(err.Error(), "不能使用同一路径") {
+		t.Fatalf("paths-out 与 config-out 同路径应拒绝, got %v", err)
+	}
+	journal := filepath.Join(base, "journal.json")
+	if _, err := BuildRestorePlan(archive, portable, RestoreOptions{
+		ConfigOut: cfgOut, PortableConfig: true, PathsOut: journal, JournalPath: journal, TargetBase: filepath.Join(base, "newbase"),
+	}); err == nil || !strings.Contains(err.Error(), "不能使用同一路径") {
+		t.Fatalf("paths-out 与 journal 同路径应拒绝, got %v", err)
+	}
+}
