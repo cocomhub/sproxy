@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -308,5 +309,74 @@ func TestSSE_PingRoundTrip(t *testing.T) {
 	}
 	if r.ID == nil || string(r.ID) != "9" {
 		t.Fatalf("ping 响应 id = %s, want 9", string(r.ID))
+	}
+}
+
+func TestSSE_ToolContextSurvivesPOSTResponse(t *testing.T) {
+	t.Parallel()
+	tools := newToolRegistry([]ToolEntry{{
+		Definition: ToolDefinition{
+			Name: "ctx_probe", Description: "probe",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
+			select {
+			case <-time.After(testutil.ScaleTimeout(80 * time.Millisecond)):
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			return "context-ok", nil
+		},
+	}})
+	sseTS := newSSETestServer(t, tools, SSEOptions{})
+	br := openSSEStream(t, sseTS, "")
+	_, data := readSSEEvent(t, br)
+	sessionID, ok := strings.CutPrefix(data, "/messages?sessionId=")
+	if !ok || sessionID == "" {
+		t.Fatalf("endpoint data = %q", data)
+	}
+	initMsg := jsonLine(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": ProtocolVersion}})
+	if status := postMessage(t, sseTS, sessionID, "", initMsg); status != http.StatusAccepted {
+		t.Fatalf("initialize POST status = %d", status)
+	}
+	if _, data = readSSEEvent(t, br); data == "" {
+		t.Fatal("initialize 应回 message 事件")
+	}
+	callMsg := jsonLine(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "ctx_probe", "arguments": map[string]any{}}})
+	if status := postMessage(t, sseTS, sessionID, "", callMsg); status != http.StatusAccepted {
+		t.Fatalf("tools/call POST status = %d", status)
+	}
+	_, data = readSSEEvent(t, br)
+	r := decodeResp(t, data)
+	if r.Error != nil {
+		t.Fatalf("工具调用返回错误（context 可能被 POST 取消）: %+v", r.Error)
+	}
+	result := r.Result.(map[string]any)
+	content := result["content"].([]any)
+	if text := content[0].(map[string]any)["text"].(string); text != "context-ok" {
+		t.Fatalf("工具结果 = %q, want context-ok", text)
+	}
+}
+
+func TestSSE_RejectsOversizedMessageBody(t *testing.T) {
+	t.Parallel()
+	ts := newSSETestServer(t, nil, SSEOptions{})
+	br := openSSEStream(t, ts, "")
+	_, data := readSSEEvent(t, br)
+	sessionID, ok := strings.CutPrefix(data, "/messages?sessionId=")
+	if !ok || sessionID == "" {
+		t.Fatalf("endpoint data = %q", data)
+	}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/messages?sessionId="+sessionID, strings.NewReader(strings.Repeat("x", maxSSEMessageBytes+1)))
+	resp, err := testutil.IsolatedClient(t).Do(req)
+	if err != nil {
+		t.Fatalf("POST oversized: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("超限 body status = %d, want 413", resp.StatusCode)
 	}
 }

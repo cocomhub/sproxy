@@ -294,7 +294,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 
 | 规划项 | 内容 | 设计依据 | 优先级 |
 |--------|------|----------|--------|
-| MCP 工具面扩充 + SSE 加固 | 已扩充到 13 工具（目录浏览 `list_files`、同步状态 `sync_status`、分享撤销 `share_revoke`、重复文件报告 `dedup_report` + `share_list`）；**剩事件流工具与 SSE 认证强化** | [archive/mcp-server](./archive/2026-09-24-mcp-server.md) | P1 |
+| MCP 工具面扩充 + SSE 加固 | 已扩充到 13 工具（目录浏览 `list_files`、同步状态 `sync_status`、分享撤销 `share_revoke`、重复文件报告 `dedup_report` + `share_list`）；SSE 已补 1 MiB 请求体上限（413）与会话级 context；**剩事件流工具** | [archive/mcp-server](./archive/2026-09-24-mcp-server.md) | P1 |
 | SOCKS5 UDP-ASSOCIATE | ~~现仅 CONNECT~~ ✅ **已落地**（`sclient udp map` 端口映射经 mesh 出口转发） | — | P2 |
 | 服务端 mesh 出口/代理入口 | sproxy 自身充当 mesh 出口/代理（现仅 sclient 侧发起） | — | P2 |
 | 隧道 dial 强化 | 多类型目标 dial + 跨 hub 中继可配置并行通道 | — | P3 |
