@@ -262,8 +262,8 @@ sclient relay dial --node local --tcp 127.0.0.1:2090 \
 
 `sproxy-mcp` 是 MCP（Model Context Protocol）server 二进制：把 sproxy 文件能力
 （read_file / write_file / list_files / search / stat / mkdir / delete / share_create /
-cloud_download_create / share_list / share_revoke / sync_status / dedup_report）暴露为 MCP 工具，
-供 AI CLI（Claude Code / Codex 等）调用。
+cloud_download_create / share_list / share_revoke / sync_status / dedup_report / events_watch）暴露为
+MCP 工具，供 AI CLI（Claude Code / Codex 等）调用。
 
 ### stdio 传输（本地 AI CLI 默认）
 

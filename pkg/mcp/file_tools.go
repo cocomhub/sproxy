@@ -40,6 +40,7 @@ const (
 	toolShareRevoke   = "share_revoke"
 	toolSyncStatus    = "sync_status"
 	toolDedupReport   = "dedup_report"
+	toolEventsWatch   = "events_watch"
 )
 
 // maxReadFileBytes 是 read_file 的内存上限（防超大文件 OOM，设计文档 §风险）。
@@ -54,7 +55,7 @@ type ToolEntry struct {
 	Handler    ToolHandler
 }
 
-// NewToolRegistry 创建 sproxy 文件能力的 MCP 工具注册表（13 个工具）。
+// NewToolRegistry 创建 sproxy 文件能力的 MCP 工具注册表（14 个工具）。
 // fc 为 FileClient（SproxySig 签名由调用方经 WithAccessKey 等装配）；
 // volume 为可选卷上下文（空 = auto）。
 func NewToolRegistry(fc *client.FileClient, volume string) *ToolRegistry {
@@ -241,6 +242,22 @@ func NewToolRegistry(fc *client.FileClient, volume string) *ToolRegistry {
 				},
 			},
 			Handler: files.dedupReport,
+		},
+		{
+			Definition: ToolDefinition{
+				Name:        toolEventsWatch,
+				Description: "短时订阅文件变更事件流（SSE），在 timeout_ms 内收集最多 max_events 条事件后返回 JSON 数组",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"owner":         map[string]any{"type": "string", "description": "订阅的 owner（仅 admin 可指定其他 owner；缺省=当前用户）"},
+						"last_event_id": map[string]any{"type": "integer", "minimum": 0, "description": "起始游标（Last-Event-ID，0=从当前时刻）"},
+						"timeout_ms":    map[string]any{"type": "integer", "minimum": 1, "maximum": 30000, "description": "等待超时毫秒数（默认 2000，上限 30000）"},
+						"max_events":    map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "description": "收集事件数上限（默认 100，上限 1000）"},
+					},
+				},
+			},
+			Handler: files.eventsWatch,
 		},
 	})
 }

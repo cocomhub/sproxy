@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/client"
 )
@@ -110,6 +111,58 @@ func (t *fileTools) dedupReport(ctx context.Context, args json.RawMessage) (stri
 		return "", fmt.Errorf("获取重复文件报告失败: %w", err)
 	}
 	b, err := json.Marshal(rep)
+	if err != nil {
+		return "", fmt.Errorf("序列化失败: %w", err)
+	}
+	return string(b), nil
+}
+
+const (
+	defaultEventsTimeoutMs = 2000
+	maxEventsTimeoutMs     = 30000
+	defaultEventsMax       = 100
+	maxEventsMax           = 1000
+)
+
+func (t *fileTools) eventsWatch(ctx context.Context, args json.RawMessage) (string, error) {
+	var p struct {
+		Owner       string `json:"owner"`
+		LastEventID uint64 `json:"last_event_id"`
+		TimeoutMs   int    `json:"timeout_ms"`
+		MaxEvents   int    `json:"max_events"`
+	}
+	if err := parseArgs(args, &p); err != nil {
+		return "", err
+	}
+	timeoutMs := p.TimeoutMs
+	if timeoutMs == 0 {
+		timeoutMs = defaultEventsTimeoutMs
+	}
+	if timeoutMs < 0 || timeoutMs > maxEventsTimeoutMs {
+		return "", fmt.Errorf("%w: timeout_ms 必须在 1..%d 之间", ErrInvalidToolArgs, maxEventsTimeoutMs)
+	}
+	maxEvents := p.MaxEvents
+	if maxEvents == 0 {
+		maxEvents = defaultEventsMax
+	}
+	if maxEvents < 0 || maxEvents > maxEventsMax {
+		return "", fmt.Errorf("%w: max_events 必须在 1..%d 之间", ErrInvalidToolArgs, maxEventsMax)
+	}
+	if t.fc == nil {
+		return "", fmt.Errorf("FileClient 未配置")
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+	events := make([]client.FileEvent, 0, maxEvents)
+	if err := t.fc.WatchEvents(runCtx, client.WatchEventsOptions{Owner: p.Owner, LastEventID: p.LastEventID}, func(ev client.FileEvent) {
+		events = append(events, ev)
+		if len(events) >= maxEvents {
+			cancel()
+		}
+	}); err != nil {
+		return "", fmt.Errorf("订阅文件事件失败: %w", err)
+	}
+	b, err := json.Marshal(events)
 	if err != nil {
 		return "", fmt.Errorf("序列化失败: %w", err)
 	}
