@@ -3026,12 +3026,14 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `src`/`dst`：FS 根相对路径（默认 `""` = 整个根）；`include`/`exclude`：glob 过滤器
 - 请求体严格解析（≤ 1 MiB）：未知字段 / 尾部多余 JSON 或垃圾 / 读至 EOF 触发 SproxySig bodyValidator
   哈希校验失败 ⇒ `400`（不创建任务）；`owner` 字段兼容放行但一律忽略（服务端以请求认证 actor 覆盖）
-- `owner` 由请求认证派生（客户端不可伪造）；201（新建）/ 200（去重复用活跃任务）
+- `owner` 由请求认证派生（客户端不可伪造；回环无认证兜底 actor 空且非 admin ⇒ `anonymous`，
+  仅 admin 角色或无 Principal 旧直调保留空 owner 全量）；201（新建）/ 200（去重复用活跃任务）
 - 响应：SyncTask JSON（含 `id`/`direction`/`status`/`files_total`/`files_done`/`bytes_total`/`bytes_done`/`files_deleted`/`results` 等）
 
 ### GET /api/sync/tasks
 
 列出当前 owner 的同步任务元信息（`{success, tasks: [SyncTaskMeta]}`；含 `files_deleted` 删除传播计数）。
+认证用户只看本租户；回环无认证兜底按 `anonymous` 隔离；仅 admin 角色（或无 Principal 旧直调）可看全量。
 
 ### GET /api/sync/tasks/{id}
 

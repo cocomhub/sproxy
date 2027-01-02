@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
@@ -23,6 +24,20 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 )
+
+// syncOwnerFor 解析同步任务请求的 owner：actor 非空用 actor；空 actor 且 Principal 非 admin
+// （回环无认证兜底合成的 user）⇒ anonymous，不能落进 syncmgr 的空 owner=管理员全量分支；
+// 仅 admin 角色或无 Principal（旧直调）保留空 owner 全量语义。
+func syncOwnerFor(r *http.Request) string {
+	ctx := r.Context()
+	if actor := authn.ActorFrom(ctx); actor != "" {
+		return actor
+	}
+	if p := authn.PrincipalFrom(ctx); p != nil && p.Role != string(accesskey.RoleAdmin) {
+		return storage.AnonymousOwner
+	}
+	return ""
+}
 
 // syncCreateTask 处理 POST /api/sync/tasks（创建并启动同步任务）。
 func (s *Service) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +57,7 @@ func (s *Service) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
 	_ = body.Owner // 仅白名单放行，绝不采信 body 的 owner
 	// 多租户：owner 由请求认证上下文派生（SproxySig→AK，api_keys→key 名，未认证→空）。
 	// CreateRequest.Owner 为 json:"-"，客户端 body 无法伪造。
-	req.Owner = authn.ActorFrom(r.Context())
+	req.Owner = syncOwnerFor(r)
 
 	task, isNew, err := s.mgr().SubmitAndStart(req)
 	if err != nil {
@@ -61,7 +76,7 @@ func (s *Service) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snapshot := s.mgr().Get(task.ID, authn.ActorFrom(r.Context()))
+	snapshot := s.mgr().Get(task.ID, syncOwnerFor(r))
 	if snapshot == nil {
 		sendJSONResponse(w, map[string]string{"error": "task created but not found"}, http.StatusInternalServerError)
 		return
@@ -108,7 +123,7 @@ func (s *Service) HandleListTasks(w http.ResponseWriter, r *http.Request) {
 		s.NotConfigured(w)
 		return
 	}
-	tasks := s.mgr().List(authn.ActorFrom(r.Context()))
+	tasks := s.mgr().List(syncOwnerFor(r))
 	sendJSONResponse(w, map[string]any{"success": true, "tasks": tasks}, http.StatusOK)
 }
 
@@ -120,7 +135,7 @@ func (s *Service) HandleGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	task := s.mgr().Get(id, authn.ActorFrom(r.Context()))
+	task := s.mgr().Get(id, syncOwnerFor(r))
 	if task == nil {
 		sendJSONResponse(w, map[string]string{"error": "任务不存在"}, http.StatusNotFound)
 		return
@@ -142,7 +157,7 @@ func (s *Service) HandleCancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.mgr().CancelTask(id, authn.ActorFrom(r.Context())); err != nil {
+	if err := s.mgr().CancelTask(id, syncOwnerFor(r)); err != nil {
 		status := httpx.StatusForError(err, syncmgr.ErrNotFound)
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, status)
 		return
@@ -165,7 +180,7 @@ func (s *Service) HandleRetryTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	res, err := s.mgr().RetryFiles(r.Context(), id, authn.ActorFrom(r.Context()), req.Files)
+	res, err := s.mgr().RetryFiles(r.Context(), id, syncOwnerFor(r), req.Files)
 	if err != nil {
 		status := httpx.StatusForError(err, syncmgr.ErrNotFound)
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, status)
@@ -181,7 +196,7 @@ func (s *Service) HandleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.mgr().DeleteTask(id, authn.ActorFrom(r.Context())); err != nil {
+	if err := s.mgr().DeleteTask(id, syncOwnerFor(r)); err != nil {
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusNotFound)
 		return
 	}
@@ -199,7 +214,7 @@ func (s *Service) HandleListConflicts(w http.ResponseWriter, r *http.Request) {
 		s.conflictsNotConfigured(w)
 		return
 	}
-	items := s.conflicts().List(authn.ActorFrom(r.Context()))
+	items := s.conflicts().List(syncOwnerFor(r))
 	if items == nil {
 		items = []*syncmgr.ConflictItem{} // 空集合是 `[]`，不是 `null`
 	}
@@ -231,7 +246,7 @@ func (s *Service) HandleResolveConflict(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := r.PathValue("id")
-	owner := authn.ActorFrom(r.Context())
+	owner := syncOwnerFor(r)
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var body struct {
 		Choice  string `json:"choice"`
