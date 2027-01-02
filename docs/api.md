@@ -3330,7 +3330,8 @@ query 参数：
 响应：`200` + `application/x-ndjson` 原始字节，带 `X-Audit-Segment-Size` 与
 `Content-Range: bytes <off>-<end>-1/<size>`（便于客户端续读）；空区间（`offset` 超出大小或
 `length=0`）⇒ `200` + `Content-Length: 0`，**不设** `Content-Range`（避免倒置区间）。
-归档未启用 ⇒ `404`。
+归档未启用 ⇒ `404`。区间流读失败/短读（不足请求长度）⇒ `500`（不先写 `200` 下发残缺字节，
+错误响应不带区间 Content-Type/Content-Length）。
 
 ## 计量报告（usage）
 

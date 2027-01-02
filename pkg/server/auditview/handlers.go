@@ -119,10 +119,10 @@ func (s *Service) HandleColdSegment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "offset/length 非法", http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("X-Audit-Segment-Size", strconv.FormatInt(seg.Size, 10))
-	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 	if n == 0 { // 空区间：不调用 OpenRange（0=整段）/不设倒置 Content-Range，直接 200 空体
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("X-Audit-Segment-Size", strconv.FormatInt(seg.Size, 10))
+		w.Header().Set("Content-Length", "0")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -132,10 +132,31 @@ func (s *Service) HandleColdSegment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "冷段区间读失败", http.StatusInternalServerError)
 		return
 	}
-	defer func() { _ = rc.Close() }()
+	data, rerr := readColdSegmentRange(rc, n)
+	_ = rc.Close()
+	if rerr != nil {
+		s.warn("审计冷段区间读短读/失败", rerr)
+		http.Error(w, "冷段区间读失败", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("X-Audit-Segment-Size", strconv.FormatInt(seg.Size, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", off, off+n-1, seg.Size))
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, rc)
+	_, _ = w.Write(data)
+}
+
+// readColdSegmentRange 从区间流精确读取 n 字节（短读/超读/读错均返回错误；不得静默截断）。
+func readColdSegmentRange(r io.Reader, n int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, n+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取冷段区间失败: %w", err)
+	}
+	if int64(len(data)) != n {
+		return nil, fmt.Errorf("冷段区间长度不符: 期望 %d 字节，实际 %d", n, len(data))
+	}
+	return data, nil
 }
 
 // coldRangeParams 解析并夹紧 (offset,length) 到 [0,size)。
