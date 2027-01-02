@@ -152,15 +152,17 @@ func TestAuditHandler_LimitClamp(t *testing.T) {
 	}
 }
 
-// TestAuditHandler_LimitInvalid 验证 limit 非法（非整数）回落默认（200 + 空/子集）。
+// TestAuditHandler_LimitInvalid 验证 limit 非法（非整数/负数）显式 400（不静默回落默认）。
 func TestAuditHandler_LimitInvalid(t *testing.T) {
 	t.Parallel()
 	url, _, _ := newAuditTestServer(t, nil)
-	gresp := requestAudit(t, url, "?limit=abc")
-	if gresp.StatusCode != http.StatusOK {
-		t.Fatalf("limit=abc 应回落默认并 200, got %d", gresp.StatusCode)
+	for _, raw := range []string{"abc", "-1"} {
+		gresp := requestAudit(t, url, "?limit="+raw)
+		_ = gresp.Body.Close()
+		if gresp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("limit=%s 应 400, got %d", raw, gresp.StatusCode)
+		}
 	}
-	_ = decodeAuditResponse(t, gresp)
 }
 
 // TestAuditHandler_SinceInvalid 验证 since 非法返回 400。

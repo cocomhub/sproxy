@@ -19,7 +19,7 @@ import (
 // maxAuditListLimit 是 GET /api/audit 的 limit 上限（超过 clamp 到该值）。
 const maxAuditListLimit = 500
 
-// defaultAuditListLimit 是 limit 非法（非整数/负数）时的回落默认值。
+// defaultAuditListLimit 是未提供 limit 时的默认值。
 const defaultAuditListLimit = 100
 
 // maxColdRangeBytes 是单次冷段区间读的上限（防一次拉满整段）。
@@ -32,21 +32,18 @@ const maxColdRangeBytes = 4 << 20
 //     用户面操作，隧道内层必须可达（鉴权/可见性收敛见设计 §2.5/§5.7，属 M1-11/M1-15）。
 //   - 未启用审计（AuditService/auditJournal 皆 nil）时返回 200 + 空 events + total 0（不 404）。
 //
-// query 参数：limit（默认 100，>500 clamp）、action/actor/mesh、since（RFC3339，非法 ⇒ 400）。
+// query 参数：limit（缺省 100；非负整数，0 返回空页，>500 clamp；非整数/负数 ⇒ 400）、
+// action/actor/mesh、since（RFC3339，非法 ⇒ 400）。
 func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 	if !s.readAllowed(r) {
 		httpjson.Send(w, http.StatusForbidden, map[string]string{"error": "审计读面仅限管理员"})
 		return
 	}
 	q := r.URL.Query()
-	limit := defaultAuditListLimit
-	if v := q.Get("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			limit = n
-		}
-	}
-	if limit > maxAuditListLimit {
-		limit = maxAuditListLimit
+	limit, lerr := parseAuditListLimit(q.Get("limit"))
+	if lerr != nil {
+		http.Error(w, "limit 参数非法，需为非负整数（0 返回空页）", http.StatusBadRequest)
+		return
 	}
 
 	f, ok := FilterFromQuery(q, "since")
@@ -73,6 +70,21 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 		resp.UploadSummary = &sum
 	}
 	httpjson.Send(w, http.StatusOK, resp)
+}
+
+// parseAuditListLimit 解析审计列表的 limit（缺省 100；非负整数；>500 clamp）。
+func parseAuditListLimit(raw string) (int, error) {
+	if raw == "" {
+		return defaultAuditListLimit, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("非法 limit: %q", raw)
+	}
+	if n > maxAuditListLimit {
+		n = maxAuditListLimit
+	}
+	return n, nil
 }
 
 // HandleColdSegment 处理 GET /api/audit/cold/seg——按区间读取**已归档冷段**的一段字节
