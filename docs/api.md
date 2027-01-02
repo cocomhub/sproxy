@@ -1456,7 +1456,8 @@ EOF 触发 SproxySig 哈希校验）。
 
 ### GET /api/cloud/groups
 
-列出任务组。
+列出任务组。可选 `status=`（`pending|downloading|running|completed|failed|cancelled`；非法值 ⇒
+`400`，不静默返回空列表；`running` 为兼容旧客户端值）。
 
 ### GET /api/cloud/groups/{id}
 

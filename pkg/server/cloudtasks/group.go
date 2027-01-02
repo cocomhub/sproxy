@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/cloud"
@@ -170,7 +171,12 @@ func (s *Service) GetGroup(w http.ResponseWriter, r *http.Request, owner string)
 // ListGroups 处理 GET /api/cloud/groups。
 // 返回 {groups, total} 容器；total 为按 status 过滤后的组总数（不受分页影响）。
 func (s *Service) ListGroups(w http.ResponseWriter, r *http.Request, owner string) {
-	status := r.URL.Query().Get("status")
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	if !validGroupListStatus(status) {
+		s.writeError(w, http.StatusBadRequest,
+			"未知的 status 过滤值（合法值：pending|downloading|running|completed|failed|cancelled）")
+		return
+	}
 	offset, limit := ParseOffsetLimit(r)
 	// 先刷新所有可见组的最新状态，再按 status 过滤返回。否则只刷新"当前已处于该状态"
 	// 的组，刚转换到目标状态的组会被过滤查询漏掉，客户端看到的状态滞后。
@@ -184,6 +190,15 @@ func (s *Service) ListGroups(w http.ResponseWriter, r *http.Request, owner strin
 		groups = []*cloud.CloudTaskGroup{} // 空集合是 `[]`，不是 `null`
 	}
 	s.writeJSON(w, map[string]any{"groups": groups, "total": total}, http.StatusOK)
+}
+
+// validGroupListStatus 校验组列表 status 过滤闭集（空 = 任意；running 为兼容旧客户端值）。
+func validGroupListStatus(status string) bool {
+	switch status {
+	case "", "pending", "downloading", "running", "completed", "failed", "cancelled":
+		return true
+	}
+	return false
 }
 
 // CancelGroup 处理 POST /api/cloud/groups/{id}/cancel。
