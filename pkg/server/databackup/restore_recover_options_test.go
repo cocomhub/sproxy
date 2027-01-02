@@ -32,7 +32,7 @@ func TestRecoverRestoreJournalWithOptions_DryRunDoesNotMutate(t *testing.T) {
 	}
 	journalPath := filepath.Join(base, ".sproxy-restore-journal.json")
 	j := &RestoreJournal{
-		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz", ArchiveSHA256: "abc123",
 		Targets: []JournalTarget{{RootID: "storage", Target: target, Staging: staging, PreRestore: pre, TargetExisted: true, State: JournalStatePromoted}},
 	}
 	if err := writeRestoreJournal(journalPath, j); err != nil {
@@ -42,7 +42,7 @@ func TestRecoverRestoreJournalWithOptions_DryRunDoesNotMutate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry-run: %v", err)
 	}
-	if !rep.DryRun || rep.ArchivePath != "a.tar.gz" || rep.Targets != 1 || rep.HasConfig || rep.StartedAt == "" {
+	if !rep.DryRun || rep.ArchivePath != "a.tar.gz" || rep.ArchiveSHA256 != "abc123" || rep.Targets != 1 || rep.HasConfig || rep.StartedAt == "" {
 		t.Fatalf("report=%+v", rep)
 	}
 	if _, serr := os.Stat(journalPath); serr != nil {

@@ -97,7 +97,8 @@ tls:
 - **Windows 目录联接（junction）/reparse point**：备份时按不安全绝对链接目标 fail-closed 拒绝并提示（junction 不支持归档；请移除或替换为普通目录/相对符号链接）；普通 Windows 符号链接（相对目标）可归档，恢复权限限制见下。
 - **归档加密密钥的跨平台权限**：Windows 创建归档时使用 `--encrypt-key-file`，把同一 32B 密钥文件拿到 Linux/macOS 恢复时，需先放到 POSIX 文件系统并 `chmod 600`（WSL 从 `/mnt/c` 看到的 drvfs 文件常呈 0666，会触发“权限过宽”拒绝；直接复制到 Linux 文件系统后 chmod 即可）。错误信息会提示 `chmod 600 <path>`；密钥文件禁止位于备份 root 内且必须恰好 32 字节。
 - **`restore apply` 单次完整预校验**：`restore apply` 在 prepare/plan 阶段完成一次完整归档校验与摘要核对后，使用该 plan 直接进入事务提取（`ApplyRestoreWithPlan`）；提取阶段仍逐条校验 tar 结构、大小、sha256、mtime、config 摘要与 gzip 尾部，避免大归档被完整预校验读取两遍（提取仍需读取归档内容一次）。
-- **`restore recover --dry-run`**：只读校验并读取 journal，输出 archive/目标数/是否含配置摘要，不修改目标、staging、journal，也不创建锁文件；用于崩溃后确认回滚对象，确认后再执行真实 `restore recover`。
+- **备份一致性边界**：备份是离线文件级拷贝而非文件系统原子快照（不使用 VSS/LVM）；复制时校验大小/mtime 未变并在提取/校验阶段按 manifest 校验大小/sha256/mtime，但**无法检测**「大小与 mtime 完全相同且备份过程中被原地改写」的极端并发写；严格一致场景请先停写/静默存储与外部挂载再执行 `backup create --verify`。外部 StateStore/集群状态需由运维独立生成快照并通过 `--external-state-snapshot` 纳入；特殊文件/junction 等不支持条目会 fail-closed 拒绝，不会静默遗漏。
+- **`restore recover --dry-run`**：只读校验并读取 journal，输出 archive/archive_sha256/目标数/是否含配置摘要，不修改目标、staging、journal，也不创建锁文件；用于崩溃后确认回滚对象，确认后再执行真实 `restore recover`。
 - **`.pre-restore-*` 备份保留策略**：`restore plan/apply --pre-restore-keep N`（默认 0 = 保留全部不清理）在成功恢复后，对每个目标/配置路径旁的历史 `.pre-restore-*` 备份仅保留最新 N 份（按 `.pre-restore-<时间戳>` 排序，当前新备份计入 N），其余安全删除（只读目录树先解除只读，仅处理严格匹配命名且时间戳可解析的条目）；恢复失败/回滚不清理，清理失败只写 warning 不改变恢复成功状态。
 - **进度输出 `--progress`**：`backup create --progress`、`backup verify --progress`、`restore plan --progress` 与 `restore apply --progress` 会向 stderr（独立于 `--json` stdout）按约 1 秒节流输出进度行（entries/files/dirs/symlinks/hardlinks/total_bytes/current=root/path）；首次事件立即输出，短任务也能看到；大文件（≥8 MiB）复制/校验期间按约 8 MiB 步长额外回调字节进度；回调仅报进度，失败/错误不影响归档、校验或恢复结果。
 - **`backup create --verify`**：归档写入提交后立即用 `VerifyArchiveFileWithOptions` 完整校验内容/manifest/sha256（多读一遍归档，默认关闭）；自检失败会删除刚提交的归档且不落 sidecar，避免把损坏归档当成功结果。

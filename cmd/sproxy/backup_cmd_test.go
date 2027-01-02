@@ -696,3 +696,22 @@ func TestBackupCLI_CreateWithVerifySelfCheck(t *testing.T) {
 		t.Fatalf("encrypted sidecar: %v", err)
 	}
 }
+
+func TestFinalizeBackupArchive_VerifyFailureRemovesArchive(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	archive := filepath.Join(base, "broken.tar.gz")
+	if err := os.WriteFile(archive, []byte("not a valid archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := finalizeBackupArchive(archive, "deadbeef", nil, true, nil)
+	if err == nil || !strings.Contains(err.Error(), "归档创建后自检失败") {
+		t.Fatalf("自检失败应返回错误, got %v", err)
+	}
+	if _, serr := os.Stat(archive); !os.IsNotExist(serr) {
+		t.Fatalf("自检失败应删除归档: %v", serr)
+	}
+	if _, serr := os.Stat(archive + ".sha256"); !os.IsNotExist(serr) {
+		t.Fatalf("自检失败不应写 sidecar: %v", serr)
+	}
+}
