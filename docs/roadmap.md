@@ -305,7 +305,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 
 | 规划项 | 内容 | 设计依据 | 优先级 |
 |--------|------|----------|--------|
-| 服务端 WebDAV LOCK 持久化 | 现 `NewMemLS`（重启/多实例锁丢失） | [designs/webdav-lock-persist](./designs/2026-09-24-webdav-lock-persist.md) | P3 |
+| 服务端 WebDAV LOCK 持久化 | 已修复按 `(owner,卷)` 共享进程内锁使 LOCK 跨请求生效（无 token 写 423）；**重启/多实例持久化锁仍待做** | [designs/webdav-lock-persist](./designs/2026-09-24-webdav-lock-persist.md) | P3 |
 | 统一中台网关认证 | SproxySig/Bearer/OIDC/LDAP 收敛单一认证入口 | — | P3 |
 | 门禁扩展 | StateStore 不可直写（TypeStore）+ 审计落盘扩展 + 指标统一 | — | P3 |
 | 混沌注入扩展 | 集群场景（网络分区/延迟/Kill9）+ e2e 覆盖扩充 | [archive/chaos-testing](./archive/2026-09-24-chaos-testing.md) | P2 |

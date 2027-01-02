@@ -26,12 +26,22 @@ import (
 // NewHandler 返回桥接 fs 的 WebDAV http.Handler。
 // fs 为 nil 时返回 nil（调用方负责非空校验）。
 func NewHandler(fs sync.FS) http.Handler {
+	return NewHandlerWithLockSystem(fs, webdav.NewMemLS())
+}
+
+// NewHandlerWithLockSystem 同 NewHandler，但使用调用方提供的 LockSystem。
+// ls 为 nil 时回落独立内存锁（与 NewHandler 行为一致）；同一 ls 跨请求共享即可让
+// WebDAV LOCK 在多请求间生效。
+func NewHandlerWithLockSystem(fs sync.FS, ls webdav.LockSystem) http.Handler {
 	if fs == nil {
 		return nil
 	}
+	if ls == nil {
+		ls = webdav.NewMemLS()
+	}
 	base := &webdav.Handler{
 		FileSystem: &webdavFS{fs: fs},
-		LockSystem: webdav.NewMemLS(),
+		LockSystem: ls,
 	}
 	// 上游 handler **不处理** `If-Match`/`If-None-Match`（源码里是 TODO）⇒ 包一层条件校验，
 	// 否则客户端用 PROPFIND 的 ETag 做乐观并发会**静默失效**（后写者覆盖前写者）。

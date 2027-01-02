@@ -3614,6 +3614,8 @@ WebDAV 子树挂载（RFC 4918）：把请求者 owner 的 `user` 桶暴露为 W
   选卷作用于该请求全部方法（含 `PUT` 写入与 `COPY`/`MOVE` 目标），写面经统一写内核传入所选卷，不落默认卷。
 - 方法：`OPTIONS` / `PROPFIND` / `GET` / `HEAD` / `PUT` / `DELETE` / `COPY` / `MOVE` / `MKCOL` /
   `LOCK` / `UNLOCK`（经 `golang.org/x/net/webdav`；不支持的方法 `405`）
+  - `LOCK` 锁系统按 `(owner, 卷名)` 隔离并在进程内跨请求共享：持锁后无 token 的 `PUT`/写操作返回 **423 Locked**，
+    `UNLOCK` 后恢复；重启/多实例持久化锁仍属 roadmap P3（单进程内有效，跨实例未共享）。
 - 路径语义：`/dav/<rel>` 即 owner `user/<rel>`；经 `storage.Root` 适配 ⇒ 加密卷透明解密/加密、
   封装卷封印生效（被封源目录直连读写恒拒 409 / 读视为 404）
 - `PUT` 覆盖写刷新 mtime 为当前时间（不再沿用旧条目的 mtime；`Last-Modified` / 弱 ETag 会随写入更新）。
