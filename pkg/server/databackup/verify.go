@@ -81,8 +81,10 @@ func VerifyArchiveWithOptions(r io.Reader, opts VerifyOptions) (Manifest, Verify
 		return Manifest{}, report, err
 	}
 	report = VerifyReport{
-		Format: v.manifest.Format, Profile: v.manifest.Profile, Entries: len(v.manifest.Entries),
-		Roots: len(v.manifest.Roots), Stats: SummarizeManifest(*v.manifest), Warnings: v.manifest.Warnings,
+		Format: v.manifest.Format, Profile: v.manifest.Profile,
+		SourceOS: v.manifest.SourceOS, CreatedAt: v.manifest.CreatedAt,
+		Entries: len(v.manifest.Entries), Roots: len(v.manifest.Roots),
+		Stats: SummarizeManifest(*v.manifest), Warnings: v.manifest.Warnings,
 	}
 	if v.manifest.Config != nil {
 		report.ConfigSHA256 = v.manifest.Config.SHA256
@@ -648,6 +650,10 @@ func VerifyArchiveFileWithOptions(path string, key []byte, expectedSHA string, o
 		return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 打开归档 %q 失败: %w", path, err)
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 读取归档 %q 元数据失败: %w", path, err)
+	}
 	h := sha256.New()
 	raw := io.TeeReader(f, h)
 	rd, err := OpenArchiveReader(raw, key)
@@ -661,12 +667,12 @@ func VerifyArchiveFileWithOptions(path string, key []byte, expectedSHA string, o
 	if _, derr := io.Copy(io.Discard, raw); derr != nil {
 		return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 读取归档剩余数据失败: %w", derr)
 	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	report.ArchiveSHA256 = actual
+	report.ArchiveBytes = fi.Size()
 	expected := strings.TrimSpace(expectedSHA)
-	if expected != "" {
-		actual := hex.EncodeToString(h.Sum(nil))
-		if !strings.EqualFold(expected, actual) {
-			return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
-		}
+	if expected != "" && !strings.EqualFold(expected, actual) {
+		return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 归档 sha256 不匹配: 期望 %s 实际 %s", expected, actual)
 	}
 	return manifest, report, nil
 }

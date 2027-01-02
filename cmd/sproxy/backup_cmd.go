@@ -518,8 +518,11 @@ func runBackupVerify(opts backupVerifyOptions, out io.Writer) (retErr error) {
 	}
 	fmt.Fprintf(out, "校验通过：%s（format=%s profile=%s entries=%d roots=%d）\n",
 		archive, rep.Format, rep.Profile, rep.Entries, rep.Roots)
-	fmt.Fprintf(out, "统计：entries=%d files=%d dirs=%d symlinks=%d hardlinks=%d total_bytes=%d\n",
-		rep.Stats.Entries, rep.Stats.Files, rep.Stats.Dirs, rep.Stats.Symlinks, rep.Stats.Hardlinks, rep.Stats.TotalBytes)
+	if rep.ArchiveSHA256 != "" {
+		fmt.Fprintf(out, "sha256：%s\n", rep.ArchiveSHA256)
+	}
+	fmt.Fprintf(out, "统计：entries=%d files=%d dirs=%d symlinks=%d hardlinks=%d total_bytes=%d archive_bytes=%d\n",
+		rep.Stats.Entries, rep.Stats.Files, rep.Stats.Dirs, rep.Stats.Symlinks, rep.Stats.Hardlinks, rep.Stats.TotalBytes, rep.ArchiveBytes)
 	for _, w := range rep.Warnings {
 		fmt.Fprintf(out, "  warning: %s\n", w)
 	}

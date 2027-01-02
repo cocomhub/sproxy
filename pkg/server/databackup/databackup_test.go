@@ -1029,3 +1029,42 @@ func TestCollectExternalFiles_WarnsExcludedLoggingAndBinary(t *testing.T) {
 		t.Fatalf("应告警未纳入的 logging.file/binary_path: %s", joined)
 	}
 }
+
+func TestVerifyArchiveFile_ReportsDigestSizeAndMetadata(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := &config.Config{StorageRoot: root, ConfigVersion: 1}
+	if err := os.MkdirAll(filepath.Join(root, "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "user", "a.txt"), []byte("verify-meta"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(cfg, ProfileFull)
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	var buf bytes.Buffer
+	if _, cerr := Create(context.Background(), plan, CreateOptions{
+		ToolVersion: "test", ConfigVersion: cfg.ConfigVersion, ConfigPath: "sproxy.yaml", ConfigData: []byte("storage_root: " + root + "\n"),
+	}, &buf); cerr != nil {
+		t.Fatalf("Create: %v", cerr)
+	}
+	archive := filepath.Join(t.TempDir(), "a.tar.gz")
+	if werr := os.WriteFile(archive, buf.Bytes(), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	_, rep, err := VerifyArchiveFile(archive, nil, "")
+	if err != nil {
+		t.Fatalf("VerifyArchiveFile: %v", err)
+	}
+	if rep.ArchiveSHA256 != sha256Hex(buf.Bytes()) {
+		t.Fatalf("ArchiveSHA256=%q want %q", rep.ArchiveSHA256, sha256Hex(buf.Bytes()))
+	}
+	if rep.ArchiveBytes != int64(buf.Len()) {
+		t.Fatalf("ArchiveBytes=%d want %d", rep.ArchiveBytes, buf.Len())
+	}
+	if rep.SourceOS == "" || rep.CreatedAt == "" {
+		t.Fatalf("缺少 source_os/created_at: %+v", rep)
+	}
+}
