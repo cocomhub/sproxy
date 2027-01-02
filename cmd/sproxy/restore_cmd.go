@@ -289,6 +289,9 @@ func emitRestoreReport(out io.Writer, jsonOut bool, report *databackup.RestoreRe
 		return json.NewEncoder(out).Encode(report)
 	}
 	fmt.Fprintf(out, "恢复完成：profile=%s archive=%s\n", report.Profile, report.ArchivePath)
+	if report.ArchiveSHA256 != "" {
+		fmt.Fprintf(out, "sha256：%s\n", report.ArchiveSHA256)
+	}
 	fmt.Fprintf(out, "统计：entries=%d files=%d dirs=%d symlinks=%d hardlinks=%d total_bytes=%d\n",
 		report.Stats.Entries, report.Stats.Files, report.Stats.Dirs, report.Stats.Symlinks, report.Stats.Hardlinks, report.Stats.TotalBytes)
 	for _, r := range report.Roots {

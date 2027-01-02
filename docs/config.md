@@ -98,7 +98,7 @@ tls:
 - **归档加密密钥的跨平台权限**：Windows 创建归档时使用 `--encrypt-key-file`，把同一 32B 密钥文件拿到 Linux/macOS 恢复时，需先放到 POSIX 文件系统并 `chmod 600`（WSL 从 `/mnt/c` 看到的 drvfs 文件常呈 0666，会触发“权限过宽”拒绝；直接复制到 Linux 文件系统后 chmod 即可）。错误信息会提示 `chmod 600 <path>`；密钥文件禁止位于备份 root 内且必须恰好 32 字节。
 - **`restore apply` 单次完整预校验**：`restore apply` 在 prepare/plan 阶段完成一次完整归档校验与摘要核对后，使用该 plan 直接进入事务提取（`ApplyRestoreWithPlan`）；提取阶段仍逐条校验 tar 结构、大小、sha256、mtime、config 摘要与 gzip 尾部，避免大归档被完整预校验读取两遍（提取仍需读取归档内容一次）。
 - **备份一致性边界**：备份是离线文件级拷贝而非文件系统原子快照（不使用 VSS/LVM）；复制时校验大小/mtime 未变并在提取/校验阶段按 manifest 校验大小/sha256/mtime，但**无法检测**「大小与 mtime 完全相同且备份过程中被原地改写」的极端并发写；严格一致场景请先停写/静默存储与外部挂载再执行 `backup create --verify`。外部 StateStore/集群状态需由运维独立生成快照并通过 `--external-state-snapshot` 纳入；特殊文件/junction 等不支持条目会 fail-closed 拒绝，不会静默遗漏。
-- **`restore apply` paths-out 报告**：`--json` 报告新增 `paths_out` 字段，文本输出打印 `paths-out -> <路径>`；若数据/配置已成功切换但随后写 `--paths-out` 失败，错误会明确说明恢复已完成并列出 bindings，便于人工补写。
+- **`restore apply` 报告**：`--json` 报告包含 `archive_sha256`（提供 sidecar/`--sha256` 时）与 `paths_out` 字段，文本输出打印 `sha256：...`（如有）与 `paths-out -> <路径>`；若数据/配置已成功切换但随后写 `--paths-out` 失败，错误会明确说明恢复已完成并列出 bindings，便于人工补写。
 - **restore 辅助路径互斥**：`restore plan/apply` 拒绝归档、`--config-out`、`--journal`、`--paths-out` 任意两者使用同一路径（避免恢复时互相覆盖，特别是 `--force` 下 paths-out 覆盖配置/归档）；并校验它们都不位于任何恢复目标 root 内。
 - **restore 目标/辅助路径父目录可写预检**：`restore plan/apply` 预检除挂载点/剩余空间外，还会在 POSIX 平台检查目标、`--config-out`、`--journal`、`--paths-out` 的父目录（最近存在祖先）是否可写/可访问（`W_OK|X_OK`），避免归档校验与解包完成后才因只读父目录失败；Windows ACL 无法由权限位可靠判断，仍由 staging 实际写入时报错。
 - **restore journal 路径唯一性与互斥校验**：读取 journal 时拒绝重复、冲突或互相包含/重叠的路径（任意 target / staging / pre_restore / config 路径不得相等也不得互相嵌套），防止被篡改或损坏的 journal 让回滚误删/误移其它目标；同时预校验所有 target/config 的 state 是否合法（未知状态直接拒绝，不进入会部分回滚的流程）。

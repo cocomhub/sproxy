@@ -2103,13 +2103,17 @@ func TestApplyRestore_ChecksArchiveSHA256AtApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplyRestore(context.Background(), archive, RestoreOptions{
+	rep, err := ApplyRestore(context.Background(), archive, RestoreOptions{
 		TargetMap:     map[string]string{"storage": target},
 		ConfigOut:     cfgOut,
 		JournalPath:   journal,
 		ArchiveSHA256: sum,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("正确摘要应恢复成功: %v", err)
+	}
+	if rep.ArchiveSHA256 != sum {
+		t.Fatalf("report.ArchiveSHA256=%q want %q", rep.ArchiveSHA256, sum)
 	}
 }
 
