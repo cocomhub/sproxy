@@ -206,8 +206,8 @@ func (p Service) UpdateMetaExtra(ctx context.Context, owner string, root *storag
 	if uerr != nil {
 		return fmt.Errorf("meta: sidecar 损坏，拒绝更新: %w", uerr)
 	}
-	if sz, serr := rootfs.UserVisibleSize(root, rel); serr == nil && sz != fm.Size {
-		return fmt.Errorf("meta: 主文件大小 %d ≠ sidecar %d（疑并发覆盖），已拒绝 Extra 更新", sz, fm.Size)
+	if serr := verifyMetaContentSize(root, rel, "Extra 更新", fm); serr != nil {
+		return serr
 	}
 	applyMetaUpdateMode(ctx, fm, extra)
 	return p.writeMetaBlob(ctx, owner, root, mrel, fm)
@@ -234,13 +234,29 @@ func (p Service) UpdateMetaTags(ctx context.Context, owner string, root *storage
 	if uerr != nil {
 		return fmt.Errorf("meta: sidecar 损坏，拒绝更新标签: %w", uerr)
 	}
-	// 与 UpdateMetaExtra 同口径：主文件大小与 sidecar 不一致 ⇒ 疑并发覆盖，拒绝写陈旧基线。
-	if sz, serr := rootfs.UserVisibleSize(root, rel); serr == nil && sz != fm.Size {
-		return fmt.Errorf("meta: 主文件大小 %d ≠ sidecar %d（疑并发覆盖），已拒绝标签更新", sz, fm.Size)
+	// 与 UpdateMetaExtra 同口径：主文件缺失/大小不一致 ⇒ 拒绝写陈旧基线。
+	if serr := verifyMetaContentSize(root, rel, "标签更新", fm); serr != nil {
+		return serr
 	}
 	// 统一写入口（Extra["tags"]）——不再写历史字段，避免两份可能漂移。
 	meta.SetTags(fm, tags)
 	return p.writeMetaBlob(ctx, owner, root, mrel, fm)
+}
+
+// verifyMetaContentSize 校验主文件当前可见存在且大小与 sidecar 基线一致：
+// 缺失（孤儿 sidecar）或读取失败都拒绝更新（fail-closed），大小不一致视为并发覆盖拒绝。
+func verifyMetaContentSize(root *storage.Root, rel, verb string, fm *meta.FileMeta) error {
+	sz, serr := rootfs.UserVisibleSize(root, rel)
+	if serr != nil {
+		if errors.Is(serr, os.ErrNotExist) {
+			return fmt.Errorf("meta: 主文件不存在，拒绝%s（残留 sidecar 无内容基线）", verb)
+		}
+		return fmt.Errorf("meta: 读取主文件大小失败，拒绝%s: %w", verb, serr)
+	}
+	if sz != fm.Size {
+		return fmt.Errorf("meta: 主文件大小 %d ≠ sidecar %d（疑并发覆盖），已拒绝%s", sz, fm.Size, verb)
+	}
+	return nil
 }
 
 // applyMetaUpdateMode 按 ctx 模式把 extra 应用到 fm.Extra（单一实现，与 trusted 同语义）：
