@@ -72,6 +72,9 @@ func parseListObjectsQuery(r *http.Request, bucketName string) (listObjectsQuery
 		EncodingType: r.URL.Query().Get("encoding-type"),
 		V1:           r.URL.Query().Get("list-type") != "2",
 	}
+	if q.EncodingType != "" && q.EncodingType != "url" {
+		return listObjectsQuery{}, fmt.Errorf("s3: 不支持的 encoding-type: %q", q.EncodingType)
+	}
 	if q.V1 {
 		q.Marker = r.URL.Query().Get("marker")
 		if q.Token == "" {

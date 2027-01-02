@@ -3677,7 +3677,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
     单次扫描上限 20 万条：超过时按游标从后续键继续扫描并保持 `IsTruncated=true`，不静默漏键。
     `KeyCount` = Contents + CommonPrefixes 条目数。
     `encoding-type=url` ⇒ 键/前缀按 **S3 口径的 URL 编码**（RFC 3986，保留 `/`，空格 = `%20`），
-    并回显 `<EncodingType>url</EncodingType>`——不带该参数则原样返回（客户端解码会破坏含 `%` 的键）。
+    并回显 `<EncodingType>url</EncodingType>`——不带该参数则原样返回（客户端解码会破坏含 `%` 的键）；
+    非空且非 `url`（含大小写不符）⇒ `400`，不静默原样返回并回显未支持的编码值。
   - `GET` / `HEAD` / `PUT` / `DELETE /s3/<bucket>/<key>`：对象读/元信息/写/删；
     单对象 `DELETE` 幂等（对象不存在也返回 **204**，带 `If-Match` 且不匹配/不可知 ⇒ 412）
   - **对象属性**：`GET /s3/<bucket>/<key>?attributes` + `x-amz-object-attributes`
