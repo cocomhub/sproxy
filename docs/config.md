@@ -100,7 +100,7 @@ tls:
 - **备份一致性边界**：备份是离线文件级拷贝而非文件系统原子快照（不使用 VSS/LVM）；复制时校验大小/mtime 未变并在提取/校验阶段按 manifest 校验大小/sha256/mtime，但**无法检测**「大小与 mtime 完全相同且备份过程中被原地改写」的极端并发写；严格一致场景请先停写/静默存储与外部挂载再执行 `backup create --verify`。外部 StateStore/集群状态需由运维独立生成快照并通过 `--external-state-snapshot` 纳入；特殊文件/junction 等不支持条目会 fail-closed 拒绝，不会静默遗漏。
 - **`restore apply` paths-out 报告**：`--json` 报告新增 `paths_out` 字段，文本输出打印 `paths-out -> <路径>`；若数据/配置已成功切换但随后写 `--paths-out` 失败，错误会明确说明恢复已完成并列出 bindings，便于人工补写。
 - **restore 目标/辅助路径父目录可写预检**：`restore plan/apply` 预检除挂载点/剩余空间外，还会在 POSIX 平台检查目标、`--config-out`、`--journal`、`--paths-out` 的父目录（最近存在祖先）是否可写/可访问（`W_OK|X_OK`），避免归档校验与解包完成后才因只读父目录失败；Windows ACL 无法由权限位可靠判断，仍由 staging 实际写入时报错。
-- **restore journal 路径唯一性校验**：读取 journal 时拒绝重复/冲突路径（任意 target / staging / pre_restore / config 路径互不重合），防止被篡改或损坏的 journal 让回滚误删/误移其它目标。
+- **restore journal 路径唯一性与互斥校验**：读取 journal 时拒绝重复、冲突或互相包含/重叠的路径（任意 target / staging / pre_restore / config 路径不得相等也不得互相嵌套），防止被篡改或损坏的 journal 让回滚误删/误移其它目标。
 - **`restore recover --dry-run`**：只读校验并读取 journal，输出 archive/archive_sha256/目标数/是否含配置摘要，不修改目标、staging、journal，也不创建锁文件；用于崩溃后确认回滚对象，确认后再执行真实 `restore recover`。
 - **`.pre-restore-*` 备份保留策略**：`restore plan/apply --pre-restore-keep N`（默认 0 = 保留全部不清理）在成功恢复后，对每个目标/配置路径旁的历史 `.pre-restore-*` 备份仅保留最新 N 份（按 `.pre-restore-<时间戳>` 排序，当前新备份计入 N），其余安全删除（只读目录树先解除只读，仅处理严格匹配命名且时间戳可解析的条目）；恢复失败/回滚不清理，清理失败只写 warning 不改变恢复成功状态。
 - **进度输出 `--progress`**：`backup create --progress`、`backup verify --progress`、`restore plan --progress` 与 `restore apply --progress` 会向 stderr（独立于 `--json` stdout）按约 1 秒节流输出进度行（entries/files/dirs/symlinks/hardlinks/total_bytes/current=root/path）；首次事件立即输出，短任务也能看到；大文件（≥8 MiB）复制/校验期间按约 8 MiB 步长额外回调字节进度；回调仅报进度，失败/错误不影响归档、校验或恢复结果。

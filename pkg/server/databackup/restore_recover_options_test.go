@@ -97,3 +97,26 @@ func TestReadRestoreJournalRejectsPathCollision(t *testing.T) {
 		t.Fatalf("重复 target 路径应拒绝, got %v", err)
 	}
 }
+
+func TestReadRestoreJournalRejectsNestedTargetAndConfig(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "root")
+	j := &RestoreJournal{
+		Format: RestoreJournalFormat, StartedAt: "2026-01-01T00:00:00Z", ArchivePath: "a.tar.gz",
+		Targets: []JournalTarget{
+			{RootID: "storage", Target: target, Staging: filepath.Join(base, ".sproxy-restore-1"), State: JournalStateStaged},
+		},
+		Config: &JournalFile{
+			Target: filepath.Join(target, "sproxy.yaml"), Staging: filepath.Join(target, ".sproxy-restore-config-1"),
+			State: JournalStateStaged,
+		},
+	}
+	path := filepath.Join(base, "journal.json")
+	if err := writeRestoreJournal(path, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRestoreJournal(path); err == nil || !strings.Contains(err.Error(), "路径重叠") {
+		t.Fatalf("config 位于 target 内应拒绝, got %v", err)
+	}
+}

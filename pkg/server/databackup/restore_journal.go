@@ -351,6 +351,7 @@ func journalPathClaims(j *RestoreJournal) []journalPathClaim {
 func validateJournalPathUniqueness(j *RestoreJournal) error {
 	claims := journalPathClaims(j)
 	seen := make(map[string]string, len(claims))
+	accepted := make([]journalPathClaim, 0, len(claims))
 	for _, c := range claims {
 		if c.path == "" {
 			continue
@@ -358,7 +359,20 @@ func validateJournalPathUniqueness(j *RestoreJournal) error {
 		if prev, dup := seen[c.path]; dup {
 			return fmt.Errorf("databackup: restore journal 路径冲突（%s 与 %s 指向同一路径 %q）", prev, c.label, c.path)
 		}
+		if err := checkJournalPathOverlap(accepted, c); err != nil {
+			return err
+		}
 		seen[c.path] = c.label
+		accepted = append(accepted, c)
+	}
+	return nil
+}
+
+func checkJournalPathOverlap(accepted []journalPathClaim, cur journalPathClaim) error {
+	for _, prev := range accepted {
+		if pathOverlaps(prev.path, cur.path) {
+			return fmt.Errorf("databackup: restore journal 路径重叠（%s=%q 与 %s=%q 互相包含）", prev.label, prev.path, cur.label, cur.path)
+		}
 	}
 	return nil
 }
