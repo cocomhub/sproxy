@@ -3309,7 +3309,8 @@ query 参数：`path`（必填）、**`size`**（直传对象字节数，非负�
   审计面板据此提示「还有更早的历史（增大 limit 或缩小 since）」，而不是让人以为事件只有这些。
 
 query 参数：
-- `limit`：非负整数（默认 100，>500 clamp 到 500；非法回落默认）
+- `limit`：非负整数（缺省 100，>500 clamp 到 500；`0` 返回空页且仍有历史时 `truncated=true`；
+  非整数/负数 ⇒ `400`，不再静默回落默认）
 - `action` / `actor` / `mesh` / **`volume`**：过滤（`action` 支持前缀匹配，其余精确相等；空值不过滤）；`volume` 筛选兼容旧条目：条目 `volume` 为空时回退匹配 `detail` 中的 `volume=` 归属
 - `since`：RFC3339 时间，仅返回该时刻之后（`TS.After`）的事件；解析失败 400
 
