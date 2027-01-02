@@ -105,6 +105,9 @@ func (b *EventBus) ring(owner string) *eventRing {
 // Subscribe 注册 owner 的订阅者：返回事件 chan、当前游标、取消函数。
 // chan 容量 64；慢消费被断开（不阻塞 publish）。
 func (b *EventBus) Subscribe(owner string) (<-chan FileEvent, uint64, func()) {
+	if b == nil {
+		return nil, 0, func() {}
+	}
 	r := b.ring(owner)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -123,6 +126,9 @@ func (b *EventBus) Subscribe(owner string) (<-chan FileEvent, uint64, func()) {
 // Replay 返回 lastCursor 之后的事件（重连回放）。
 // 返回 (事件列表, 最新游标, 是否在缓冲范围内)；落后过多滚出缓冲时 ok=false。
 func (b *EventBus) Replay(owner string, lastCursor uint64) ([]FileEvent, uint64, bool) {
+	if b == nil {
+		return nil, 0, false
+	}
 	r := b.ring(owner)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -144,13 +150,16 @@ func (b *EventBus) Replay(owner string, lastCursor uint64) ([]FileEvent, uint64,
 // eventsHandler 处理 GET /api/events?owner=<owner>——SSE 流。
 // 支持 Last-Event-ID 头（重连回放）；事件格式：id:<cursor>\ndata:<json>\n\n。
 func (s *Service) HandleEvents(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		http.Error(w, "事件流未装配", http.StatusServiceUnavailable)
+		return
+	}
 	owner, ok := s.subscribedOwner(w, r)
 	if !ok {
 		return
 	}
-	fl, ok := w.(http.Flusher)
+	fl, ok := requireSSEFlusher(w)
 	if !ok {
-		http.Error(w, "SSE 不支持", http.StatusInternalServerError)
 		return
 	}
 	hdr := w.Header()
@@ -160,16 +169,7 @@ func (s *Service) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	hdr.Set("X-Accel-Buffering", "no")
 
 	bus := s.Bus()
-	// 重连回放：Last-Event-ID 头指定游标起点。
-	if leid := r.Header.Get("Last-Event-ID"); leid != "" {
-		if last, err := strconv.ParseUint(leid, 10, 64); err == nil {
-			if evs, _, ok := bus.Replay(owner, last); ok {
-				for _, ev := range evs {
-					writeSSEEvent(w, fl, ev)
-				}
-			}
-		}
-	}
+	replayLastEventID(w, fl, r, owner, bus)
 
 	ch, _, cancel := bus.Subscribe(owner)
 	defer cancel()
@@ -187,6 +187,35 @@ func (s *Service) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// replayLastEventID 按 Last-Event-ID 头回放指定游标之后的历史事件（非法头忽略）。
+func replayLastEventID(w http.ResponseWriter, fl http.Flusher, r *http.Request, owner string, bus *EventBus) {
+	leid := r.Header.Get("Last-Event-ID")
+	if leid == "" {
+		return
+	}
+	last, err := strconv.ParseUint(leid, 10, 64)
+	if err != nil {
+		return
+	}
+	evs, _, ok := bus.Replay(owner, last)
+	if !ok {
+		return
+	}
+	for _, ev := range evs {
+		writeSSEEvent(w, fl, ev)
+	}
+}
+
+// requireSSEFlusher 断言 ResponseWriter 支持 Flush；不支持时写 500 并返回 false。
+func requireSSEFlusher(w http.ResponseWriter) (http.Flusher, bool) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "SSE 不支持", http.StatusInternalServerError)
+		return nil, false
+	}
+	return fl, true
 }
 
 // subscribedOwner 解析并授权 SSE 订阅 owner（失败已回包）。
@@ -225,6 +254,9 @@ type Snapshot = api.FileEvent
 
 // DrainFileEvents 拉取全部 owner ring 的事件快照（桥接/测试用；只读不消费）。
 func (b *EventBus) DrainFileEvents() []Snapshot {
+	if b == nil {
+		return nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []Snapshot
