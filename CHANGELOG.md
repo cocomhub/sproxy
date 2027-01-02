@@ -12,6 +12,39 @@ SPDX-License-Identifier: Apache-2.0
 > `Fixed` 修复 / `Security` 安全。0.1.0–0.11.0 的版本 tag 按提交时间线回溯建立，
 > 每个版本对应的提交范围见文末链接。
 
+## [0.34.0](https://github.com/cocomhub/sproxy/compare/v0.33.0...v0.34.0) (2027-01-02)
+
+
+### Added
+
+* **mcp:** 扩充分享/同步/重复文件工具至 13 个 ([#2994](https://github.com/cocomhub/sproxy/issues/2994)) ([0f866f7](https://github.com/cocomhub/sproxy/commit/0f866f78267268658a18b6d1f48d955fd1f51cfa))
+* **mcp:** 新增 events_watch 短时订阅文件事件工具 ([#2999](https://github.com/cocomhub/sproxy/issues/2999)) ([1619c9f](https://github.com/cocomhub/sproxy/commit/1619c9f17ea21e11de72002264ddb5074caa85e6))
+* **sclient:** 新增 dedup 子命令查询重复文件报告 ([#2985](https://github.com/cocomhub/sproxy/issues/2985)) ([dc7e34a](https://github.com/cocomhub/sproxy/commit/dc7e34ab90fc456250c777f488b6f87527004a0a))
+
+
+### Fixed
+
+* **auditview:** 审计列表 limit 非负整数语义（0 返回空页，非法 400） ([#2998](https://github.com/cocomhub/sproxy/issues/2998)) ([72b1c25](https://github.com/cocomhub/sproxy/commit/72b1c25a4e664e74420269ab008c87ce417ea63d))
+* **cloudtasks:** 任务/组恢复请求体严格解析（空体允许，畸形/未知字段/尾随 400） ([#2987](https://github.com/cocomhub/sproxy/issues/2987)) ([9c32149](https://github.com/cocomhub/sproxy/commit/9c32149739d000df460f9190cbe8cfe057bdc1cc))
+* **cloudtasks:** 归档名归一把 Windows 反斜杠也视为分隔符（跨平台一致） ([#2983](https://github.com/cocomhub/sproxy/issues/2983)) ([b324711](https://github.com/cocomhub/sproxy/commit/b324711fc5aaf34ab8b2173a4321f77f14cd0614))
+* **credentials:** renew 请求体限长并拒绝尾随内容（历史字段仍忽略） ([#2997](https://github.com/cocomhub/sproxy/issues/2997)) ([1232c73](https://github.com/cocomhub/sproxy/commit/1232c73b635a9e402d3b59bdf9dd20bd574fa07e))
+* **dav:** WebDAV LOCK 按 owner/卷共享锁系统，跨请求生效 ([#2989](https://github.com/cocomhub/sproxy/issues/2989)) ([1fa14e5](https://github.com/cocomhub/sproxy/commit/1fa14e59b533be4a6db3d127f3cf11949e8249c8))
+* **issues:** nil *API 的 Snapshot/audit 不再 panic；覆盖率 93.3%→96.4% ([#2986](https://github.com/cocomhub/sproxy/issues/2986)) ([de0667c](https://github.com/cocomhub/sproxy/commit/de0667cfce424d4db8f53c9dc7ed6ba1affd1280))
+* **mcp:** SSE 异步工具调用使用会话 context，拒绝超大请求体 ([#2996](https://github.com/cocomhub/sproxy/issues/2996)) ([4035450](https://github.com/cocomhub/sproxy/commit/40354501fd43fbb4dbec35be69da18a72199fa89))
+* **ops:** /api/stats 管理员角色优先于 actor（SproxySig admin 仍见全局聚合） ([#2995](https://github.com/cocomhub/sproxy/issues/2995)) ([f705cd8](https://github.com/cocomhub/sproxy/commit/f705cd8d12f4950efb73737ffd6b4474ebf1e87d))
+* **s3:** ListObjects 不支持的 encoding-type 显式 400（不再回显假编码） ([#2992](https://github.com/cocomhub/sproxy/issues/2992)) ([8a02704](https://github.com/cocomhub/sproxy/commit/8a0270489cf2f08d5c389a1701a0d072f260a949))
+* **s3:** ListObjects 显式 max-keys=0 返回空页（不再回落默认 1000） ([#2981](https://github.com/cocomhub/sproxy/issues/2981)) ([62a8de3](https://github.com/cocomhub/sproxy/commit/62a8de30625eb7bdaa86ef2085a7e350e9bafa55))
+* **volumecache:** 单卷缓存状态读面补卷 ACL（防越权读他人私有卷统计） ([#2991](https://github.com/cocomhub/sproxy/issues/2991)) ([74a0c6b](https://github.com/cocomhub/sproxy/commit/74a0c6b1b477f8bf4f5ad2aedc341d52e0a9badb))
+
+
+### Changed
+
+* **authn:** 补 OwnerVisible 三态与会话管理 TTL/KeyLen/密钥回落（覆盖率 79.7%→89.1%）（[#2988](https://github.com/cocomhub/sproxy/issues/2988)） ([8f28993](https://github.com/cocomhub/sproxy/commit/8f28993ccc7ed4c2ef26218e875ffc4f70271b3c))
+* **config:** 补明文暴露判定/池生效值/斜杠路径/变量展开边界；覆盖率 93.7%→94.9% ([#2980](https://github.com/cocomhub/sproxy/issues/2980)) ([f4ab7a0](https://github.com/cocomhub/sproxy/commit/f4ab7a0de2b0b45a5236c46df359f93f761c3dcf))
+* **meta:** 补 WrapReader/单块 meta/Validate 与序列化拒绝分支（覆盖率 80.0%→88.2%）（[#2993](https://github.com/cocomhub/sproxy/issues/2993)） ([3e4312a](https://github.com/cocomhub/sproxy/commit/3e4312ae7dbe8b3a47e5313fe9bf449da7d4bbc6))
+* **storage:** 补加密卷块大小/逻辑尺寸/封印错误/变更观察者等边界（覆盖率 79.7%→85.9%）（[#2982](https://github.com/cocomhub/sproxy/issues/2982)） ([1a53600](https://github.com/cocomhub/sproxy/commit/1a536003d0769116d94faeca25129f265d0a2900))
+* **volumeexport:** 补 retryOverwrite/导入权限/导出辅助分支；覆盖率 92.4%→94.7% ([#2990](https://github.com/cocomhub/sproxy/issues/2990)) ([455e622](https://github.com/cocomhub/sproxy/commit/455e622d00ee020fed4d31c2da2956c02ba608eb))
+
 ## [0.33.0](https://github.com/cocomhub/sproxy/compare/v0.32.0...v0.33.0) (2027-01-02)
 
 
