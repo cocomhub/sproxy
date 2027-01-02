@@ -97,7 +97,7 @@ func (s *StateBackedStore) EnablePersist(root *storage.Root, rel string) {
 
 // LegacyRelPath 返回 token 对应的旧落盘文件卷内相对路径（未启用回退时为空串）。
 func (s *StateBackedStore) LegacyRelPath(token string) string {
-	if s.legacyRoot == nil {
+	if s.legacyRoot == nil || !validShareToken(token) {
 		return ""
 	}
 	return rootfs.RelJoin(s.legacyRel, token+".json")
@@ -105,6 +105,9 @@ func (s *StateBackedStore) LegacyRelPath(token string) string {
 
 // loadFromState 从 StateStore 读单条（未命中 → nil，不报错）。
 func (s *StateBackedStore) loadFromState(ctx context.Context, token string) (*Link, error) {
+	if !validShareToken(token) {
+		return nil, nil
+	}
 	data, err := s.st.Get(ctx, shareKey(token))
 	if err != nil {
 		if errors.Is(err, state.ErrKeyNotFound) {
@@ -239,6 +242,9 @@ func (s *StateBackedStore) evictLocked(ctx context.Context, keys []string) error
 
 // Peek 返回指定 token 的分享链接副本，不修改状态。
 func (s *StateBackedStore) Peek(token string) *Link {
+	if !validShareToken(token) {
+		return nil
+	}
 	ctx := context.Background()
 	link, err := s.loadFromState(ctx, token)
 	if err != nil {
@@ -260,6 +266,9 @@ func (s *StateBackedStore) Peek(token string) *Link {
 // 一次性分享：CAS(old=cur, new=nil) 删除；限量分享：CAS 递增 Downloads。
 // 返回链接信息供后续使用，如果链接无效则返回 nil。
 func (s *StateBackedStore) Consume(token string) *Link {
+	if !validShareToken(token) {
+		return nil
+	}
 	ctx := context.Background()
 	key := shareKey(token)
 	for range maxConsumeRetries {
@@ -451,6 +460,9 @@ func (s *StateBackedStore) listLegacyEntry(owner, token string, seen map[string]
 // Revoke 删除指定 token 的分享链接（StateStore + 旧 meta 双删）。
 // 多租户：owner 非空时必须与链接创建者一致，否则拒绝。
 func (s *StateBackedStore) Revoke(token, owner string) error {
+	if !validShareToken(token) {
+		return fmt.Errorf("分享链接不存在: %s", token)
+	}
 	ctx := context.Background()
 	link, err := s.loadFromState(ctx, token)
 	if err != nil {

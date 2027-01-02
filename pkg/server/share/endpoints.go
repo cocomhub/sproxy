@@ -271,6 +271,10 @@ func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing token", http.StatusBadRequest)
 		return
 	}
+	if !validShareToken(token) {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusNotFound)
+		return
+	}
 
 	src, link, ok := s.resolveAccess(w, r, token)
 	if !ok {
@@ -737,6 +741,10 @@ func (s *Service) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	if token == "" {
 		sendJSON(w, CreateResponse{Success: false, Message: "token 不能为空"}, http.StatusBadRequest)
+		return
+	}
+	if !validShareToken(token) {
+		sendJSON(w, CreateResponse{Success: false, Message: fmt.Sprintf("分享链接不存在: %s", token)}, http.StatusNotFound)
 		return
 	}
 

@@ -211,7 +211,7 @@ func (s *Store) restoreShareLinks(now time.Time, entries []os.DirEntry) {
 
 // persistRel 返回 token 对应的持久化文件卷内相对路径（未启用持久化时为空串）。
 func (s *Store) persistRel(token string) string {
-	if s.root == nil {
+	if s.root == nil || !validShareToken(token) {
 		return ""
 	}
 	return rootfs.RelJoin(s.rel, token+".json")
@@ -221,6 +221,10 @@ func (s *Store) persistRel(token string) string {
 // 落盘失败仅记 Warn——分享链接是易失资源，失败不阻塞业务路径（与 checksum 重试不同）。
 func (s *Store) PersistWrite(link *Link) {
 	if s.root == nil {
+		return
+	}
+	if !validShareToken(link.Token) {
+		s.logger.Warn("分享持久化拒绝非法 token", "token", link.Token)
 		return
 	}
 	data, err := json.Marshal(link.ToPersist())
@@ -262,7 +266,11 @@ func (s *Store) persistRemove(token string) {
 	if s.root == nil {
 		return
 	}
-	if err := s.root.Remove(s.persistRel(token)); err != nil && !os.IsNotExist(err) {
+	rel := s.persistRel(token)
+	if rel == "" {
+		return
+	}
+	if err := s.root.Remove(rel); err != nil && !os.IsNotExist(err) {
 		s.logger.Warn("分享持久化删除失败", "token", token, "error", err)
 	}
 }
@@ -415,6 +423,9 @@ func (s *Store) evictIfFullLocked(token string, link *Link) bool {
 
 // Peek 返回指定 token 的分享链接副本，不修改状态（不计数、不删除）。
 func (s *Store) Peek(token string) *Link {
+	if !validShareToken(token) {
+		return nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	link, ok := s.links[token]
@@ -428,6 +439,9 @@ func (s *Store) Peek(token string) *Link {
 // Consume 原子性地检查并消费一个分享链接。
 // 返回链接信息供后续使用，如果链接无效则返回 nil。
 func (s *Store) Consume(token string) *Link {
+	if !validShareToken(token) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -486,6 +500,9 @@ func (s *Store) List(owner string) []*Link {
 // 空 owner（admin/未认证）仍可撤销任意分享（保持未认证部署兼容）。
 // 链接不存在返回 error（幂等撤销语义不变）。
 func (s *Store) Revoke(token, owner string) error {
+	if !validShareToken(token) {
+		return fmt.Errorf("分享链接不存在: %s", token)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
