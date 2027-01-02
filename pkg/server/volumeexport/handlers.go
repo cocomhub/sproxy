@@ -35,6 +35,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -703,12 +704,29 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 	// 条目名，**写盘路径**剥离 user/ 前缀传用户相对路径（files.WriteFile 的
 	// resolveWritePath 会再做 UserRel 映射——传含 user/ 的路径会落到 user/user/ 子目录
 	// 且覆盖探测恒 miss）。
+	slashName := filepath.ToSlash(ic.name)
+	if !strings.HasPrefix(slashName, "user/") {
+		ic.res.Skipped++
+		ic.res.Errors = append(ic.res.Errors, fmt.Sprintf("%s: 路径非法（导入条目必须位于 user/ 下）", ic.name))
+		return nil
+	}
 	if _, err := pathguard.ValidateFilePath(ic.name); err != nil {
 		ic.res.Skipped++
 		ic.res.Errors = append(ic.res.Errors, fmt.Sprintf("%s: 路径非法（拒绝写入卷外）: %v", ic.name, err))
 		return nil
 	}
-	userRel, _ := strings.CutPrefix(filepath.ToSlash(ic.name), "user/")
+	// ValidateFilePath 先 Clean 会折叠 `a/../b`，这里按原文段检查父段（路径穿越拒绝）。
+	if hasParentPathSegment(slashName) {
+		ic.res.Skipped++
+		ic.res.Errors = append(ic.res.Errors, fmt.Sprintf("%s: 路径非法（包含 .. 父段）", ic.name))
+		return nil
+	}
+	userRel, _ := strings.CutPrefix(slashName, "user/")
+	if userRel == "" {
+		ic.res.Skipped++
+		ic.res.Errors = append(ic.res.Errors, fmt.Sprintf("%s: 路径非法（user/ 下缺少文件名）", ic.name))
+		return nil
+	}
 
 	// manifest 校验：条目 checksum 与清单不一致 → 该条目标记失败并跳过（设计文档）。
 	contentCS, cerr := ic.blob.checksum()
@@ -767,6 +785,11 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 	}
 	ic.res.Imported++
 	return nil
+}
+
+// hasParentPathSegment 报告原始路径（已转 / 分隔）是否含 `..` 段（不依赖先 Clean）。
+func hasParentPathSegment(p string) bool {
+	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
 }
 
 // importEntryMTime 返回导入条目要恢复的 mtime（manifest.MTime 优先，回落 tar header）。
