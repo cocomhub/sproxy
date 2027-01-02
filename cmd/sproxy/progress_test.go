@@ -34,6 +34,20 @@ func TestBackupRestoreCLI_ProgressToSeparateWriter(t *testing.T) {
 	if !strings.Contains(progressOut.String(), "进度：entries=") || !strings.Contains(progressOut.String(), "current=") {
 		t.Fatalf("create 未输出进度行: %s", progressOut.String())
 	}
+	var verifyOut, verifyProgress bytes.Buffer
+	if err := runBackupVerify(backupVerifyOptions{Archive: archive, JSON: true, Progress: true, ProgressOut: &verifyProgress}, &verifyOut); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	var verified map[string]any
+	if err := json.Unmarshal(verifyOut.Bytes(), &verified); err != nil {
+		t.Fatalf("verify stdout 应保持纯 JSON: %v\n%s", err, verifyOut.String())
+	}
+	if strings.Contains(verifyOut.String(), "进度：") {
+		t.Fatalf("verify 进度不应污染 JSON stdout: %s", verifyOut.String())
+	}
+	if !strings.Contains(verifyProgress.String(), "进度：entries=") {
+		t.Fatalf("verify 未输出进度行: %s", verifyProgress.String())
+	}
 	newBase := filepath.Join(base, "restored")
 	jsonOut.Reset()
 	progressOut.Reset()

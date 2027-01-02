@@ -39,7 +39,13 @@ func (p *byteProgressWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// Progress 是备份/恢复过程的轻量进度事件（按条目触发，回调实现方负责节流）。
+// VerifyOptions 控制归档校验行为。
+type VerifyOptions struct {
+	// Progress 可选：校验过程逐条目/大文件字节进度回调（回调实现方负责节流）。
+	Progress func(Progress)
+}
+
+// Progress 是备份/恢复/校验过程的轻量进度事件（按条目触发，回调实现方负责节流）。
 type Progress struct {
 	Entries    int    `json:"entries"`
 	Files      int    `json:"files"`

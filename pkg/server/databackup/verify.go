@@ -49,13 +49,18 @@ func Verify(r io.Reader) (VerifyReport, error) {
 
 // VerifyArchive 与 Verify 相同，但额外返回解析出的 Manifest（供 restore 使用）。
 func VerifyArchive(r io.Reader) (Manifest, VerifyReport, error) {
+	return VerifyArchiveWithOptions(r, VerifyOptions{})
+}
+
+// VerifyArchiveWithOptions 同 VerifyArchive，并支持进度回调。
+func VerifyArchiveWithOptions(r io.Reader, opts VerifyOptions) (Manifest, VerifyReport, error) {
 	var report VerifyReport
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return Manifest{}, report, fmt.Errorf("databackup: 非有效 gzip 归档: %w", err)
 	}
 	defer gz.Close()
-	v := &archiveVerifier{tr: tar.NewReader(gz), actual: map[string]Entry{}, roots: map[string]RootSpec{}}
+	v := &archiveVerifier{tr: tar.NewReader(gz), actual: map[string]Entry{}, roots: map[string]RootSpec{}, progressFn: opts.Progress}
 	if err := v.run(); err != nil {
 		return Manifest{}, report, err
 	}
@@ -95,6 +100,8 @@ type archiveVerifier struct {
 	configSHA    string
 	actual       map[string]Entry
 	roots        map[string]RootSpec
+	progress     Progress
+	progressFn   func(Progress)
 }
 
 func (v *archiveVerifier) run() error {
@@ -228,6 +235,10 @@ func (v *archiveVerifier) readRootEntry(name string, hdr *tar.Header) error {
 		return fmt.Errorf("databackup: 硬链接 %s/%s 指向不存在/非普通文件的 %q", rootID, rel, entry.Target)
 	}
 	v.actual[key] = entry
+	if v.progressFn != nil {
+		v.progress.record(entry)
+		v.progressFn(v.progress)
+	}
 	return nil
 }
 
@@ -240,7 +251,17 @@ func (v *archiveVerifier) decodeRootEntry(rootID, rel string, hdr *tar.Header) (
 	case tar.TypeReg:
 		e.Type = EntryTypeFile
 		sum := sha256.New()
-		n, err := io.Copy(sum, v.tr)
+		dst := io.Writer(sum)
+		if v.progressFn != nil && hdr.Size >= progressByteStep {
+			base := v.progress.TotalBytes
+			dst = newByteProgressWriter(sum, hdr.Size, func(done int64) {
+				p := v.progress
+				p.TotalBytes = base + done
+				p.Root, p.Path = rootID, rel
+				v.progressFn(p)
+			})
+		}
+		n, err := io.Copy(dst, v.tr)
 		if err != nil {
 			return Entry{}, false, fmt.Errorf("databackup: 读取 %s/%s 失败: %w", rootID, rel, err)
 		}
@@ -617,6 +638,11 @@ func ReadSHA256Sidecar(archivePath string) (string, bool, error) {
 // VerifyArchiveFile 打开归档文件并在同一次读取流中校验内容结构 + 原始字节 SHA-256。
 // expectedSHA 非空时要求磁盘字节摘要一致（大小写不敏感），避免先算摘要再另行打开的 TOCTOU。
 func VerifyArchiveFile(path string, key []byte, expectedSHA string) (Manifest, VerifyReport, error) {
+	return VerifyArchiveFileWithOptions(path, key, expectedSHA, VerifyOptions{})
+}
+
+// VerifyArchiveFileWithOptions 同 VerifyArchiveFile，并支持进度回调。
+func VerifyArchiveFileWithOptions(path string, key []byte, expectedSHA string, opts VerifyOptions) (Manifest, VerifyReport, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Manifest{}, VerifyReport{}, fmt.Errorf("databackup: 打开归档 %q 失败: %w", path, err)
@@ -628,7 +654,7 @@ func VerifyArchiveFile(path string, key []byte, expectedSHA string) (Manifest, V
 	if err != nil {
 		return Manifest{}, VerifyReport{}, err
 	}
-	manifest, report, err := VerifyArchive(rd)
+	manifest, report, err := VerifyArchiveWithOptions(rd, opts)
 	if err != nil {
 		return Manifest{}, VerifyReport{}, err
 	}
