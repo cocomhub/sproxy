@@ -84,9 +84,7 @@ func parseListObjectsQuery(r *http.Request, bucketName string) (listObjectsQuery
 		if err != nil || n < 0 {
 			return listObjectsQuery{}, fmt.Errorf("s3: 非法 max-keys: %q", raw)
 		}
-		if n > 0 {
-			q.MaxKeys = n
-		}
+		q.MaxKeys = n
 	}
 	if q.MaxKeys > s3ListDefaultMaxKeys {
 		q.MaxKeys = s3ListDefaultMaxKeys
@@ -192,6 +190,9 @@ type listItem struct {
 // scanCapped 表示底层扫描在达到上限时还有更多候选（本页返回完后仍须 IsTruncated=true +
 // NextToken，否则超过扫描上限的对象会被静默漏掉）。
 func buildListPage(keys []listEntry, q listObjectsQuery, scanCapped bool) listObjectsPage {
+	if q.MaxKeys == 0 { // max-keys=0 是显式“空页”，不得回落默认/报截断
+		return listObjectsPage{}
+	}
 	items := collapseDelimiter(sortAndFilter(keys, q), q)
 	start, end := paginateWindow(items, q)
 	page := listObjectsPage{Truncated: end < len(items) || scanCapped}
@@ -290,6 +291,9 @@ func (s *Service) s3ListObjectsV2(w http.ResponseWriter, r *http.Request) {
 
 // listObjectsPage 执行一次 ListObjects 的扫描 + 分页（抽离便于单测扫描上限/游标推进）。
 func (s *Service) listObjectsPage(ctx context.Context, tnt *storage.Tenant, q listObjectsQuery) (listObjectsPage, error) {
+	if q.MaxKeys == 0 {
+		return listObjectsPage{}, nil
+	}
 	objects, capped, err := s.gatherObjects(ctx, tnt.Root(), tnt, q)
 	if err != nil {
 		return listObjectsPage{}, err

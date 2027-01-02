@@ -3664,7 +3664,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   - `GET /s3/?list-type=2[&prefix=][&delimiter=][&max-keys=][&continuation-token=][&start-after=]`：
     ListObjectsV2（`ListBucketResult` XML）。**键空间扁平且递归**（无 delimiter ⇒ 子目录对象也在结果里）；
     `delimiter=/` ⇒ 目录聚合为 `<CommonPrefixes>`；`start-after`/`continuation-token`（与 v1 `marker`）
-    均按**聚合后的项键**比较（游标 `dir/` 不会再次返回同一公共前缀）；`max-keys` 默认/上限 1000；截断时
+    均按**聚合后的项键**比较（游标 `dir/` 不会再次返回同一公共前缀）；`max-keys` 默认/上限 1000，
+  显式 `max-keys=0` 返回空页（`MaxKeys=0`/`KeyCount=0`/`IsTruncated=false`，无续页 token）；截断时
     `IsTruncated=true` + `NextContinuationToken`（= 上页最后一个键，客户端原样回传即可）。
     单次扫描上限 20 万条：超过时按游标从后续键继续扫描并保持 `IsTruncated=true`，不静默漏键。
     `KeyCount` = Contents + CommonPrefixes 条目数。
