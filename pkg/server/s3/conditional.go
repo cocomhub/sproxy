@@ -127,7 +127,7 @@ func (s *Service) s3ObjectExists(root *storage.Root, rel string) bool {
 // 判定用 **HTTPError.Status**（类型化字段），不绑文案：`Exclusive` 的已存在错误是
 // 写内核的固定 409 分支。
 func isConflictError(err error) bool {
-	he, ok := err.(*files.HTTPError)
+	he, ok := errors.AsType[*files.HTTPError](err)
 	return ok && he.Status == http.StatusConflict
 }
 
