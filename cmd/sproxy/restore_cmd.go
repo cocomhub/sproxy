@@ -33,6 +33,8 @@ type restorePlanOptions struct {
 	AllowNoSHA256  bool
 	EncryptKeyFile string
 	JSON           bool
+	Progress       bool
+	ProgressOut    io.Writer
 }
 
 type restoreApplyOptions struct {
@@ -80,6 +82,9 @@ func newCmdRestorePlan() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.Progress && opts.ProgressOut == nil {
+				opts.ProgressOut = cmd.ErrOrStderr()
+			}
 			return runRestorePlan(opts, cmd.OutOrStdout())
 		},
 	}
@@ -97,6 +102,7 @@ func newCmdRestorePlan() *cobra.Command {
 	flags.StringVar(&opts.SHA256, "sha256", "", "显式期望归档 sha256")
 	flags.BoolVar(&opts.AllowNoSHA256, "allow-no-sha256", false, "无 sidecar/摘要时允许仅校验归档内容")
 	flags.StringVar(&opts.EncryptKeyFile, "encrypt-key-file", "", "加密归档的 32B 原始 AES-256 密钥文件")
+	flags.BoolVar(&opts.Progress, "progress", false, "向 stderr 输出校验进度（节流约 1s；不污染 --json stdout）")
 	flags.BoolVar(&opts.JSON, "json", false, "JSON 输出")
 	return cmd
 }
@@ -184,7 +190,11 @@ func buildCLIRestorePlanWithDigest(opts restorePlanOptions) (*databackup.Restore
 	if err != nil {
 		return nil, "", err
 	}
-	manifest, _, err := databackup.VerifyArchiveFile(archive, key, expectedSHA)
+	var verifyProgress func(databackup.Progress)
+	if opts.Progress && opts.ProgressOut != nil {
+		verifyProgress = newProgressReporter(opts.ProgressOut).report
+	}
+	manifest, _, err := databackup.VerifyArchiveFileWithOptions(archive, key, expectedSHA, databackup.VerifyOptions{Progress: verifyProgress})
 	if err != nil {
 		return nil, "", err
 	}
@@ -257,6 +267,7 @@ func prepareRestoreApply(opts restoreApplyOptions) (*databackup.RestorePlan, str
 		PortableConfig: opts.PortableConfig, PathsOut: opts.PathsOut, ConfigOut: opts.ConfigOut,
 		Journal: opts.Journal, Force: opts.Force, PreRestoreKeep: opts.PreRestoreKeep, SHA256: opts.SHA256,
 		AllowNoSHA256: opts.AllowNoSHA256, EncryptKeyFile: opts.EncryptKeyFile,
+		Progress: opts.Progress, ProgressOut: opts.ProgressOut,
 	})
 }
 

@@ -48,6 +48,25 @@ func TestBackupRestoreCLI_ProgressToSeparateWriter(t *testing.T) {
 	if !strings.Contains(verifyProgress.String(), "进度：entries=") {
 		t.Fatalf("verify 未输出进度行: %s", verifyProgress.String())
 	}
+	// restore plan --progress：校验阶段进度输出到独立 writer，JSON stdout 保持纯净。
+	planBase := filepath.Join(base, "plan-only")
+	var planJSON, planProgress bytes.Buffer
+	if err := runRestorePlan(restorePlanOptions{
+		Archive: archive, TargetBase: planBase, ConfigOut: filepath.Join(planBase, "sproxy.yaml"),
+		Journal: filepath.Join(planBase, "journal.json"), JSON: true, Progress: true, ProgressOut: &planProgress,
+	}, &planJSON); err != nil {
+		t.Fatalf("restore plan: %v", err)
+	}
+	var planResp map[string]any
+	if err := json.Unmarshal(planJSON.Bytes(), &planResp); err != nil {
+		t.Fatalf("restore plan stdout 应保持纯 JSON: %v\n%s", err, planJSON.String())
+	}
+	if strings.Contains(planJSON.String(), "进度：") {
+		t.Fatalf("restore plan 进度不应污染 JSON stdout: %s", planJSON.String())
+	}
+	if !strings.Contains(planProgress.String(), "进度：entries=") {
+		t.Fatalf("restore plan 未输出校验进度行: %s", planProgress.String())
+	}
 	newBase := filepath.Join(base, "restored")
 	jsonOut.Reset()
 	progressOut.Reset()
