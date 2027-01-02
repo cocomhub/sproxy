@@ -70,7 +70,7 @@ MCP 客户端配置示例：
 }
 ```
 
-### 1.4 工具清单（13 个）
+### 1.4 工具清单（14 个）
 
 | 工具 | 说明 |
 |------|------|
@@ -87,6 +87,7 @@ MCP 客户端配置示例：
 | `share_revoke` | 撤销指定 token 的分享链接（不可恢复） |
 | `sync_status` | 查询同步任务：提供 `id` 返回详情，缺省返回列表 |
 | `dedup_report` | 查询重复文件发现报告（`ledger`/`scan`，支持 `volume`/`subdir`/`max_files`） |
+| `events_watch` | 短时订阅文件变更事件流（`owner`/`last_event_id`/`timeout_ms`/`max_events`，上限 30s/1000 条） |
 
 ## 2. S3/WebDAV 直连（11.9-2，LangChain 等读取语料）
 

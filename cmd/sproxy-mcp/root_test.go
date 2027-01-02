@@ -41,8 +41,8 @@ func TestRootCmd_Flags_VolumeOptional(t *testing.T) {
 	if reg == nil {
 		t.Fatal("registry 不应为 nil")
 	}
-	if got := len(reg.List()); got != 13 {
-		t.Fatalf("工具数应为 13，实际 %d", got)
+	if got := len(reg.List()); got != 14 {
+		t.Fatalf("工具数应为 14，实际 %d", got)
 	}
 }
 
