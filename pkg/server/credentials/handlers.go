@@ -103,6 +103,28 @@ func (s *Service) GetRole(ak string) string {
 // TTL 由服务端控（cfg.CredentialTTL），wrap context 恒由服务端从调用方 AK 派生 mesh。
 type renewCredentialRequest struct{}
 
+// decodeRenewBody 受限解析 renew 请求体：空体允许；历史字段仍忽略（兼容）；
+// 但必须有大小上限（防超大 body）、畸形 JSON/尾部多余内容一律拒绝（不得静默续租）。
+func decodeRenewBody(w http.ResponseWriter, r *http.Request) error {
+	if r.Body == nil {
+		return nil
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, MaxCredentialsBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	var req renewCredentialRequest
+	err := dec.Decode(&req)
+	if errors.Is(err, io.EOF) { // 空体等价 {}
+		return nil
+	}
+	if err != nil {
+		return errors.New(msgInvalidRequestBody)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New(msgInvalidRequestBody)
+	}
+	return nil
+}
+
 type RenewCredentialResponse = accesskey.RenewCredentialResponse
 
 // renewCredentialHandler 处理 POST /api/credentials/{ak}/renew——为调用方的 AK 追加
@@ -134,13 +156,10 @@ func (s *Service) HandleRenewCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// 解析 body：只取白名单字段（当前空，任何字段都被忽略）；body 为空也允许。
-	var req renewCredentialRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			sendJSONResponse(w, map[string]any{"error": msgInvalidRequestBody}, http.StatusBadRequest)
-			return
-		}
+	// 解析 body：历史字段忽略（兼容）；空体允许；大小/尾部/畸形受 decodeRenewBody 约束。
+	if err := decodeRenewBody(w, r); err != nil {
+		sendJSONResponse(w, map[string]any{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		return
 	}
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)

@@ -1636,6 +1636,9 @@ Hub 统计。
 
 轮换 AK 条目。
 
+- 请求体可选（≤ 1 KiB）：空体等价 `{}`；历史字段（如 `ttl`/`mesh`）仍忽略（TTL 与 wrap context
+  由服务端控制）；畸形 JSON / 尾部多余内容 / 超过上限 ⇒ `400`（不执行续租）。
+
 ### GET /api/credentials/{ak}/sk
 
 列出某 AK 下的 SK 条目（含 skey-id）。
