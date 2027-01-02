@@ -94,3 +94,29 @@ func TestBuildRestorePlan_PreflightRejectsUnwritableParent(t *testing.T) {
 		t.Fatalf("只读父目录应在 plan 阶段拒绝, got %v", err)
 	}
 }
+
+func TestBuildRestorePlan_PreflightRejectsUnwritableConfigOutputParent(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("需要 POSIX 非 root 权限检查")
+	}
+	base := t.TempDir()
+	locked := filepath.Join(base, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	manifest := Manifest{
+		Format: Format, Profile: ProfileConfig,
+		Config: &ConfigRecord{OriginalPath: filepath.Join(base, "old.yaml"), ArchivePath: "config/sproxy.yaml", Size: 1, SHA256: "aa"},
+	}
+	_, err := BuildRestorePlan("a.tar.gz", manifest, RestoreOptions{
+		ConfigOut: filepath.Join(locked, "sproxy.yaml"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "不可写") {
+		t.Fatalf("只读父目录下的配置输出应在 plan 阶段拒绝, got %v", err)
+	}
+}

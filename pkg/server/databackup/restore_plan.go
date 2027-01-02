@@ -196,6 +196,29 @@ func validateRestorePathSafety(plan *RestorePlan) error {
 		canonicalRootPath(plan.ConfigOut) == canonicalRootPath(plan.JournalPath) {
 		return errors.New("databackup: 配置文件输出不能与恢复 journal 使用同一路径")
 	}
+	for _, item := range []struct{ label, path string }{
+		{"配置文件输出", plan.ConfigOut},
+		{"恢复 journal", plan.JournalPath},
+		{"paths-out", plan.PathsOut},
+	} {
+		if err := validateRestoreAuxPathWritable(item.label, item.path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateRestoreAuxPathWritable(label, path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	parent, err := nearestExistingDir(filepath.Dir(canonicalRootPath(path)))
+	if err != nil {
+		return fmt.Errorf("databackup: %s %q 父目录预检失败: %w", label, path, err)
+	}
+	if werr := checkDirWritable(parent); werr != nil {
+		return fmt.Errorf("databackup: %s %q 不可写: %w", label, path, werr)
+	}
 	return nil
 }
 
