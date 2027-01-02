@@ -27,7 +27,7 @@ import (
 // 有界 ring（200 条），`limit` 只是本页截断——不标注的话 UI 会把「只给了最近 N 条」显示成
 // 「这就是全部」（读面说谎，与 `/api/audit`/`/api/files/search` 的 truncated 同一契约）。
 func (s *Service) NotifyHistoryHandler(w http.ResponseWriter, r *http.Request) {
-	if s.center == nil {
+	if s == nil || s.center == nil {
 		http.Error(w, "notify 未启用", http.StatusBadRequest)
 		return
 	}
@@ -59,7 +59,7 @@ func sliceNotifyHistory(all []HistoryEntry, limit int) (entries []HistoryEntry, 
 // notifyTestHandler 触发渠道自检（POST /api/notify/test?channel=wecom）。
 // 无 channel 参数 → 全部已注册渠道。返回各渠道测试结果。
 func (s *Service) NotifyTestHandler(w http.ResponseWriter, r *http.Request) {
-	if s.center == nil {
+	if s == nil || s.center == nil {
 		http.Error(w, "notify 未启用", http.StatusBadRequest)
 		return
 	}
@@ -133,7 +133,7 @@ func feedMaxEntries(cfg *config.Config) int {
 // notifyFeedHandler 返回最近通知 RSS/Atom（GET /api/notify/feed?format=rss|atom）。
 // feed_token 非空时强制 token 门禁（401 空 body）；notify 未启用 → 400。
 func (s *Service) NotifyFeedHandler(w http.ResponseWriter, r *http.Request) {
-	if s.center == nil {
+	if s == nil || s.center == nil {
 		http.Error(w, "notify 未启用", http.StatusBadRequest)
 		return
 	}
