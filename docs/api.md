@@ -923,6 +923,8 @@ n
 - 响应：`{"success": true, "message": "已恢复"}`
 - 错误：`400` file 为空；条目不存在/目标已存在等 → `files.HTTPError` 状态直传；其它 `500`
   `{"success": false, "message": "恢复失败"}`（并记服务端 error 日志）
+- 事务性：主文件与同代 meta sidecar 一起恢复；sidecar 搬回失败 ⇒ `500` 且主文件回滚到回收站原条目
+  （不静默留下无 sidecar 的「半个恢复」，修复后可重试）
 
 ### DELETE /api/trash?file=&volume=
 
