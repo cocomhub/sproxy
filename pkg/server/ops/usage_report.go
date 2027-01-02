@@ -100,12 +100,15 @@ func (u *UsageReport) listTenantIDs() []string {
 //
 // 返回 (目标 owner, 是否全部, 是否放行)。
 func (u *UsageReport) allowedOwner(r *http.Request) (owner string, all, ok bool) {
-	actor := authn.ActorFrom(r.Context())
+	rawActor := authn.ActorFrom(r.Context())
+	actor := storage.NormalizeOwner(rawActor)
 	reqOwner := strings.TrimSpace(r.URL.Query().Get("owner"))
-	admin := u.isAdminRequest(r, actor)
+	admin := u.isAdminRequest(r, rawActor)
 	if reqOwner != "" {
-		if reqOwner == actor || admin {
-			return storage.NormalizeOwner(reqOwner), false, true
+		normReq := storage.NormalizeOwner(reqOwner)
+		// 双方都按 anonymous 归一后比较（未认证 actor 空串 vs 显式 owner=anonymous）。
+		if normReq == actor || admin {
+			return normReq, false, true
 		}
 		return "", false, false
 	}
