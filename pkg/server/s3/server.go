@@ -257,6 +257,18 @@ func (s *Service) s3HandleEmptyKey(w http.ResponseWriter, r *http.Request) {
 	// 语义按方法定（2026-12-04 审计）：此前 HEAD 恒 200、GET 恒 ListBuckets、其余 400
 	// 「key 不能为空」——Create/Delete Bucket 回 400 会让工具把「不支持」误读成「参数错误」。
 	bucket := bucketSegmentOf(r)
+	// 命名桶的桶级 HEAD/PUT/DELETE 必须先鉴权 + ACL：否则未认证客户端可用
+	// 「已知卷名 HEAD 200 / 未知卷名 401」枚举已装配卷名（含他人私有用户卷）。
+	if bucket != "" && r.Method != http.MethodGet {
+		owner := s.s3AuthOwner(w, r, nil)
+		if owner == "" {
+			return
+		}
+		if s.TenantFor(owner, r) == nil {
+			http.Error(w, "s3: 桶不存在或无权访问", http.StatusNotFound)
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodHead:
 		w.WriteHeader(http.StatusOK)
