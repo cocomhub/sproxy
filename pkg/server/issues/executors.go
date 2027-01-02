@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
@@ -290,7 +291,15 @@ func runBlobCleanup(ctx context.Context, d ExecutorDeps, it Item) error {
 		return fmt.Errorf("未注入 blob 删除能力（DeleteBlob 为空），无法执行清理")
 	}
 	if err := d.DeleteBlob(ctx, it.Volume, it.Path); err != nil {
-		return err
+		// 幂等：对象已不存在（已被其他清理路径删掉）同样算收敛，不得继续退避重试到转人工。
+		// 物理 FS 的 Delete（如 LocalFS.Delete）对缺失对象返回 fs.ErrNotExist，
+		// 因此必须在执行器这一层把「不存在」归一为成功。
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		d.log().Info("待处理事项重试成功：残留 blob 已不存在（视为已清理）",
+			"volume", it.Volume, "blob", it.Path, "kind", string(it.Kind))
+		return nil
 	}
 	d.log().Info("待处理事项重试成功：已删除残留 blob",
 		"volume", it.Volume, "blob", it.Path, "kind", string(it.Kind))
