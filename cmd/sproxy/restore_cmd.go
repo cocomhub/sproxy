@@ -240,7 +240,7 @@ func applyPreparedRestore(ctx context.Context, opts restoreApplyOptions, plan *d
 	if opts.Progress {
 		progressFn = newProgressReporter(opts.ProgressOut).report
 	}
-	report, err := databackup.ApplyRestore(ctx, filepath.Clean(opts.Archive), databackup.RestoreOptions{
+	report, err := databackup.ApplyRestoreWithPlan(ctx, filepath.Clean(opts.Archive), plan, databackup.RestoreOptions{
 		TargetMap: planTargetMap(plan), TargetBase: opts.TargetBase, TargetOS: opts.TargetOS,
 		PortableConfig: opts.PortableConfig, PathsOut: opts.PathsOut,
 		ConfigOut: opts.ConfigOut, JournalPath: opts.Journal,

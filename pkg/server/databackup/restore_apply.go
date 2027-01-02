@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,6 +44,14 @@ func ApplyRestore(ctx context.Context, archivePath string, opts RestoreOptions) 
 	return applyRestoreWithHooks(ctx, archivePath, opts, restoreHooks{})
 }
 
+// ApplyRestoreWithPlan 使用已校验归档构建的 plan 直接执行恢复。
+// 调用方必须已用 VerifyArchiveFile 校验同一 archivePath 并用 BuildRestorePlan 得到 plan；
+// 提取阶段仍会按 plan.Manifest 逐条校验 tar 结构、大小、sha256、mtime、config 摘要与 gzip 尾部，
+// 但不再做一遍完整归档预校验（避免大归档重复读取）。
+func ApplyRestoreWithPlan(ctx context.Context, archivePath string, plan *RestorePlan, opts RestoreOptions) (*RestoreReport, error) {
+	return applyRestorePlanWithHooks(ctx, archivePath, plan, opts, restoreHooks{})
+}
+
 func applyRestoreWithHooks(ctx context.Context, archivePath string, opts RestoreOptions, hooks restoreHooks) (*RestoreReport, error) {
 	manifest, _, err := VerifyArchiveFile(archivePath, opts.EncryptKey, opts.ArchiveSHA256)
 	if err != nil {
@@ -50,6 +60,19 @@ func applyRestoreWithHooks(ctx context.Context, archivePath string, opts Restore
 	plan, err := BuildRestorePlan(archivePath, manifest, opts)
 	if err != nil {
 		return nil, err
+	}
+	return applyRestorePlanWithHooks(ctx, archivePath, plan, opts, hooks)
+}
+
+func applyRestorePlanWithHooks(ctx context.Context, archivePath string, plan *RestorePlan, opts RestoreOptions, hooks restoreHooks) (*RestoreReport, error) {
+	if plan == nil {
+		return nil, errors.New("databackup: plan 为空")
+	}
+	if plan.Manifest.Format != Format {
+		return nil, fmt.Errorf("databackup: plan manifest 格式非法 %q", plan.Manifest.Format)
+	}
+	if plan.ArchivePath != "" && filepath.Clean(plan.ArchivePath) != filepath.Clean(archivePath) {
+		return nil, fmt.Errorf("databackup: plan 归档路径 %q 与执行路径 %q 不一致", plan.ArchivePath, archivePath)
 	}
 	locks, err := acquireRestoreLocks(restorePlanLockPaths(plan))
 	if err != nil {
@@ -181,7 +204,7 @@ func runRestoreStages(ctx context.Context, archivePath string, plan *RestorePlan
 		JournalPath: plan.JournalPath, ArchivePath: archivePath, Profile: plan.Profile,
 		Roots: plan.Roots, ConfigOut: plan.ConfigOut, Stats: SummarizeManifest(plan.Manifest), Warnings: plan.Warnings,
 	}
-	configRaw, err := extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, opts.EncryptKey, hooks, opts.Progress)
+	configRaw, err := extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, opts.EncryptKey, opts.ArchiveSHA256, hooks, opts.Progress)
 	if err != nil {
 		return nil, err
 	}
@@ -479,16 +502,18 @@ func failRestoreWithRollback(journalPath string, j *RestoreJournal, cause error,
 }
 
 func extractRestoreArchive(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte) ([]byte, error) {
-	return extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, key, restoreHooks{}, nil)
+	return extractRestoreArchiveWithHooks(ctx, archivePath, plan, journal, key, "", restoreHooks{}, nil)
 }
 
-func extractRestoreArchiveWithHooks(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte, hooks restoreHooks, progressFn func(Progress)) ([]byte, error) {
+func extractRestoreArchiveWithHooks(ctx context.Context, archivePath string, plan *RestorePlan, journal *RestoreJournal, key []byte, expectedSHA string, hooks restoreHooks, progressFn func(Progress)) ([]byte, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	rd, err := OpenArchiveReader(f, key)
+	h := sha256.New()
+	raw := io.TeeReader(f, h)
+	rd, err := OpenArchiveReader(raw, key)
 	if err != nil {
 		return nil, err
 	}
@@ -504,12 +529,43 @@ func extractRestoreArchiveWithHooks(ctx context.Context, archivePath string, pla
 	defer closeRootMap(roots)
 	configRaw, rerr := readRestoreTar(ctx, tar.NewReader(gz), roots, &plan.Manifest, hooks, progressFn)
 	if rerr != nil {
-		return nil, rerr
+		return nil, preferDigestMismatchOnError(archivePath, expectedSHA, rerr)
 	}
 	if derr := verifyGzipTail(gz); derr != nil {
 		return nil, derr
 	}
+	if derr := verifyExtractedArchiveDigest(raw, h, expectedSHA); derr != nil {
+		return nil, derr
+	}
 	return configRaw, nil
+}
+
+func checkArchiveDigest(expectedSHA, actual string) error {
+	if expectedSHA == "" || strings.EqualFold(strings.TrimSpace(expectedSHA), actual) {
+		return nil
+	}
+	return fmt.Errorf("databackup: 归档 sha256 不匹配: 期望 %s 实际 %s", expectedSHA, actual)
+}
+
+func preferDigestMismatchOnError(archivePath, expectedSHA string, cause error) error {
+	if expectedSHA != "" {
+		if actual, err := SHA256File(archivePath); err == nil {
+			if derr := checkArchiveDigest(expectedSHA, actual); derr != nil {
+				return derr
+			}
+		}
+	}
+	return cause
+}
+
+func verifyExtractedArchiveDigest(raw io.Reader, h hash.Hash, expectedSHA string) error {
+	if expectedSHA == "" {
+		return nil
+	}
+	if _, err := io.Copy(io.Discard, raw); err != nil {
+		return fmt.Errorf("databackup: 读取归档剩余数据失败: %w", err)
+	}
+	return checkArchiveDigest(expectedSHA, hex.EncodeToString(h.Sum(nil)))
 }
 
 func openStagingRoots(journal *RestoreJournal) (map[string]*os.Root, error) {
