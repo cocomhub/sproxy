@@ -141,5 +141,9 @@ func (f *remoteFS) OpenWriterAt(ctx context.Context, path string, size, mtime in
 	if out.BlockID == "" {
 		return nil, nil, fmt.Errorf("remote: 块写会话空 id")
 	}
-	return &blockWriterAt{c: f.c, ref: ref, blockID: out.BlockID}, &blockWriterAt{c: f.c, ref: ref, blockID: out.BlockID}, nil
+	// **同一个实例**同时作为 WriterAt 与 Closer 返回：Close 置 closed=true 后 WriteAt
+	// 必须立刻拒绝（此前返回两个独立实例 ⇒ 关闭后 WriteAt 的 closed 判据恒 false，
+	// 本地守卫失效、仍向已关闭会话发写请求）。
+	bw := &blockWriterAt{c: f.c, ref: ref, blockID: out.BlockID}
+	return bw, bw, nil
 }
