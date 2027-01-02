@@ -60,8 +60,9 @@ type listObjectsQuery struct {
 	MaxScan int
 }
 
-// parseListObjectsQuery 解析并归一 query 参数（非法 max-keys 回落默认值，与 AWS 一致）。
-func parseListObjectsQuery(r *http.Request, bucketName string) listObjectsQuery {
+// parseListObjectsQuery 解析并归一 query 参数：显式非法 max-keys（非整数/负数）返回错误
+// （AWS 返回 400 InvalidArgument；不得静默回落默认 1000 造成假分页）。
+func parseListObjectsQuery(r *http.Request, bucketName string) (listObjectsQuery, error) {
 	q := listObjectsQuery{
 		Prefix:       r.URL.Query().Get("prefix"),
 		Delimiter:    r.URL.Query().Get("delimiter"),
@@ -79,7 +80,11 @@ func parseListObjectsQuery(r *http.Request, bucketName string) listObjectsQuery 
 	}
 	q.MaxKeys = s3ListDefaultMaxKeys
 	if raw := r.URL.Query().Get("max-keys"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return listObjectsQuery{}, fmt.Errorf("s3: 非法 max-keys: %q", raw)
+		}
+		if n > 0 {
 			q.MaxKeys = n
 		}
 	}
@@ -89,7 +94,7 @@ func parseListObjectsQuery(r *http.Request, bucketName string) listObjectsQuery 
 	if q.MaxScan <= 0 {
 		q.MaxScan = s3ListMaxScan
 	}
-	return q
+	return q, nil
 }
 
 // listEntry 是一个候选对象（键 + 展示用元信息）。
@@ -270,7 +275,11 @@ func (s *Service) s3ListObjectsV2(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msgS3VolumeUnavailable, http.StatusBadRequest)
 		return
 	}
-	q := parseListObjectsQuery(r, bucketNameOf(r))
+	q, qerr := parseListObjectsQuery(r, bucketNameOf(r))
+	if qerr != nil {
+		http.Error(w, qerr.Error(), http.StatusBadRequest)
+		return
+	}
 	page, err := s.listObjectsPage(r.Context(), tnt, q)
 	if err != nil {
 		http.Error(w, "s3: 列目录失败", http.StatusInternalServerError)
