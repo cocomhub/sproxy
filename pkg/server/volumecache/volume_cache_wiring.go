@@ -2210,7 +2210,16 @@ type CacheSnapshotAny = any
 
 // SnapshotVolumeHandle / RestoreVolumeHandle 是以**不透明句柄**表达快照的适配方法：
 // 让 `pkg/server/uservolume` 的窄接口无需 import 本包（避免 uservolume ↔ volumecache 成环）。
-func (s *Service) SnapshotVolumeHandle(name string) any { return s.SnapshotVolume(name) }
+func (s *Service) SnapshotVolumeHandle(name string) any {
+	snap := s.SnapshotVolume(name)
+	if snap == nil {
+		// 不返回 typed-nil：`any` 里包着 nil *volumeCacheSnapshot 时 `snap == nil` 为 false，
+		// 消费方（uservolume.RestoreCache）会误走非空分支（虽当前再委托最终仍 ForgetVolume，
+		// 但接口契约「空快照 = nil」被破坏，任何 `!= nil` 校验都会误判）。
+		return nil
+	}
+	return snap
+}
 
 // RestoreVolumeHandle 用 handle 回滚缓存状态（非本包产生的句柄视为空快照 ⇒ 失效）。
 func (s *Service) RestoreVolumeHandle(name string, handle CacheSnapshotAny) {
