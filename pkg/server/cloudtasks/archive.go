@@ -169,7 +169,7 @@ func (s *Service) ArchiveTask(w http.ResponseWriter, r *http.Request, owner stri
 	}
 
 	// 总量限制 + 预留配额（scope 优先，storageMgr 回退；与批量/组归档同款逻辑）。
-	res, pre, ok := s.reserveArchiveQuota(r.Context(), w, owner, info.Size())
+	res, pre, ok := s.reserveArchiveQuota(r.Context(), w, owner, archiveSourceSize(srcTnt.Root(), srcRel, info))
 	if !ok {
 		return
 	}
@@ -571,7 +571,19 @@ func (s *Service) archiveTaskSource(owner, taskID string) (ArchiveSource, int64,
 	}
 
 	relPath := filepath.ToSlash(filepath.Join(task.ID, task.Filename))
-	return ArchiveSource{Root: srcTnt.Root(), Rel: srcRel, TarRel: relPath}, info.Size(), false
+	return ArchiveSource{Root: srcTnt.Root(), Rel: srcRel, TarRel: relPath}, archiveSourceSize(srcTnt.Root(), srcRel, info), false
+}
+
+// archiveSourceSize 返回归档源的用户可见大小（加密卷取明文长度，避免密文开销使
+// cloud_archive_max_bytes 预检/配额预估失真）；Stat 失败回落 info.Size（无人为 0）。
+func archiveSourceSize(root *storage.Root, rel string, info os.FileInfo) int64 {
+	if sv, err := rootfs.UserVisibleSize(root, rel); err == nil {
+		return sv
+	}
+	if info != nil {
+		return info.Size()
+	}
+	return 0
 }
 
 // archiveExtrasOf 把归档请求的转存选项收拢为校验入参。
