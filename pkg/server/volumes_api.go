@@ -353,7 +353,7 @@ func (h *Handlers) rebalanceVolumeHandler(w http.ResponseWriter, r *http.Request
 	moved, bytesMoved := h.rebalanceMigrateFiles(r, owner, fromVol, toVol, files, maxBytes)
 
 	var remaining int64
-	if p := h.volSet.Pool(fromVol); p != nil {
+	if p := h.volSet.PoolFor(owner, fromVol); p != nil {
 		remaining = p.Usage()
 	}
 	h.RecordAudit(r.Context(), AuditEvent{
@@ -523,7 +523,7 @@ func (h *Handlers) moveProbeMetaQuota(owner, rel, toVol string, size int64) (int
 			return http.StatusInsufficientStorage, UploadResponse{Success: false, Message: msgStorageQuotaExceeded}, false
 		}
 	}
-	if pool := h.volSet.Pool(toVol); pool != nil {
+	if pool := h.volSet.PoolFor(owner, toVol); pool != nil {
 		if rerr := pool.ProbeReserve(est); rerr != nil {
 			return http.StatusInsufficientStorage, UploadResponse{Success: false, Message: msgStorageQuotaExceeded}, false
 		}
@@ -629,7 +629,7 @@ func (h *Handlers) moveReserveTarget(ctx context.Context, owner, rel, toVol stri
 	// `files.settleSize` 同源）。`size` 是**用户可见长度**（明文，见调用方注释），而目标经
 	// `writeUserVisible` 透明加密落盘 ⇒ 按逻辑预留会在加密卷上**少预留** `(物理 − 逻辑)`。
 	size = physSizeFor(toRoot, size)
-	toPool := h.volSet.Pool(toVol)
+	toPool := h.volSet.PoolFor(owner, toVol)
 	scope := h.quotaScopeFor(owner, rel)
 	var scopeRes, poolRes *quota.Reservation
 	if scope != nil {
@@ -789,7 +789,7 @@ func (h *Handlers) moveCommitRelease(mc *moveFileCtx, written int64, scope *quot
 	if scope != nil {
 		scope.ReleaseUsage(fromCharge)
 	}
-	if fromPool := h.volSet.Pool(mc.fromVol); fromPool != nil {
+	if fromPool := h.volSet.PoolFor(mc.owner, mc.fromVol); fromPool != nil {
 		fromPool.ReleaseCommitted(fromCharge)
 	}
 	// 评审 I-②（2026-10-07）：move 成功同步搜索索引（源条目移除 + 目标卷条目写入），
