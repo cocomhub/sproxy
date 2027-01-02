@@ -36,6 +36,9 @@ const msgBadRequestBody = "请求体解析失败"
 // 角色（回环无认证兜底合成的 user）⇒ anonymous 租户，不能当「空 owner=admin 全租户」
 // 扫描/隔离他人文件；仅显式 admin 角色或无 Principal（旧直调）保留全租户语义。
 func verifyOwnerFor(r *http.Request) string {
+	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role == string(accesskey.RoleAdmin) {
+		return ""
+	}
 	if actor := authn.ActorFrom(r.Context()); actor != "" {
 		return actor
 	}

@@ -42,11 +42,11 @@ func (h *Handlers) cloudTaskHandler(fn func(http.ResponseWriter, *http.Request, 
 		fn(w, r, cloudTaskOwnerFor(r))
 	}
 }
-
-// cloudTaskOwnerFor：actor 非空用 actor；空 actor 且 Principal 非 admin（回环 user 兜底）
-// ⇒ anonymous（不能落进 OwnerVisible 空 owner=全量）；仅 admin 角色或无 Principal 保留全量。
 func cloudTaskOwnerFor(r *http.Request) string {
 	ctx := r.Context()
+	if p := authn.PrincipalFrom(ctx); p != nil && p.Role == string(accesskey.RoleAdmin) {
+		return ""
+	}
 	if actor := authn.ActorFrom(ctx); actor != "" {
 		return actor
 	}

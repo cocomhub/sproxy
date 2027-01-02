@@ -64,3 +64,17 @@ func TestHandleVerify_PrincipalUserCannotScanOtherTenants(t *testing.T) {
 		t.Fatalf("alice 文件应保持原位（未被误隔离）: %v", err)
 	}
 }
+
+// TestVerifyOwnerFor_AdminRolePrecedesActor 锁定管理员角色判定优先于 actor：SproxySig
+// admin（Role=admin 且 actor=AK 名非空）仍须按全租户巡检（owner=""），不能因 actor 非空被
+// 当成普通租户。
+func TestVerifyOwnerFor_AdminRolePrecedesActor(t *testing.T) {
+	t.Parallel()
+	r := httptest.NewRequest(http.MethodPost, "/api/verify", strings.NewReader("{}"))
+	ctx := authn.WithActor(r.Context(), "admin-ak")
+	ctx = authn.WithPrincipal(ctx, &authn.Principal{Role: "admin"})
+	r = r.WithContext(ctx)
+	if got := verifyOwnerFor(r); got != "" {
+		t.Fatalf("admin+actor owner = %q，want 空（全租户）", got)
+	}
+}
