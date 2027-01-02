@@ -252,7 +252,7 @@ func applyPreparedRestore(ctx context.Context, opts restoreApplyOptions, plan *d
 	}
 	if opts.PathsOut != "" {
 		if werr := writePortablePathsOut(opts.PathsOut, report.PathVariables, opts.Force); werr != nil {
-			return werr
+			return fmt.Errorf("数据/配置已恢复完成，但写入 --paths-out 失败: %w；请修复后手动保存路径变量（%v）", werr, report.PathVariables)
 		}
 	}
 	return emitRestoreReport(out, opts.JSON, report)
@@ -298,6 +298,9 @@ func emitRestoreReport(out io.Writer, jsonOut bool, report *databackup.RestoreRe
 	}
 	if report.ConfigOut != "" {
 		fmt.Fprintf(out, "  config -> %s\n", report.ConfigOut)
+	}
+	if report.PathsOut != "" {
+		fmt.Fprintf(out, "  paths-out -> %s\n", report.PathsOut)
 	}
 	if report.VolumeRecordsRewritten > 0 {
 		fmt.Fprintf(out, "  用户卷记录 root 已改写：%d\n", report.VolumeRecordsRewritten)

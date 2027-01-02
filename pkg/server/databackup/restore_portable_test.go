@@ -92,6 +92,9 @@ func TestApplyRestore_PortableConfigPreservesTemplates(t *testing.T) {
 	if applyErr != nil {
 		t.Fatalf("ApplyRestore portable: %v", applyErr)
 	}
+	if report.PathsOut != pathsOut {
+		t.Fatalf("report.PathsOut=%q want %q", report.PathsOut, pathsOut)
+	}
 	if report.PathVariables["BASE_DIR"] != newBase {
 		t.Fatalf("BASE_DIR=%q want %q", report.PathVariables["BASE_DIR"], newBase)
 	}
