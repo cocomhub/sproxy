@@ -17,6 +17,8 @@ import (
 	"os"
 	"strings"
 
+	"golang.org/x/net/webdav"
+
 	webdavcore "github.com/cocomhub/sproxy/pkg/gateway/webdav/webdavcore"
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -88,7 +90,7 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 		root:    tnt.Root(),
 		volName: volName,
 	}
-	dav := webdavcore.NewHandler(fs)
+	dav := webdavcore.NewHandlerWithLockSystem(fs, s.lockSystemFor(owner, volName))
 	if dav == nil {
 		http.Error(w, "webdav 不可用", http.StatusInternalServerError)
 		return
@@ -103,6 +105,26 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 		r2.Header.Set("Destination", stripDavURLPrefix(dest))
 	}
 	dav.ServeHTTP(w, r2)
+}
+
+// lockSystemFor 返回按 (owner, 卷名) 隔离的共享 LockSystem，使同一客户端的 LOCK
+// 在后续 PUT/DELETE/MOVE 请求中生效；不同 owner/卷不共享锁命名空间。
+func (s *Service) lockSystemFor(owner, volName string) webdav.LockSystem {
+	if volName == "" && s.deps.Volumes != nil {
+		volName = s.deps.Volumes.Default().Name
+	}
+	key := owner + "\x00" + volName
+	if v, ok := s.locks.Load(key); ok {
+		if ls, ok := v.(webdav.LockSystem); ok {
+			return ls
+		}
+	}
+	ls := webdav.NewMemLS()
+	actual, _ := s.locks.LoadOrStore(key, ls)
+	if out, ok := actual.(webdav.LockSystem); ok {
+		return out
+	}
+	return ls
 }
 
 // stripDavURLPrefix 剥掉 MOVE/COPY Destination 中与挂载点一致的 `/dav` 路径前缀；

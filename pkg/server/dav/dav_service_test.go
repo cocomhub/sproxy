@@ -569,3 +569,40 @@ func TestHandler_ExplicitVolumePutWritesSelectedVolume(t *testing.T) {
 		t.Fatalf("从 vwork GET = %d body=%q", got.Code, got.Body.String())
 	}
 }
+
+func TestHandler_WebDAVLockPersistsAcrossRequests(t *testing.T) {
+	t.Parallel()
+	f := newHandlerFixture(t, "alice", nil)
+	put := doDavRequest(t, f.svc, http.MethodPut, "/dav/lock.txt", "v1", nil)
+	if put.Code != http.StatusCreated && put.Code != http.StatusNoContent {
+		t.Fatalf("初始 PUT 失败: %d %s", put.Code, put.Body.String())
+	}
+	lockBody := `<?xml version="1.0" encoding="utf-8"?>
+<D:lockinfo xmlns:D="DAV:">
+  <D:lockscope><D:exclusive/></D:lockscope>
+  <D:locktype><D:write/></D:locktype>
+  <D:owner><D:href>alice</D:href></D:owner>
+</D:lockinfo>`
+	lock := doDavRequest(t, f.svc, "LOCK", "/dav/lock.txt", lockBody, map[string]string{
+		"Content-Type": "application/xml", "Depth": "0", "Timeout": "Second-3600",
+	})
+	if lock.Code != http.StatusOK {
+		t.Fatalf("LOCK 失败: %d %s", lock.Code, lock.Body.String())
+	}
+	token := lock.Header().Get("Lock-Token")
+	if token == "" {
+		t.Fatalf("LOCK 响应缺少 Lock-Token: headers=%v", lock.Header())
+	}
+	blocked := doDavRequest(t, f.svc, http.MethodPut, "/dav/lock.txt", "v2", nil)
+	if blocked.Code != http.StatusLocked {
+		t.Fatalf("持锁后无 token PUT 应 423，got %d %s", blocked.Code, blocked.Body.String())
+	}
+	unlock := doDavRequest(t, f.svc, "UNLOCK", "/dav/lock.txt", "", map[string]string{"Lock-Token": token})
+	if unlock.Code != http.StatusNoContent && unlock.Code != http.StatusOK {
+		t.Fatalf("UNLOCK 失败: %d %s", unlock.Code, unlock.Body.String())
+	}
+	ok := doDavRequest(t, f.svc, http.MethodPut, "/dav/lock.txt", "v3", nil)
+	if ok.Code != http.StatusCreated && ok.Code != http.StatusNoContent {
+		t.Fatalf("解锁后 PUT 应成功，got %d %s", ok.Code, ok.Body.String())
+	}
+}

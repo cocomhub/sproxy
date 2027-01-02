@@ -11,6 +11,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -54,7 +55,12 @@ type MetaPolicy interface {
 }
 
 // Service 是 WebDAV 挂载面。
-type Service struct{ deps Deps }
+type Service struct {
+	deps Deps
+	// locks 是按 (owner, 卷名) 隔离的 WebDAV 锁系统：WebDAV Handler 每次请求新建，
+	// 若锁系统随请求新建则 LOCK 跨请求完全无效（PUT 不校验锁）。零值可用。
+	locks sync.Map
+}
 
 // New 构造 WebDAV 挂载面。
 func New(d Deps) *Service { return &Service{deps: d} }
