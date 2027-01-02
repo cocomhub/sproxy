@@ -81,8 +81,27 @@ type CompletePart struct {
 	ETag       string `xml:"ETag"`
 }
 
+// s3MultipartKeyRequired 拒绝分块上传的空对象键：S3 对象键非空；空 key 还会让
+// requireMultipartSession 的 key 绑定校验被跳过（`if key != "" && metaKey != key`），
+// 导致可对任意自有会话上传 part / 列出 part / 完成会话（跨 key 绑定失效）。
+func s3MultipartKeyRequired(w http.ResponseWriter, key string) bool {
+	if key == "" || key == "/" {
+		http.Error(w, "s3: key 不能为空", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// s3MultipartKeyAndAuth 合并分块写端点的「key 非空 + 认证头」预检（控制 gocognit）。
+func s3MultipartKeyAndAuth(w http.ResponseWriter, r *http.Request, key string) bool {
+	return s3MultipartKeyRequired(w, key) && s3RequireAuthHeader(w, r)
+}
+
 // s3InitiateMultipart 创建分块上传会话（POST ?uploads）。
 func (s *Service) s3InitiateMultipart(w http.ResponseWriter, r *http.Request, key string) {
+	if !s3MultipartKeyRequired(w, key) {
+		return
+	}
 	owner := s.s3AuthOwner(w, r, nil)
 	if owner == "" {
 		return
@@ -135,7 +154,7 @@ func (s *Service) readPartBody(w http.ResponseWriter, r *http.Request) ([]byte, 
 
 // s3UploadPart 上传一个 part（PUT ?partNumber&uploadId）。
 func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key string) {
-	if !s3RequireAuthHeader(w, r) {
+	if !s3MultipartKeyAndAuth(w, r, key) {
 		return
 	}
 	body, ok := s.readPartBody(w, r)
@@ -523,7 +542,7 @@ func (s *Service) finalizeCompletedParts(plan *s3CompletePlan) bool {
 }
 
 func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, key string) {
-	if !s3RequireAuthHeader(w, r) {
+	if !s3MultipartKeyAndAuth(w, r, key) {
 		return
 	}
 	// 1. body 有界（审查批次10 P1 姊妹面，OOM DoS）。
@@ -745,6 +764,9 @@ func (s *Service) assertMultipartSession(root *storage.Root, owner, key, uploadI
 
 // s3AbortMultipart 中止分块上传（DELETE ?uploadId → 清 parts + meta）。
 func (s *Service) s3AbortMultipart(w http.ResponseWriter, r *http.Request, key string) {
+	if !s3MultipartKeyRequired(w, key) {
+		return
+	}
 	owner := s.s3AuthOwner(w, r, nil)
 	if owner == "" {
 		return
