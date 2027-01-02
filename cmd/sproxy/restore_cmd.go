@@ -386,6 +386,8 @@ func dirExistsCLI(path string) bool {
 
 func printRestorePlan(out io.Writer, plan *databackup.RestorePlan) {
 	fmt.Fprintf(out, "恢复计划：profile=%s archive=%s\n", plan.Profile, plan.ArchivePath)
+	fmt.Fprintf(out, "统计：entries=%d files=%d dirs=%d symlinks=%d hardlinks=%d total_bytes=%d\n",
+		plan.Stats.Entries, plan.Stats.Files, plan.Stats.Dirs, plan.Stats.Symlinks, plan.Stats.Hardlinks, plan.Stats.TotalBytes)
 	for _, r := range plan.Roots {
 		extra := ""
 		if r.CoveredBy != "" {
