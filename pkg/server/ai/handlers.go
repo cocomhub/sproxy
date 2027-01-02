@@ -173,10 +173,14 @@ func (s *HTTPHandlers) insightEndpoint(w http.ResponseWriter, r *http.Request, k
 		writeAISampleError(w, err)
 		return
 	}
-	// 缓存命中（mtime 未变）
-	if got, _, ok, _ := ins.Cache().Get(r.Context(), owner, cacheKey, kind, mtime); ok {
-		httpjson.WriteBody(w, http.StatusOK, got)
-		return
+	// 缓存命中（mtime 未变）。缓存是可选的派生加速：未注入（如 NewAIInsightWithGate 装配/测试路径）
+	// 时跳过，不得因 nil *InsightCache 调方法 panic。
+	cache := ins.Cache()
+	if cache != nil {
+		if got, _, ok, _ := cache.Get(r.Context(), owner, cacheKey, kind, mtime); ok {
+			httpjson.WriteBody(w, http.StatusOK, got)
+			return
+		}
 	}
 	// 配额前置门（roadmap 11.9-⑦）：超限 429 不调网关 + quota_exceeded 审计。
 	if ins.Quota() != nil {
@@ -197,7 +201,9 @@ func (s *HTTPHandlers) insightEndpoint(w http.ResponseWriter, r *http.Request, k
 	payload, detail := shape(resp, len(text))
 	s.audit(r.Context(), action, "file", filename, auditResultSuccess, detail)
 	body, _ := json.Marshal(payload)
-	_ = ins.Cache().Put(r.Context(), owner, cacheKey, kind, mtime, body)
+	if cache != nil {
+		_ = cache.Put(r.Context(), owner, cacheKey, kind, mtime, body)
+	}
 	httpjson.WriteBody(w, http.StatusOK, body)
 }
 
