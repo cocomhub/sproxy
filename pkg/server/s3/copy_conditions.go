@@ -16,6 +16,18 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
+// canonicalVolumeName 归一卷名（空 = 默认卷 ⇒ 默认卷名），用于「同一对象」比较：
+// 默认桶既可隐式（`/s3/key`）也可显式（`/s3/<默认卷名>/key`），两者必须视为同一卷。
+func (s *Service) canonicalVolumeName(vol string) string {
+	if vol != "" {
+		return vol
+	}
+	if s.d.Volumes != nil {
+		return s.d.Volumes.Default().Name
+	}
+	return ""
+}
+
 // copySourceLocation 解析源对象的租户根与 user 桶相对路径（默认卷 / 命名桶）。
 func (s *Service) copySourceLocation(owner string, src copySource, fallbackTnt *storage.Tenant) (*storage.Root, string) {
 	if src.Volume == "" {

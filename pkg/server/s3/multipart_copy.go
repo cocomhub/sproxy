@@ -32,7 +32,7 @@ func (s *Service) s3UploadPartCopy(w http.ResponseWriter, r *http.Request, owner
 		return
 	}
 	dstVol, _ := r.Context().Value(s3BucketCtxKey{}).(string)
-	if src.Volume == dstVol && src.Key == key {
+	if s.canonicalVolumeName(src.Volume) == s.canonicalVolumeName(dstVol) && src.Key == key {
 		http.Error(w, "s3: 源与目标相同", http.StatusBadRequest)
 		return
 	}

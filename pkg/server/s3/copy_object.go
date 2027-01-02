@@ -78,7 +78,7 @@ func (s *Service) s3CopyObject(w http.ResponseWriter, r *http.Request, tnt *stor
 	from := strings.TrimPrefix(srcRel, tnt.UserRoot()+"/")
 	to := strings.TrimPrefix(dstRel, tnt.UserRoot()+"/")
 	// AWS：源与目标完全相同 ⇒ 400 InvalidRequest（不是「静默成功」）。
-	if from == to && src.Volume == dstVol {
+	if from == to && s.canonicalVolumeName(src.Volume) == s.canonicalVolumeName(dstVol) {
 		http.Error(w, "s3: 源与目标相同", http.StatusBadRequest)
 		return
 	}
